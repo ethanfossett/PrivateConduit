@@ -90,6 +90,7 @@ function requireOneOf(
 // ─── Guard table ─────────────────────────────────────────────────────────────
 
 const VALIDATORS: Partial<Record<keyof PayloadMap, Guard>> = {
+	cancel: (p) => optionalString(p, "sessionId"),
 	message: (p) =>
 		first(
 			p,

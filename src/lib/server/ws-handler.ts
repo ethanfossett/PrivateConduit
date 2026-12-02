@@ -196,7 +196,7 @@ export class WebSocketHandler extends TrackedService<WebSocketHandlerEvents> {
 
 	/** Send a message to all clients viewing a specific session */
 	sendToSession(sessionId: string, message: RelayMessage): void {
-		const data = JSON.stringify(message);
+		const data = JSON.stringify({ ...message, sessionId });
 		for (const clientId of this.registry.getViewers(sessionId)) {
 			const wsConn = this.clients.get(clientId);
 			if (wsConn && wsConn.readyState === WS_OPEN) {

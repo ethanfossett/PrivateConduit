@@ -571,7 +571,7 @@ export type RelayMessage =
 			sessionId: string;
 			messageId?: string;
 	  }
-	| { type: "status"; status: string }
+	| { type: "status"; status: string; sessionId?: string }
 	| { type: "done"; code: number }
 	| {
 			type: "session_switched";
@@ -780,7 +780,12 @@ export type RelayMessage =
 			status: "disconnected" | "reconnecting" | "connected";
 	  }
 	// ── Cache / Replay ────────────────────────────────────────────────────
-	| { type: "user_message"; text: string }
+	| {
+			type: "user_message";
+			text: string;
+			sessionId?: string;
+			delivery?: InboxDelivery;
+	  }
 	| {
 			type: "submission_result";
 			requestId: string;

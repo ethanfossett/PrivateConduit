@@ -14,7 +14,7 @@ Conduit has a projectless conversation inbox for general Chat and a separate wor
 
 Use the model name in the Code composer to choose the provider and model for that session's next prompt. The relay saves the selection with that session ID and restores it when you reopen the chat. Changing the picker leaves running replies alone. The star sets the project default separately.
 
-To verify session isolation, open two new Code sessions in the same project. Start a reply with NodeCode Cyber in the first session. Select DeepSeek V4.1 Flash in the second session and send a prompt while the first reply is active. Confirm both replies finish and each picker retains its selection after reload.
+Code sessions can run in parallel in the same project. To verify, start a reply with NodeCode Cyber and choose **New session** from the same tab while it is running. Select DeepSeek V4.1 Flash in the new session and send a prompt. Switch between the sessions in the sidebar and confirm that both replies finish and each picker retains its selection after reload. A session's **Queue** action waits for that session's current turn.
 
 ## Milestones and release checks
 

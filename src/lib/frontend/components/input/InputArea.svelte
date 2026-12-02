@@ -435,7 +435,8 @@
 	}
 
 	function handleStop() {
-		wsSend({ type: "cancel" });
+		const sessionId = sessionState.currentId;
+		if (sessionId) wsSend({ type: "cancel", sessionId });
 	}
 
 	function handleSendClick() {

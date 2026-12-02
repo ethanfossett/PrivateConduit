@@ -39,7 +39,6 @@ import {
 	handleToolStart,
 	historyState,
 	isProcessing,
-	markPendingHistoryQueuedFallback,
 	phaseEndReplay,
 	phaseStartReplay,
 	prependMessages,
@@ -302,7 +301,11 @@ function dispatchChatEvent(event: RelayMessage, ctx: DispatchContext): boolean {
 
 	switch (event.type) {
 		case "user_message":
-			addUserMessage(event.text, undefined, ctx.isQueued);
+			addUserMessage(
+				event.text,
+				undefined,
+				ctx.isQueued && event.delivery !== "steer",
+			);
 			// A user_message may have enqueued server-side work — refresh the
 			// authoritative inbox so queued pills stay in sync.
 			if (!ctx.isReplay) requestInbox(wsSend);
@@ -386,6 +389,16 @@ function dispatchChatEvent(event: RelayMessage, ctx: DispatchContext): boolean {
 export function handleMessage(msg: RelayMessage): void {
 	if (msg.type === "submission_result") {
 		handleSubmissionResult(msg);
+		return;
+	}
+	// The browser switches views optimistically. Frames already in flight can
+	// still belong to the previous chat, so guard before buffering or rendering.
+	if (
+		CHAT_EVENT_TYPES.has(msg.type) &&
+		"sessionId" in msg &&
+		msg.sessionId &&
+		msg.sessionId !== sessionState.currentId
+	) {
 		return;
 	}
 	// ── Buffer live chat events during replay ───────────────────────────
@@ -500,11 +513,6 @@ export function handleMessage(msg: RelayMessage): void {
 					log.warn("Replay error:", err);
 				});
 			} else if (msg.history) {
-				// REST API fallback: convert to ChatMessages and prepend.
-				// REST history has no event-level data, so sentDuringEpoch
-				// can't be set during conversion.  Signal that the next
-				// status:processing should apply the queued-state fallback.
-				markPendingHistoryQueuedFallback();
 				// Fire-and-forget — handleMessage stays synchronous.
 				const historyMsgs = msg.history.messages;
 				const hasMore = msg.history.hasMore;

@@ -24,6 +24,32 @@ export function clearSessionInputDraft(sessionId: string): void {
 	sessionInputDrafts.delete(sessionId);
 }
 
+// A slow provider can stay active without producing an SSE event for 120s.
+function watchForStalledTurn(
+	deps: HandlerDeps,
+	clientId: string,
+	sessionId: string,
+): void {
+	deps.overrides.startProcessingTimeout(sessionId, check);
+	function check() {
+		if (deps.statusPoller.isProcessing(sessionId)) {
+			deps.overrides.startProcessingTimeout(sessionId, check);
+			return;
+		}
+		deps.log.warn(
+			`client=${clientId} session=${sessionId} Processing timeout (120s) — broadcasting done`,
+		);
+		deps.wsHandler.sendToSession(
+			sessionId,
+			new RelayError(
+				"No response received — the model may be unavailable or your usage quota may be exhausted. Try a different model.",
+				{ code: "PROCESSING_TIMEOUT" },
+			).toMessage(),
+		);
+		deps.wsHandler.sendToSession(sessionId, { type: "done", code: 1 });
+	}
+}
+
 async function sendPrompt(
 	deps: HandlerDeps,
 	clientId: string,
@@ -58,7 +84,12 @@ async function sendPrompt(
 	);
 
 	// Record user message to cache (identical to claude-relay pattern)
-	deps.messageCache.recordEvent(activeId, { type: "user_message", text });
+	const userMessage = {
+		type: "user_message" as const,
+		text,
+		...(delivery && { delivery }),
+	};
+	deps.messageCache.recordEvent(activeId, userMessage);
 
 	// Clear the input draft — the user's draft is now a sent message.
 	// Without this, the stale draft would be re-applied on reconnect or
@@ -75,7 +106,7 @@ async function sendPrompt(
 	const targets = deps.wsHandler.getClientsForSession(activeId);
 	for (const targetId of targets) {
 		if (targetId !== clientId) {
-			deps.wsHandler.sendTo(targetId, { type: "user_message", text });
+			deps.wsHandler.sendTo(targetId, { ...userMessage, sessionId: activeId });
 		}
 	}
 
@@ -108,19 +139,7 @@ async function sendPrompt(
 		type: "status",
 		status: "processing",
 	});
-	deps.overrides.startProcessingTimeout(activeId, () => {
-		deps.log.warn(
-			`client=${clientId} session=${activeId} Processing timeout (120s) — broadcasting done`,
-		);
-		deps.wsHandler.sendToSession(
-			activeId,
-			new RelayError(
-				"No response received — the model may be unavailable or your usage quota may be exhausted. Try a different model.",
-				{ code: "PROCESSING_TIMEOUT" },
-			).toMessage(),
-		);
-		deps.wsHandler.sendToSession(activeId, { type: "done", code: 1 });
-	});
+	watchForStalledTurn(deps, clientId, activeId);
 	try {
 		await deps.client.sendMessageAsync(activeId, prompt);
 		return true;
@@ -150,9 +169,10 @@ async function sendPrompt(
 export async function handleCancel(
 	deps: HandlerDeps,
 	clientId: string,
-	_payload: PayloadMap["cancel"],
+	payload: PayloadMap["cancel"],
 ): Promise<void> {
 	const activeId = resolveSession(deps, clientId);
+	if (payload.sessionId && payload.sessionId !== activeId) return;
 	if (activeId) {
 		deps.log.info(`client=${clientId} session=${activeId} Aborting`);
 		try {
@@ -271,7 +291,11 @@ async function runCommand(
 
 	for (const targetId of deps.wsHandler.getClientsForSession(activeId)) {
 		if (targetId !== clientId) {
-			deps.wsHandler.sendTo(targetId, { type: "user_message", text: display });
+			deps.wsHandler.sendTo(targetId, {
+				type: "user_message",
+				text: display,
+				sessionId: activeId,
+			});
 		}
 	}
 	deps.sessionMgr.recordMessageActivity(activeId);
@@ -280,19 +304,7 @@ async function runCommand(
 		type: "status",
 		status: "processing",
 	});
-	deps.overrides.startProcessingTimeout(activeId, () => {
-		deps.log.warn(
-			`client=${clientId} session=${activeId} Processing timeout (120s) — broadcasting done`,
-		);
-		deps.wsHandler.sendToSession(
-			activeId,
-			new RelayError(
-				"No response received — the model may be unavailable or your usage quota may be exhausted. Try a different model.",
-				{ code: "PROCESSING_TIMEOUT" },
-			).toMessage(),
-		);
-		deps.wsHandler.sendToSession(activeId, { type: "done", code: 1 });
-	});
+	watchForStalledTurn(deps, clientId, activeId);
 
 	try {
 		await deps.client.runCommand(activeId, {

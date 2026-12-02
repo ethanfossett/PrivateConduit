@@ -454,6 +454,7 @@ export async function switchClientToSession(
 	deps.wsHandler.sendTo(clientId, {
 		type: "status",
 		status: deps.statusPoller?.isProcessing(sessionId) ? "processing" : "idle",
+		sessionId,
 	});
 
 	// Start poller without seeding — the poller will self-seed on first poll.

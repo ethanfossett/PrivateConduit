@@ -287,6 +287,13 @@ describe("handleInputSync", () => {
 // ─── handleCancel ────────────────────────────────────────────────────────────
 
 describe("handleCancel", () => {
+	it("ignores a Stop action for a session the client has since left", async () => {
+		const deps = createMockHandlerDeps();
+		vi.mocked(deps.wsHandler.getClientSession).mockReturnValue("new");
+		await handleCancel(deps, "client-1", { sessionId: "previous" });
+		expect(deps.client.abortSession).not.toHaveBeenCalled();
+	});
+
 	it("aborts active session and sends done to session viewers", async () => {
 		const deps = createMockHandlerDeps();
 		vi.mocked(deps.wsHandler.getClientSession).mockReturnValue("session-1");
@@ -358,6 +365,29 @@ describe("handleNewSession", () => {
 // ─── handleMessage ───────────────────────────────────────────────────────────
 
 describe("handleMessage", () => {
+	it("keeps watching while OpenCode still reports the submitted session running", async () => {
+		const deps = createMockHandlerDeps();
+		vi.mocked(deps.wsHandler.getClientSession).mockReturnValue("session-1");
+		vi.mocked(deps.statusPoller.isProcessing).mockImplementation(
+			(id) => id === "session-1",
+		);
+		await handleMessage(deps, "client-1", { text: "Hello" });
+		const timeout = vi.mocked(
+			deps.overrides.startProcessingTimeout as (
+				sessionId: string,
+				callback: () => void,
+			) => void,
+		);
+		const watch = timeout.mock.calls[0]?.[1];
+		expect(watch).toBeTypeOf("function");
+		watch?.();
+		expect(deps.overrides.startProcessingTimeout).toHaveBeenCalledTimes(2);
+		expect(deps.wsHandler.sendToSession).not.toHaveBeenCalledWith(
+			"session-1",
+			expect.objectContaining({ type: "done" }),
+		);
+	});
+
 	it("sends message to active session and records user_message", async () => {
 		const deps = createMockHandlerDeps();
 		vi.mocked(deps.wsHandler.getClientSession).mockReturnValue("session-1");
@@ -435,15 +465,18 @@ describe("handleMessage", () => {
 		expect(deps.wsHandler.sendTo).toHaveBeenCalledWith("client-2", {
 			type: "user_message",
 			text: "Hello",
+			sessionId: "session-1",
 		});
 		expect(deps.wsHandler.sendTo).toHaveBeenCalledWith("client-3", {
 			type: "user_message",
 			text: "Hello",
+			sessionId: "session-1",
 		});
 		// The sender should NOT receive user_message (they already added it locally)
 		expect(deps.wsHandler.sendTo).not.toHaveBeenCalledWith("client-1", {
 			type: "user_message",
 			text: "Hello",
+			sessionId: "session-1",
 		});
 	});
 

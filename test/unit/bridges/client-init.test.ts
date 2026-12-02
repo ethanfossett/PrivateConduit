@@ -1209,6 +1209,7 @@ describe("handleClientConnected — processing status on connect", () => {
 		expect(deps.wsHandler.sendTo).toHaveBeenCalledWith("client-1", {
 			type: "status",
 			status: "processing",
+			sessionId: "session-1",
 		});
 	});
 
@@ -1225,6 +1226,7 @@ describe("handleClientConnected — processing status on connect", () => {
 		expect(deps.wsHandler.sendTo).toHaveBeenCalledWith("client-1", {
 			type: "status",
 			status: "idle",
+			sessionId: "session-1",
 		});
 	});
 
@@ -1254,6 +1256,7 @@ describe("handleClientConnected — processing status on connect", () => {
 		expect(deps.wsHandler.sendTo).toHaveBeenCalledWith("client-1", {
 			type: "status",
 			status: "idle",
+			sessionId: "session-1",
 		});
 	});
 });

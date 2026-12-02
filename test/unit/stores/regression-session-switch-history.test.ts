@@ -505,15 +505,8 @@ describe("history_page for load_more_history pagination", () => {
 	});
 });
 
-// ─── Queued state timing (Task 5) ───────────────────────────────────────────
-// The queued-state fallback (ensureSentDuringEpochOnLastUnrespondedUser) ONLY
-// fires after REST history loads, because that's the one path where messages
-// don't go through addUserMessage and sentDuringEpoch can't be set from event
-// ordering.  Events replay and live sends both use addUserMessage, which sets
-// the correct sentDuringEpoch already.
-
-describe("Queued state timing with REST history", () => {
-	it("status:processing sets sentDuringEpoch on unresponded user message from REST history", async () => {
+describe("Queued state across session switches", () => {
+	it("a running session loaded from REST keeps its first prompt out of the queue", async () => {
 		handleMessage({
 			type: "session_switched",
 			id: "s1",
@@ -534,16 +527,47 @@ describe("Queued state timing with REST history", () => {
 		const usersBefore = chatState.messages.filter((m) => m.type === "user");
 		expect(usersBefore[0]?.sentDuringEpoch).toBeUndefined();
 
-		// Status arrives — REST history fallback sets sentDuringEpoch
-		handleMessage({ type: "status", status: "processing" });
+		handleMessage({ type: "status", status: "processing", sessionId: "s1" });
 
 		const usersAfter = chatState.messages.filter((m) => m.type === "user");
-		expect(usersAfter[usersAfter.length - 1]?.sentDuringEpoch).toBe(
-			chatState.turnEpoch,
-		);
+		expect(usersAfter[0]?.sentDuringEpoch).toBeUndefined();
+		expect(chatState.phase).toBe("processing");
 	});
 
-	it("status:processing does NOT apply fallback after events replay (only REST history)", async () => {
+	it("ignores processing frames from the previous session after navigation", () => {
+		handleMessage({ type: "session_switched", id: "new" });
+		handleMessage({
+			type: "status",
+			status: "processing",
+			sessionId: "previous",
+		});
+		handleMessage({
+			type: "user_message",
+			text: "from previous",
+			sessionId: "previous",
+		});
+		expect(chatState.phase).toBe("idle");
+		expect(chatState.messages).toHaveLength(0);
+		handleMessage({ type: "status", status: "processing", sessionId: "new" });
+		expect(chatState.phase).toBe("processing");
+	});
+
+	it("does not label a send-now prompt as queued when replaying behind a partial turn", async () => {
+		handleMessage({
+			type: "session_switched",
+			id: "s1",
+			events: [
+				{ type: "user_message", text: "first" },
+				{ type: "delta", text: "responding..." },
+				{ type: "user_message", text: "send now", delivery: "steer" },
+			],
+		});
+		await vi.runAllTimersAsync();
+		const users = chatState.messages.filter((m) => m.type === "user");
+		expect(users[1]?.sentDuringEpoch).toBeUndefined();
+	});
+
+	it("legacy replay retains its inferred queue state", async () => {
 		// Events replay — addUserMessage sets correct sentDuringEpoch via llmActive
 		handleMessage({
 			type: "session_switched",
@@ -569,7 +593,7 @@ describe("Queued state timing with REST history", () => {
 		);
 	});
 
-	it("status:processing does NOT apply fallback for normal live sends", () => {
+	it("a live send to an idle chat is not queued", () => {
 		// User sends a message to an idle session — NOT queued
 		addUserMessage("hello");
 		handleMessage({ type: "status", status: "processing" });

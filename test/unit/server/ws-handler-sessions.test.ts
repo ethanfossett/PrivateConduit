@@ -222,10 +222,12 @@ describe("Per-client session tracking", () => {
 		expect(c1.messages[3]).toEqual({
 			type: "delta",
 			text: "session-A update",
+			sessionId: "session-A",
 		});
 		expect(c3.messages[1]).toEqual({
 			type: "delta",
 			text: "session-A update",
+			sessionId: "session-A",
 		});
 
 		// c2 should NOT have received it

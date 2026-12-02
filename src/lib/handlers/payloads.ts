@@ -29,7 +29,7 @@ export interface PayloadMap {
 		/** Inbox delivery mode: "steer" (send now) or "queue". */
 		delivery?: "steer" | "queue";
 	};
-	cancel: Record<string, never>;
+	cancel: { sessionId?: string };
 	rewind: {
 		messageId?: string;
 		uuid?: string;
