@@ -1021,25 +1021,26 @@ export class OpenCodeClient {
 		sessionId: string,
 		prompt: PromptOptions,
 	): Promise<void> {
-		if (prompt.model || prompt.variant) {
-			// Fall back to the session's current model when only a variant is given.
-			let providerID = prompt.model?.providerID;
-			let modelID = prompt.model?.modelID;
-			if ((!providerID || !modelID) && prompt.variant) {
-				const session = await this.getSession(sessionId);
-				providerID = providerID ?? session.providerID;
-				modelID = modelID ?? session.modelID;
-			}
-			if (providerID && modelID) {
+		if (prompt.model || prompt.variant || prompt.agent) {
+			const session = await this.getSession(sessionId);
+			const providerID = prompt.model?.providerID ?? session.providerID;
+			const modelID = prompt.model?.modelID ?? session.modelID;
+			const variant = prompt.variant ?? (prompt.model ? "default" : undefined);
+			const modelChanged =
+				providerID !== session.providerID || modelID !== session.modelID;
+			const variantChanged =
+				variant !== undefined && variant !== (session.variant ?? "default");
+			// Avoid reconfiguring an existing run every time a prompt is queued.
+			if (providerID && modelID && (modelChanged || variantChanged)) {
 				await this.switchModel(sessionId, {
 					providerID,
 					modelID,
-					...(prompt.variant !== undefined && { variant: prompt.variant }),
+					...(variant !== undefined && { variant }),
 				});
 			}
-		}
-		if (prompt.agent) {
-			await this.switchAgent(sessionId, prompt.agent);
+			if (prompt.agent && prompt.agent !== session.agentID) {
+				await this.switchAgent(sessionId, prompt.agent);
+			}
 		}
 		// v2's prompt endpoint has no `system` field. Inject the custom system
 		// prompt as a hidden synthetic input instead — the same mechanism

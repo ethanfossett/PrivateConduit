@@ -108,10 +108,19 @@ describe("handleSetSystemPrompt", () => {
 });
 
 describe("handleMessage with a per-chat system prompt", () => {
+	let configDir: string;
+	beforeEach(() => {
+		configDir = mkdtempSync(join(tmpdir(), "sysprompt-message-"));
+	});
+	afterEach(() => rmSync(configDir, { recursive: true, force: true }));
+
 	it("forwards the stored system prompt to OpenCode", async () => {
 		const overrides = new SessionOverrides(new ServiceRegistry());
 		overrides.setSystemPrompt("session-1", "Always answer in haiku.");
-		const deps = createMockHandlerDeps({ overrides });
+		const deps = createMockHandlerDeps({
+			overrides,
+			config: { configDir } as HandlerDeps["config"],
+		});
 		vi.mocked(deps.wsHandler.getClientSession).mockReturnValue("session-1");
 
 		await handleMessage(deps, "client-1", { text: "Hello" });
@@ -124,7 +133,10 @@ describe("handleMessage with a per-chat system prompt", () => {
 
 	it("omits the system field when no prompt is set", async () => {
 		const overrides = new SessionOverrides(new ServiceRegistry());
-		const deps = createMockHandlerDeps({ overrides });
+		const deps = createMockHandlerDeps({
+			overrides,
+			config: { configDir } as HandlerDeps["config"],
+		});
 		vi.mocked(deps.wsHandler.getClientSession).mockReturnValue("session-1");
 
 		await handleMessage(deps, "client-1", { text: "Hello" });

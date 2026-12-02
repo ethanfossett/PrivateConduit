@@ -150,14 +150,14 @@
 
 	function handleModelClick(model: ModelInfo, e: MouseEvent) {
 		e.stopPropagation();
+		const sessionId = sessionState.currentId;
+		if (!sessionId) return;
 		wsSend({
 			type: "switch_model",
 			modelId: model.id,
 			providerId: model.provider,
-			sessionId: sessionState.currentId ?? undefined,
+			sessionId,
 		});
-		discoveryState.currentModelId = model.id;
-		discoveryState.currentProviderId = model.provider;
 		dropdownOpen = false;
 	}
 

@@ -1,6 +1,8 @@
 // ─── Prompt Handlers ─────────────────────────────────────────────────────────
 
 import { formatErrorDetail, RelayError } from "../errors.js";
+import { loadRelaySettings } from "../relay/relay-settings.js";
+import { getSelectedSessionModel } from "../session/session-model.js";
 import type { PayloadMap } from "./payloads.js";
 import { resolveSession } from "./resolve-session.js";
 import { withSubmissionReceipt } from "./submission.js";
@@ -88,10 +90,16 @@ async function sendPrompt(
 	};
 	const sessionAgent = deps.overrides.getAgent(activeId);
 	if (sessionAgent) prompt.agent = sessionAgent;
-	const sessionModel = deps.overrides.getModel(activeId);
-	if (sessionModel && deps.overrides.isModelUserSelected(activeId))
-		prompt.model = sessionModel;
-	const variant = deps.overrides.getVariant(activeId);
+	const sessionModel = getSelectedSessionModel(
+		deps.overrides,
+		activeId,
+		deps.config.configDir,
+	);
+	if (sessionModel) prompt.model = sessionModel;
+	const variant =
+		deps.overrides.getSessionVariant(activeId) ??
+		loadRelaySettings(deps.config.configDir).sessionVariants?.[activeId] ??
+		deps.overrides.getVariant(activeId);
 	if (variant) prompt.variant = variant;
 	const systemPrompt = deps.overrides.getSystemPrompt(activeId);
 	if (systemPrompt) prompt.system = systemPrompt;

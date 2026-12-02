@@ -18,6 +18,8 @@ export interface RelaySettings {
 	subagentVariant?: string;
 	/** Per-session agent selection, persisted so it survives daemon restarts. */
 	sessionAgents?: Record<string, string>;
+	/** Explicit model choice for the next prompt in each coding session. */
+	sessionModels?: Record<string, ModelOverride>;
 	/** Per-session thinking level, persisted so it survives daemon restarts. */
 	sessionVariants?: Record<string, string>;
 	/** Per-session custom system prompt (appended to OpenCode's system prompt). */
@@ -102,6 +104,13 @@ export function saveRelaySettings(
 		};
 	}
 
+	if (settings.sessionModels) {
+		merged.sessionModels = {
+			...existing.sessionModels,
+			...settings.sessionModels,
+		};
+	}
+
 	if (settings.sessionVariants) {
 		merged.sessionVariants = {
 			...existing.sessionVariants,
@@ -152,6 +161,7 @@ export function pruneSessionSettings(
 	let changed = false;
 	for (const map of [
 		settings.sessionAgents,
+		settings.sessionModels,
 		settings.sessionVariants,
 		settings.sessionSystemPrompts,
 		settings.lockedPrimeVariants,

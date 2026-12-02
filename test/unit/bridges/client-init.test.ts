@@ -8,6 +8,14 @@ import type { PermissionId } from "../../../src/lib/shared-types.js";
 import type { OpenCodeEvent, RelayMessage } from "../../../src/lib/types.js";
 import { createMockClientInitDeps } from "../../helpers/mock-factories.js";
 
+vi.mock("../../../src/lib/relay/relay-settings.js", async (importOriginal) => ({
+	...(await importOriginal<
+		typeof import("../../../src/lib/relay/relay-settings.js")
+	>()),
+	loadRelaySettings: vi.fn().mockReturnValue({}),
+	saveRelaySettings: vi.fn(),
+}));
+
 /** Cast a plain string to PermissionId for test data. */
 const pid = (s: string) => s as PermissionId;
 

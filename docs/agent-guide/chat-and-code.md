@@ -9,6 +9,13 @@ Conduit has a projectless conversation inbox for general Chat and a separate wor
 - **Test connection** sends a single short generation request that can use account credit. **New chat with Cyber v1** uses OpenCode's session creation model field. The model belongs to the new session.
 - Read [architecture](architecture.md) and [testing](testing.md) before changing the relay. Start with `src/lib/handlers/nodecode.ts`, `src/lib/nodecode.ts`, and `src/lib/frontend/components/overlays/NodecodeCard.svelte`. The other provider and session controls continue to use the shared client in `src/lib/instance/opencode-client.ts`.
 
+
+## Model selection in Code
+
+Use the model name in the Code composer to choose the provider and model for that session's next prompt. The relay saves the selection with that session ID and restores it when you reopen the chat. Changing the picker leaves running replies alone. The star sets the project default separately.
+
+To verify session isolation, open two new Code sessions in the same project. Start a reply with NodeCode Cyber in the first session. Select DeepSeek V4.1 Flash in the second session and send a prompt while the first reply is active. Confirm both replies finish and each picker retains its selection after reload.
+
 ## Milestones and release checks
 
 | Work item | Implementation | Verification |

@@ -47,6 +47,14 @@ import type { PermissionId } from "../../../src/lib/shared-types.js";
 import type { RelayMessage } from "../../../src/lib/types.js";
 import { createMockHandlerDeps } from "../../helpers/mock-factories.js";
 
+vi.mock("../../../src/lib/relay/relay-settings.js", async (importOriginal) => ({
+	...(await importOriginal<
+		typeof import("../../../src/lib/relay/relay-settings.js")
+	>()),
+	loadRelaySettings: vi.fn().mockReturnValue({}),
+	saveRelaySettings: vi.fn(),
+}));
+
 vi.mock("../../../src/lib/handlers/project-overlay.js", () => ({
 	mergeProjectOverlay: vi.fn().mockResolvedValue(undefined),
 }));
@@ -193,11 +201,8 @@ describe("handleSwitchModel", () => {
 			providerId: "openai",
 		});
 		expect(deps.overrides.setModel).not.toHaveBeenCalled();
-		expect(deps.wsHandler.sendTo).toHaveBeenCalledWith("client-1", {
-			type: "model_info",
-			model: "gpt-4",
-			provider: "openai",
-		});
+		expect(deps.wsHandler.sendTo).not.toHaveBeenCalled();
+		expect(deps.wsHandler.sendToSession).not.toHaveBeenCalled();
 	});
 
 	it("does nothing when modelId is empty", async () => {

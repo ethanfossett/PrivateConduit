@@ -1,6 +1,7 @@
 // ─── Discovery Store Tests ───────────────────────────────────────────────────
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+	clearDiscoveryState,
 	discoveryState,
 	extractSlashQuery,
 	filterCommands,
@@ -15,6 +16,7 @@ import {
 	setActiveAgent,
 	setActiveModel,
 } from "../../../src/lib/frontend/stores/discovery.svelte.js";
+import { sessionState } from "../../../src/lib/frontend/stores/session.svelte.js";
 import type {
 	AgentInfo,
 	CommandInfo,
@@ -35,6 +37,8 @@ function msg<T extends RelayMessage["type"]>(data: {
 // ─── Reset state before each test ───────────────────────────────────────────
 
 beforeEach(() => {
+	sessionState.currentId = null;
+	clearDiscoveryState();
 	discoveryState.agents = [];
 	discoveryState.activeAgentId = null;
 	discoveryState.providers = [];
@@ -210,6 +214,32 @@ describe("handleModelList", () => {
 // ─── handleModelInfo ────────────────────────────────────────────────────────
 
 describe("handleModelInfo", () => {
+	it("keeps each chat's model when other session or default updates arrive", () => {
+		sessionState.currentId = "ses-a";
+		handleModelInfo({
+			type: "model_info",
+			model: "cyber",
+			provider: "nodecode",
+			sessionId: "ses-a",
+		});
+		handleModelInfo({
+			type: "model_info",
+			model: "flash",
+			provider: "opencode",
+			sessionId: "ses-b",
+		});
+		handleModelInfo({
+			type: "model_info",
+			model: "default",
+			provider: "opencode",
+		});
+		expect(discoveryState.currentModelId).toBe("cyber");
+		sessionState.currentId = "ses-b";
+		expect(discoveryState.currentModelId).toBe("flash");
+		sessionState.currentId = "ses-a";
+		expect(discoveryState.currentProviderId).toBe("nodecode");
+	});
+
 	it("sets current model and provider IDs (server sends 'model' and 'provider')", () => {
 		handleModelInfo({
 			type: "model_info",

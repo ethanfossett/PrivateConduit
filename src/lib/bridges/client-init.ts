@@ -15,7 +15,11 @@ import type { MessageCache } from "../relay/message-cache.js";
 import type { PtyManager } from "../relay/pty-manager.js";
 import { loadRelaySettings } from "../relay/relay-settings.js";
 import type { SessionManager } from "../session/session-manager.js";
-import type { SessionOverrides } from "../session/session-overrides.js";
+import { resolveSessionModel } from "../session/session-model.js";
+import type {
+	ModelOverride,
+	SessionOverrides,
+} from "../session/session-overrides.js";
 import type { SessionStatusPoller } from "../session/session-status-poller.js";
 import {
 	type SessionSwitchDeps,
@@ -97,6 +101,7 @@ export async function handleClientConnected(
 	const activeId =
 		requestedSessionId || (await sessionMgr.getDefaultSessionId());
 	let resolvedAgentId: string | undefined;
+	let resolvedModel: ModelOverride | undefined;
 	if (activeId) {
 		// pollerManager intentionally omitted — not available in ClientInitDeps.
 		// skipPollerSeed: true ensures switchClientToSession never accesses it.
@@ -119,39 +124,23 @@ export async function handleClientConnected(
 			{ skipPollerSeed: true },
 		);
 
-		// Send model/agent info from the active session
 		try {
-			const session = await client.getSession(activeId);
-			if (session.modelID) {
-				wsHandler.sendTo(clientId, {
-					type: "model_info",
-					model: session.modelID,
-					provider: session.providerID ?? "",
-					sessionId: activeId,
-				});
-			} else {
-				// Session has no model set — fall back to per-session override or default
-				const fallbackModel = overrides.getModel(activeId);
-				if (fallbackModel) {
-					wsHandler.sendTo(clientId, {
-						type: "model_info",
-						model: fallbackModel.modelID,
-						provider: fallbackModel.providerID,
-						sessionId: activeId,
-					});
-				}
-			}
+			resolvedModel = await resolveSessionModel(
+				{ client, overrides },
+				activeId,
+				deps.configDir,
+			);
 		} catch (err) {
 			sendInitError(err, "Failed to load session info");
-			const fallbackModel = overrides.getModel(activeId);
-			if (fallbackModel) {
-				wsHandler.sendTo(clientId, {
-					type: "model_info",
-					model: fallbackModel.modelID,
-					provider: fallbackModel.providerID,
-					sessionId: activeId,
-				});
-			}
+			resolvedModel = overrides.getModel(activeId);
+		}
+		if (resolvedModel) {
+			wsHandler.sendTo(clientId, {
+				type: "model_info",
+				model: resolvedModel.modelID,
+				provider: resolvedModel.providerID,
+				sessionId: activeId,
+			});
 		}
 
 		// Per-chat agent: restore from memory or persisted settings so a page
@@ -323,9 +312,7 @@ export async function handleClientConnected(
 		const initSettings = deps.configDir
 			? loadRelaySettings(deps.configDir)
 			: {};
-		const initModel = activeId
-			? overrides.getModel(activeId)
-			: overrides.defaultModel;
+		const initModel = resolvedModel ?? overrides.defaultModel;
 		const initModelKey = initModel
 			? `${initModel.providerID}/${initModel.modelID}`
 			: "";
@@ -355,21 +342,11 @@ export async function handleClientConnected(
 					: undefined
 				: overrides.defaultVariant) ??
 			"";
-		const activeModelId = activeId
-			? overrides.getModel(activeId)?.modelID
-			: overrides.defaultModel?.modelID;
-		let availableVariants: string[] = [];
-		if (activeModelId) {
-			for (const p of providers) {
-				const model = p.models.find(
-					(m: { id: string; variants?: string[] }) => m.id === activeModelId,
-				);
-				if (model?.variants) {
-					availableVariants = model.variants;
-					break;
-				}
-			}
-		}
+		const availableVariants =
+			providers
+				.find((p) => p.id === initModel?.providerID)
+				?.models.find((model) => model.id === initModel?.modelID)?.variants ??
+			[];
 		wsHandler.sendTo(clientId, {
 			type: "variant_info",
 			variant: currentVariant,
@@ -425,7 +402,10 @@ export async function handleClientConnected(
 					break;
 				}
 			}
-		} else if (connectedSet.has(overrides.defaultModel.providerID)) {
+		} else if (
+			!resolvedModel &&
+			connectedSet.has(overrides.defaultModel.providerID)
+		) {
 			// Broadcast existing default to new client
 			wsHandler.sendTo(clientId, {
 				type: "model_info",

@@ -1,13 +1,14 @@
 // ─── Model Handlers ──────────────────────────────────────────────────────────
 
-import { formatErrorDetail, RelayError } from "../errors.js";
+import { formatErrorDetail } from "../errors.js";
 import {
 	loadRelaySettings,
 	saveRelaySettings,
 } from "../relay/relay-settings.js";
+import { resolveSessionModel } from "../session/session-model.js";
 import type { PayloadMap } from "./payloads.js";
 import { mergeProjectOverlay } from "./project-overlay.js";
-import { resolveSession, resolveSessionForLog } from "./resolve-session.js";
+import { resolveSession } from "./resolve-session.js";
 import type { HandlerDeps } from "./types.js";
 
 export async function handleGetModels(
@@ -36,75 +37,34 @@ export async function handleGetModels(
 		.filter((p) => p.configured);
 	deps.wsHandler.sendTo(clientId, { type: "model_list", providers });
 
-	// Send model_info: prefer session's model, fall back to relay-side selection
-	let sentModelInfo = false;
 	const activeId = resolveSession(deps, clientId);
+	let activeModel = deps.overrides.defaultModel;
 	if (activeId) {
 		try {
-			const session = await deps.client.getSession(activeId);
-			if (session.modelID) {
-				deps.wsHandler.sendTo(clientId, {
-					type: "model_info",
-					model: session.modelID,
-					provider: session.providerID ?? "",
-					sessionId: activeId,
-				});
-				sentModelInfo = true;
-			}
+			activeModel = await resolveSessionModel(deps, activeId);
 		} catch (err) {
 			deps.log.warn(
-				`client=${clientId} session=${activeId ?? "?"} Failed to get session model info: ${formatErrorDetail(err)}`,
-			);
-			deps.wsHandler.sendTo(
-				clientId,
-				RelayError.fromCaught(
-					err,
-					"MODEL_ERROR",
-					"Failed to get session model info",
-				).toMessage(),
+				`client=${clientId} session=${activeId} Failed to get session model info: ${formatErrorDetail(err)}`,
 			);
 		}
 	}
-	if (!sentModelInfo) {
-		const fallbackModel = activeId
-			? deps.overrides.getModel(activeId)
-			: deps.overrides.defaultModel;
-		if (fallbackModel) {
-			deps.wsHandler.sendTo(clientId, {
-				type: "model_info",
-				model: fallbackModel.modelID,
-				provider: fallbackModel.providerID,
-				...(activeId ? { sessionId: activeId } : {}),
-			});
-		}
+	if (activeId || activeModel) {
+		deps.wsHandler.sendTo(clientId, {
+			type: "model_info",
+			model: activeModel?.modelID ?? "",
+			provider: activeModel?.providerID ?? "",
+			...(activeId && { sessionId: activeId }),
+		});
 	}
 
-	// Send variant_info for the current model so clients get refreshed state
 	const currentVariant = activeId
 		? deps.overrides.getVariant(activeId)
 		: deps.overrides.defaultVariant;
-	const activeModelForVariant = activeId
-		? deps.overrides.getModel(activeId)
-		: deps.overrides.defaultModel;
-	// Fall back to the session's own model when there is no in-memory override,
-	// otherwise we would send an empty variant list and the UI would lose options.
-	let modelForVariant = activeModelForVariant;
-	if (!modelForVariant && activeId) {
-		try {
-			const session = await deps.client.getSession(activeId);
-			if (session.modelID) {
-				modelForVariant = {
-					providerID: session.providerID ?? "",
-					modelID: session.modelID,
-				};
-			}
-		} catch {
-			// best effort
-		}
-	}
+	const modelForVariant = activeModel;
 	let variantList: string[] = [];
 	if (modelForVariant) {
 		for (const p of providers) {
+			if (p.id !== modelForVariant.providerID) continue;
 			const m = p.models.find((mod) => mod.id === modelForVariant.modelID);
 			if (m?.variants) {
 				variantList = m.variants;
@@ -153,101 +113,57 @@ export async function handleSwitchModel(
 	payload: PayloadMap["switch_model"],
 ): Promise<void> {
 	const { modelId, providerId, sessionId: payloadSessionId } = payload;
-	if (modelId && providerId) {
-		const clientSession =
-			payloadSessionId ?? deps.wsHandler.getClientSession(clientId);
-		if (clientSession) {
-			deps.overrides.setModel(clientSession, {
-				providerID: providerId,
-				modelID: modelId,
-			});
-			deps.wsHandler.sendTo(clientId, {
-				type: "model_info",
-				model: modelId,
-				provider: providerId,
-				sessionId: clientSession,
-			});
-			deps.wsHandler.sendToSession(clientSession, {
-				type: "model_info",
-				model: modelId,
-				provider: providerId,
-				sessionId: clientSession,
-			});
-		} else {
-			// No session assigned — log a warning but don't write to the
-			// global sentinel. Setting the global model would poison all
-			// sessions (the exact bug that causes "model_not_supported"
-			// errors across every session).
-			deps.log.warn(
-				`client=${clientId} switch_model with no session — ignoring`,
-			);
-			deps.wsHandler.sendTo(clientId, {
-				type: "model_info",
-				model: modelId,
-				provider: providerId,
-			});
-		}
-		deps.log.info(
-			`client=${clientId} session=${resolveSessionForLog(deps, clientId)} Switched to: ${modelId} (${providerId})`,
-		);
+	const sessionId =
+		payloadSessionId ?? deps.wsHandler.getClientSession(clientId);
+	if (!modelId || !providerId || !sessionId) return;
 
-		// Restore persisted variant for the new model and send variant_info
-		const modelKey = `${providerId}/${modelId}`;
-		let availableVariants: string[] = [];
-		try {
-			const providerResult = await deps.client.listProviders();
-			for (const p of providerResult.providers) {
-				const m = (p.models ?? []).find((mod) => mod.id === modelId);
-				if (m?.variants) {
-					availableVariants = Object.keys(m.variants);
-					break;
-				}
-			}
-		} catch {
-			// Silently ignore — variant info is best-effort
-		}
-
-		// Look up persisted variant, validate against available list.
-		// A locked prime strength for this chat wins over the persisted preference.
-		const settings = loadRelaySettings(deps.config.configDir);
-		const lockedVariant = clientSession
-			? settings.lockedPrimeVariants?.[clientSession]
-			: undefined;
-		const persistedVariant = settings.defaultVariants?.[modelKey] ?? "";
-		const validVariant = lockedVariant
-			? lockedVariant
-			: persistedVariant && availableVariants.includes(persistedVariant)
-				? persistedVariant
-				: "";
-
-		// Set variant for the session (skip if no session — matches model guard above)
-		if (clientSession) {
-			deps.overrides.setVariant(clientSession, validVariant);
-			deps.wsHandler.sendTo(clientId, {
-				type: "variant_info",
-				variant: validVariant,
-				variants: availableVariants,
-				...(lockedVariant ? { locked: true } : {}),
-				sessionId: clientSession,
-			});
-			deps.wsHandler.sendToSession(clientSession, {
-				type: "variant_info",
-				variant: validVariant,
-				variants: availableVariants,
-				...(lockedVariant ? { locked: true } : {}),
-				sessionId: clientSession,
-			});
-		} else {
-			deps.wsHandler.sendTo(clientId, {
-				type: "variant_info",
-				variant: validVariant,
-				variants: availableVariants,
-				...(lockedVariant ? { locked: true } : {}),
-			});
-		}
-		// Refresh the lock indicators for the newly selected model.
-		sendVariantLockInfo(deps, clientId, providerId, modelId, clientSession);
+	// Keep the selection for the next prompt. Updating OpenCode here could
+	// alter a turn that is already running in this session.
+	const model = { providerID: providerId, modelID: modelId };
+	const modelKey = `${providerId}/${modelId}`;
+	let availableVariants: string[] = [];
+	try {
+		const result = await deps.client.listProviders();
+		const entry = result.providers
+			.find((p) => p.id === providerId)
+			?.models?.find((m) => m.id === modelId);
+		availableVariants = Object.keys(entry?.variants ?? {});
+	} catch {
+		// Variant discovery is best effort.
 	}
+	const settings = loadRelaySettings(deps.config.configDir);
+	const lockedVariant = settings.lockedPrimeVariants?.[sessionId];
+	const defaultVariant = settings.defaultVariants?.[modelKey] ?? "";
+	const variant =
+		lockedVariant ??
+		(availableVariants.includes(defaultVariant) ? defaultVariant : "");
+
+	saveRelaySettings(
+		{
+			sessionModels: { [sessionId]: model },
+			sessionVariants: { [sessionId]: variant },
+		},
+		deps.config.configDir,
+	);
+	deps.overrides.setModel(sessionId, model);
+	deps.overrides.setVariant(sessionId, variant);
+	deps.wsHandler.sendToSession(sessionId, {
+		type: "model_info",
+		model: modelId,
+		provider: providerId,
+		sessionId,
+	});
+	deps.wsHandler.sendToSession(sessionId, {
+		type: "variant_info",
+		variant,
+		variants: availableVariants,
+		...(lockedVariant ? { locked: true } : {}),
+		sessionId,
+	});
+	sendVariantLockInfo(deps, clientId, providerId, modelId, sessionId);
+	deps.log.info(
+		`client=${clientId} session=${sessionId} Switched to: ${modelId} (${providerId})`,
+	);
 }
 
 export async function handleSetDefaultModel(
@@ -520,20 +436,12 @@ export async function handleSwitchVariant(
 
 	// Resolve active model — per-session override first, then the OpenCode
 	// session's own model, then the global default.
-	let activeModel = sessionId
-		? deps.overrides.getModel(sessionId)
-		: deps.overrides.defaultModel;
-	if (!activeModel && sessionId) {
+	let activeModel = deps.overrides.defaultModel;
+	if (sessionId) {
 		try {
-			const session = await deps.client.getSession(sessionId);
-			if (session.modelID) {
-				activeModel = {
-					providerID: session.providerID ?? "",
-					modelID: session.modelID,
-				};
-			}
+			activeModel = await resolveSessionModel(deps, sessionId);
 		} catch {
-			// Best effort — locks degrade to no-op when the model is unknown.
+			activeModel = deps.overrides.getModel(sessionId);
 		}
 	}
 
@@ -576,6 +484,7 @@ export async function handleSwitchVariant(
 		try {
 			const providerResult = await deps.client.listProviders();
 			for (const p of providerResult.providers) {
+				if (p.id !== activeModel.providerID) continue;
 				const m = (p.models ?? []).find(
 					(mod) => mod.id === activeModel.modelID,
 				);

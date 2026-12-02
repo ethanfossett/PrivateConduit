@@ -7,6 +7,7 @@ import {
 	pruneSessionSettings,
 } from "../relay/relay-settings.js";
 import { SearchCancelledError } from "../session/session-manager.js";
+import { resolveSessionModel } from "../session/session-model.js";
 import {
 	type SessionSwitchDeps,
 	switchClientToSession,
@@ -70,31 +71,15 @@ async function sendSessionMetadata(
 			),
 		),
 
-		// Model info
+		// Model and thinking level must describe the same session selection.
 		(async () => {
-			const session = await deps.client.getSession(id);
-			if (session.modelID) {
-				deps.wsHandler.sendTo(clientId, {
-					type: "model_info",
-					model: session.modelID,
-					provider: session.providerID ?? "",
-					sessionId: id,
-				});
-			}
-		})().catch((err) =>
-			deps.log.warn(
-				`Failed to get model info for ${id}: ${err instanceof Error ? err.message : err}`,
-			),
-		),
-
-		// Variant (thinking level) + available variants for this chat's model.
-		(async () => {
-			const session = await deps.client.getSession(id);
-			// The session may not carry a model yet (created but never run); fall back
-			// to the in-memory/default model so the restored strength still reaches the UI.
-			const sessionModel = session.modelID
-				? { providerID: session.providerID ?? "", modelID: session.modelID }
-				: (deps.overrides.getModel(id) ?? deps.overrides.defaultModel);
+			const sessionModel = await resolveSessionModel(deps, id);
+			deps.wsHandler.sendTo(clientId, {
+				type: "model_info",
+				model: sessionModel?.modelID ?? "",
+				provider: sessionModel?.providerID ?? "",
+				sessionId: id,
+			});
 			const modelKey = sessionModel
 				? `${sessionModel.providerID}/${sessionModel.modelID}`
 				: "";
@@ -104,6 +89,7 @@ async function sendSessionMetadata(
 				try {
 					const providerResult = await deps.client.listProviders();
 					for (const p of providerResult.providers) {
+						if (p.id !== sessionModel.providerID) continue;
 						const m = (p.models ?? []).find(
 							(mod) => mod.id === sessionModel.modelID,
 						);

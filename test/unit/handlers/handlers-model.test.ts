@@ -93,7 +93,8 @@ describe("handleSwitchVariant", () => {
 	it("stores variant per-session and broadcasts variant_info", async () => {
 		const deps = createMockHandlerDeps();
 		vi.mocked(deps.wsHandler.getClientSession).mockReturnValue("ses-1");
-		vi.mocked(deps.overrides.getModel).mockReturnValue({
+		vi.mocked(deps.client.getSession).mockResolvedValue({
+			id: "ses-1",
 			providerID: "anthropic",
 			modelID: "claude-opus-4-6",
 		});
@@ -183,6 +184,31 @@ describe("handleSwitchVariant", () => {
 // ─── handleSwitchModel ──────────────────────────────────────────────────────
 
 describe("handleSwitchModel", () => {
+	it("records the next model only for the selected session", async () => {
+		const deps = createMockHandlerDeps();
+		vi.mocked(loadRelaySettings).mockReturnValue({});
+		await handleSwitchModel(deps, "c1", {
+			sessionId: "ses-2",
+			providerId: "nodecode",
+			modelId: "nodecode-cyber-v1",
+		});
+		expect(saveRelaySettings).toHaveBeenCalledWith(
+			{
+				sessionModels: {
+					"ses-2": { providerID: "nodecode", modelID: "nodecode-cyber-v1" },
+				},
+				sessionVariants: { "ses-2": "" },
+			},
+			deps.config.configDir,
+		);
+		expect(deps.wsHandler.sendToSession).toHaveBeenCalledWith(
+			"ses-2",
+			expect.objectContaining({ type: "model_info", sessionId: "ses-2" }),
+		);
+		expect(deps.wsHandler.broadcast).not.toHaveBeenCalled();
+		expect(deps.client.abortSession).not.toHaveBeenCalled();
+	});
+
 	it("restores persisted variant and sends variant_info after switching model", async () => {
 		const deps = createMockHandlerDeps();
 		vi.mocked(deps.wsHandler.getClientSession).mockReturnValue("ses-1");

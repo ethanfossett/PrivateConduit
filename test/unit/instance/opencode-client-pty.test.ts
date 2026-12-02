@@ -186,6 +186,28 @@ describe("skill client methods", () => {
 });
 
 describe("sendMessageAsync delivery", () => {
+	it("does not reset the active model on an unchanged queued prompt", async () => {
+		const calls = stubFetch(() => ({
+			data: {
+				id: "ses_1",
+				agent: "build",
+				model: { providerID: "opencode", id: "flash", variant: "default" },
+			},
+		}));
+		await client().sendMessageAsync("ses_1", {
+			text: "next",
+			agent: "build",
+			delivery: "queue",
+			model: { providerID: "opencode", modelID: "flash" },
+		});
+		expect(
+			calls.map(({ url, method }) => [method, url.split("/api")[1]]),
+		).toEqual([
+			["GET", "/session/ses_1"],
+			["POST", "/session/ses_1/prompt"],
+		]);
+	});
+
 	it("includes delivery and resume in the prompt body when provided", async () => {
 		// First call resolves switchModel/switchAgent; only assert the prompt POST.
 		const calls = stubFetch(() => ({ data: {} }));

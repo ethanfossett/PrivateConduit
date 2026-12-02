@@ -15,14 +15,37 @@ import { showToast } from "./ui.svelte.js";
 
 // ─── State ──────────────────────────────────────────────────────────────────
 
+const sessionModels = $state<
+	Record<string, { modelId: string; providerId: string }>
+>({});
+const unscopedModel = $state({ modelId: "", providerId: "" });
+
+function currentModelSelection() {
+	return (
+		(sessionState.currentId
+			? sessionModels[sessionState.currentId]
+			: undefined) ?? unscopedModel
+	);
+}
+
 export const discoveryState = $state({
 	agents: [] as AgentInfo[],
 	activeAgentId: null as string | null,
 	/** Custom system prompt for the current chat (empty string = none). */
 	systemPrompt: "" as string,
 	providers: [] as ProviderInfo[],
-	currentModelId: "" as string,
-	currentProviderId: "" as string,
+	get currentModelId() {
+		return currentModelSelection().modelId;
+	},
+	set currentModelId(modelId: string) {
+		setActiveModel(modelId, this.currentProviderId);
+	},
+	get currentProviderId() {
+		return currentModelSelection().providerId;
+	},
+	set currentProviderId(providerId: string) {
+		setActiveModel(this.currentModelId, providerId);
+	},
 	commands: [] as CommandInfo[],
 	commandsFetched: false,
 	skills: [] as SkillInfo[],
@@ -56,7 +79,10 @@ export function getAllModels(): ModelInfo[] {
 
 /** Get the currently active model. */
 export function getActiveModel(): ModelInfo | undefined {
-	return getAllModels().find((m) => m.id === discoveryState.currentModelId);
+	const { modelId, providerId } = currentModelSelection();
+	return getAllModels().find(
+		(m) => m.id === modelId && (!providerId || m.provider === providerId),
+	);
 }
 
 /** Get models grouped by provider for dropdown rendering. */
@@ -156,10 +182,13 @@ function forCurrentSession(msg: { sessionId?: string }): boolean {
 export function handleModelInfo(
 	msg: Extract<RelayMessage, { type: "model_info" }>,
 ): void {
-	if (!forCurrentSession(msg)) return;
-	const { model, provider } = msg;
-	if (model) discoveryState.currentModelId = model;
-	if (provider) discoveryState.currentProviderId = provider;
+	const { model, provider, sessionId } = msg;
+	if (sessionId) {
+		sessionModels[sessionId] = { modelId: model, providerId: provider };
+	} else if (model && provider) {
+		unscopedModel.modelId = model;
+		unscopedModel.providerId = provider;
+	}
 }
 
 export function handleCommandList(
@@ -201,8 +230,13 @@ export function setActiveAgent(agentId: string): void {
 }
 
 export function setActiveModel(modelId: string, providerId: string): void {
-	discoveryState.currentModelId = modelId;
-	discoveryState.currentProviderId = providerId;
+	const sessionId = sessionState.currentId;
+	if (sessionId) {
+		sessionModels[sessionId] = { modelId, providerId };
+	} else {
+		unscopedModel.modelId = modelId;
+		unscopedModel.providerId = providerId;
+	}
 }
 
 /** Get the available variants for the currently active model. */
@@ -280,8 +314,10 @@ export function clearDiscoveryState(): void {
 	discoveryState.activeAgentId = null;
 	discoveryState.systemPrompt = "";
 	discoveryState.providers = [];
-	discoveryState.currentModelId = "";
-	discoveryState.currentProviderId = "";
+	for (const sessionId of Object.keys(sessionModels))
+		delete sessionModels[sessionId];
+	unscopedModel.modelId = "";
+	unscopedModel.providerId = "";
 	discoveryState.commands = [];
 	discoveryState.commandsFetched = false;
 	discoveryState.skills = [];
