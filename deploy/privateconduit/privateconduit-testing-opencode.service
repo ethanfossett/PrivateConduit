@@ -1,0 +1,10 @@
+[Unit]
+Description=PrivateConduit testing Code runtime
+
+[Service]
+WorkingDirectory=%h/Projects/PrivateConduit-Testing
+EnvironmentFile=%h/.config/privateconduit/testing-code.env
+ExecStart=%h/.opencode/bin/opencode serve --hostname 127.0.0.1 --port 4097
+Restart=on-failure
+RestartSec=3
+UMask=0077

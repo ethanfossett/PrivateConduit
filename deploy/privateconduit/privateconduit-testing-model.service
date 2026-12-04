@@ -1,0 +1,10 @@
+[Unit]
+Description=PrivateConduit testing Chat model runtime
+
+[Service]
+EnvironmentFile=%h/.config/privateconduit/testing-model.env
+Environment=CONDUIT_CHAT_OPENCODE_BINARY=%h/.opencode/bin/opencode
+ExecStart=%h/Projects/conduit-opencode/deploy/chat/run-opencode.sh
+Restart=on-failure
+RestartSec=3
+UMask=0077

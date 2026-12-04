@@ -844,6 +844,41 @@ describe("RequestRouter", () => {
 			expect(body.authenticated).toBe(true);
 		});
 
+		it("keeps testing sign-in separate on a shared host", async () => {
+			const auth = new AuthManager();
+			auth.setPin("1234");
+			vi.stubEnv("CONDUIT_DEPLOYMENT_CHANNEL", "testing");
+			try {
+				testServer = createTestServer({ auth });
+				await testServer.start();
+				const signedIn = await fetch(testServer.url("/auth"), {
+					method: "POST",
+					body: JSON.stringify({ pin: "1234" }),
+				});
+				const cookie = signedIn.headers.get("set-cookie")?.split(";")[0] ?? "";
+				expect(cookie).toMatch(/^relay_testing_session=/);
+				const [testStatus, otherStatus] = await Promise.all([
+					fetch(testServer.url("/api/auth/status"), {
+						headers: { Cookie: cookie },
+					}),
+					fetch(testServer.url("/api/auth/status"), {
+						headers: {
+							Cookie: cookie.replace(
+								"relay_testing_session=",
+								"relay_session=",
+							),
+						},
+					}),
+				]);
+				expect(await testStatus.json()).toMatchObject({ authenticated: true });
+				expect(await otherStatus.json()).toMatchObject({
+					authenticated: false,
+				});
+			} finally {
+				vi.unstubAllEnvs();
+			}
+		});
+
 		it("returns hasPin=true and authenticated=false when PIN set and no cookie", async () => {
 			const auth = new AuthManager();
 			auth.setPin("1234");

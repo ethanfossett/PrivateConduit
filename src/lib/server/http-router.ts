@@ -123,6 +123,10 @@ function serializeProject(p: RouterProject): DashboardProjectResponse {
 export class RequestRouter {
 	private readonly chat: ChatService | undefined;
 	private readonly auth: AuthManager;
+	private readonly sessionCookieName =
+		process.env["CONDUIT_DEPLOYMENT_CHANNEL"] === "testing"
+			? "relay_testing_session"
+			: "relay_session";
 	private readonly staticDir: string;
 	private readonly getProjects: () => RouterProject[];
 	private readonly removeProject?: (slug: string) => Promise<void>;
@@ -562,7 +566,7 @@ export class RequestRouter {
 	checkAuth(req: IncomingMessage): boolean {
 		// Check cookie
 		const cookies = parseCookies(req.headers.cookie ?? "");
-		const sessionCookie = cookies["relay_session"];
+		const sessionCookie = cookies[this.sessionCookieName];
 		if (sessionCookie && this.auth.validateCookie(sessionCookie)) {
 			return true;
 		}
@@ -609,7 +613,7 @@ export class RequestRouter {
 		if (result.ok) {
 			res.writeHead(200, {
 				"Content-Type": "application/json",
-				"Set-Cookie": `relay_session=${result.cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400`,
+				"Set-Cookie": `${this.sessionCookieName}=${result.cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400`,
 			});
 			res.end(JSON.stringify({ ok: true } satisfies AuthResponse));
 		} else if (result.locked) {

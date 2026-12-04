@@ -1,0 +1,16 @@
+[Unit]
+Description=PrivateConduit testing PWA
+Wants=privateconduit-testing-opencode.service privateconduit-testing-model.service
+After=privateconduit-testing-opencode.service privateconduit-testing-model.service
+
+[Service]
+WorkingDirectory=%h/.local/share/privateconduit/channels/testing
+EnvironmentFile=%h/.config/privateconduit/testing-relay.env
+ExecStart=%h/.local/bin/node %h/.local/share/privateconduit/channels/testing/dist/src/bin/cli.js --daemon
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+UMask=0077
+
+[Install]
+WantedBy=default.target
