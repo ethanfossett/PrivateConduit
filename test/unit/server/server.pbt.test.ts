@@ -425,7 +425,9 @@ describe("Ticket 2.1 — HTTP Server PBT", () => {
 				redirect: "manual",
 			});
 			expect(unauthRes.status).toBe(302);
-			expect(unauthRes.headers.get("location")).toBe("/auth");
+			expect(unauthRes.headers.get("location")).toBe(
+				"/auth?next=%2Fp%2Fsecure-app%2F",
+			);
 
 			// Authenticate with correct PIN
 			const authRes = await fetch(`http://127.0.0.1:${port}/auth`, {
@@ -1010,7 +1012,9 @@ describe("Setup Page (8.18)", () => {
 			redirect: "manual",
 		});
 		expect(protectedRes.status).toBe(302);
-		expect(protectedRes.headers.get("location")).toBe("/auth");
+		expect(protectedRes.headers.get("location")).toBe(
+			"/auth?next=%2Fp%2Ftest-proj%2F",
+		);
 	});
 
 	it("/setup works on HTTP server", async () => {
@@ -1152,7 +1156,7 @@ describe("PIN Login Page (8.16)", () => {
 			redirect: "manual",
 		});
 		expect(res.status).toBe(302);
-		expect(res.headers.get("location")).toBe("/auth");
+		expect(res.headers.get("location")).toBe("/auth?next=%2Fp%2Fmy-app%2F");
 	});
 
 	it("API request /api/... with PIN set and no cookie returns JSON 401", async () => {

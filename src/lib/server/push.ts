@@ -2,7 +2,14 @@
 // Server-side push notification delivery using the web-push library.
 // Manages VAPID keys, browser subscriptions, and sending notifications.
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import {
+	mkdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
@@ -57,7 +64,17 @@ export interface PushPayload {
 	tag?: string;
 	url?: string;
 	type?: string;
+	slug?: string;
+	sessionId?: string;
 	[key: string]: unknown;
+}
+
+interface NotificationEntry {
+	id: string;
+	createdAt: number;
+	title: string;
+	body: string;
+	href: string;
 }
 
 // ─── PushNotificationManager ─────────────────────────────────────────────────
@@ -68,6 +85,7 @@ export class PushNotificationManager {
 	private readonly webpush: WebPushModule;
 	private vapidKeys: { publicKey: string; privateKey: string } | null = null;
 	private subscriptions = new Map<string, PushSubscriptionData>();
+	private history: NotificationEntry[] = [];
 
 	constructor(options?: PushManagerOptions) {
 		this.vapidSubject = options?.vapidSubject ?? "mailto:admin@conduit.dev";
@@ -81,6 +99,15 @@ export class PushNotificationManager {
 	async init(): Promise<{ publicKey: string }> {
 		this.vapidKeys = this.loadOrCreateVapidKeys();
 		this.loadSubscriptions();
+		try {
+			const saved: unknown = JSON.parse(
+				readFileSync(join(this.configDir, "notification-history.json"), "utf8"),
+			);
+			if (Array.isArray(saved)) this.history = saved.slice(0, 100);
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code !== "ENOENT")
+				this.log.warn("Could not load notification history");
+		}
 		return { publicKey: this.vapidKeys.publicKey };
 	}
 
@@ -116,11 +143,59 @@ export class PushNotificationManager {
 	/** Send push notification to all subscribed clients. */
 	async sendToAll(payload: PushPayload): Promise<void> {
 		const vapidDetails = this.getVapidDetails();
+		this.recordNotification(payload);
 		await Promise.all(
 			Array.from(this.subscriptions.keys(), (id) =>
 				this.deliver(id, payload, vapidDetails),
 			),
 		);
+	}
+
+	listNotifications(): readonly NotificationEntry[] {
+		return this.history;
+	}
+
+	private recordNotification(payload: PushPayload): void {
+		const project =
+			typeof payload.slug === "string" && payload.slug
+				? `/p/${encodeURIComponent(payload.slug)}/`
+				: "/";
+		const session =
+			typeof payload.sessionId === "string" && payload.sessionId
+				? `s/${encodeURIComponent(payload.sessionId)}`
+				: "";
+		const explicit =
+			typeof payload.url === "string" &&
+			/^\/chat\?c=[0-9a-f-]+$/.test(payload.url)
+				? payload.url
+				: undefined;
+		this.history = [
+			{
+				id: randomUUID(),
+				createdAt: Date.now(),
+				title: payload.title,
+				body: payload.body,
+				href: explicit ?? (project === "/" ? project : project + session),
+			},
+			...this.history,
+		].slice(0, 100);
+		const destination = join(this.configDir, "notification-history.json");
+		const staging = `${destination}.${randomUUID()}.tmp`;
+		try {
+			writeFileSync(staging, JSON.stringify(this.history), {
+				mode: 0o600,
+				flag: "wx",
+			});
+			renameSync(staging, destination);
+		} catch {
+			this.log.warn("Could not save notification history");
+		} finally {
+			try {
+				rmSync(staging, { force: true });
+			} catch {
+				/* Retry on the next event. */
+			}
+		}
 	}
 
 	/** Send a notification to one registered device and report gateway acceptance. */

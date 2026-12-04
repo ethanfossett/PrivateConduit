@@ -22,6 +22,27 @@ export function setPushActive(active: boolean): void {
 	_pushActive = active;
 }
 
+/** Re-register an existing subscription after sign-in or resuming the PWA. */
+export async function restorePushSubscription(): Promise<void> {
+	if (!getNotifSettings().push || !("serviceWorker" in navigator)) return;
+	try {
+		const registration = await navigator.serviceWorker.getRegistration();
+		const subscription = await registration?.pushManager?.getSubscription();
+		if (!subscription || !getNotifSettings().push) {
+			setPushActive(false);
+			return;
+		}
+		const response = await fetch("/api/push/subscribe", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ subscription: subscription.toJSON() }),
+		});
+		setPushActive(response.ok && getNotifSettings().push);
+	} catch {
+		setPushActive(false);
+	}
+}
+
 /** Check if push notifications are currently active. */
 export function isPushActive(): boolean {
 	return _pushActive;
@@ -79,18 +100,22 @@ export function initSWNavigationListener(): void {
 			_navigateToSession(sessionId);
 			return;
 		}
-		// The dashboard has no chat callback. Cross-project notifications must
-		// update the router with a pathname, never an absolute URL.
-		if (url?.startsWith("/") && !url.startsWith("//")) {
-			navigate(url);
-		} else if (url && typeof window !== "undefined") {
-			try {
-				const target = new URL(url, window.location.href);
-				if (target.origin === window.location.origin)
-					navigate(target.pathname + target.search + target.hash);
-			} catch {
-				/* Ignore malformed notification targets. */
-			}
+		if (!url || typeof window === "undefined") return;
+		let target: URL;
+		try {
+			target = new URL(url, window.location.href);
+		} catch {
+			return;
+		}
+		if (target.origin !== window.location.origin) return;
+		if (
+			target.pathname === "/chat" &&
+			window.location.pathname === "/chat" &&
+			target.search !== window.location.search
+		) {
+			window.location.assign(target.href);
+		} else {
+			navigate(target.pathname + target.search + target.hash);
 		}
 	});
 }

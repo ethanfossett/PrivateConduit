@@ -5,7 +5,8 @@
 <!-- svelte-ignore state_referenced_locally -->
 <script lang="ts">
 	import { onMount } from "svelte";
-	import { navigate } from "../stores/router.svelte.js";
+	import { replaceRoute } from "../stores/router.svelte.js";
+	import { restorePushSubscription } from "../stores/ws-notifications.js";
 
 	// ─── Props ──────────────────────────────────────────────────────────────────
 
@@ -52,7 +53,20 @@
 				// to avoid the server's single-project 302 redirect, which
 				// would dump the user into ChatLayout's ConnectOverlay with
 				// no way to navigate back to the dashboard.
-				navigate("/");
+				const next = new URLSearchParams(window.location.search).get("next");
+				let destination = "/";
+				try {
+					const target = next?.startsWith("/") ? new URL(next, window.location.origin) : null;
+					if (target?.origin === window.location.origin &&
+						(target.pathname === "/chat" || target.pathname === "/chat/" ||
+							/^\/p\/[^/]+(?:\/s\/[^/]+)?\/?$/.test(target.pathname))) {
+						destination = target.pathname + target.search;
+					}
+				} catch {
+					// A malformed target falls back to the dashboard.
+				}
+				replaceRoute(destination);
+				void restorePushSubscription();
 				return;
 			}
 			if (data.locked) {

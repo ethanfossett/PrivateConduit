@@ -104,7 +104,7 @@
 			...(data !== undefined && { body: JSON.stringify(data) }),
 		});
 		if (response.status === 401) {
-			navigate("/auth");
+			navigate(`/auth?${new URLSearchParams({ next: window.location.pathname + window.location.search })}`);
 			throw new ChatApiError(401, "Sign in again to open Chat.");
 		}
 		const result = await response.json().catch(() => {

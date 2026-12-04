@@ -241,7 +241,12 @@ export class RequestRouter {
 						}
 						if (isBrowserRoute) {
 							if (pathname !== "/auth") {
-								res.writeHead(302, { Location: "/auth" });
+								res.writeHead(302, {
+									Location:
+										pathname === "/"
+											? "/auth"
+											: `/auth?${new URLSearchParams({ next: pathname + url.search })}`,
+								});
 								res.end();
 								return;
 							}
@@ -749,6 +754,19 @@ export class RequestRouter {
 					} satisfies ApiError),
 				);
 			}
+			return true;
+		}
+
+		if (pathname === "/api/push/history" && req.method === "GET") {
+			res.writeHead(200, {
+				"Content-Type": "application/json",
+				"Cache-Control": "no-store",
+			});
+			res.end(
+				JSON.stringify({
+					entries: this.pushManager?.listNotifications() ?? [],
+				}),
+			);
 			return true;
 		}
 

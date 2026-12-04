@@ -251,6 +251,27 @@
 
 	// ─── Notification handlers ──────────────────────────────────────────────
 
+	let alertHistory = $state<{ id: string; createdAt: number; title: string; body: string; href: string }[]>([]);
+	let historyError = $state(false);
+	let historyLoading = $state(false);
+	async function refreshAlertHistory() {
+		historyError = false;
+		historyLoading = true;
+		try {
+			const response = await fetch("/api/push/history");
+			if (!response.ok) throw new Error("Could not load alerts");
+			alertHistory = (await response.json()).entries;
+		} catch {
+			historyError = true;
+		} finally {
+			historyLoading = false;
+		}
+	}
+
+	$effect(() => {
+		if (visible && activeTab === "notifications") void refreshAlertHistory();
+	});
+
 	let pushTestStatus = $state("");
 	let pushTestBusy = $state(false);
 
@@ -450,6 +471,23 @@
 						{:else if browserBlocked}
 							<div class="px-2 py-1.5 text-xs text-error">Browser alerts are blocked. Update site settings to allow notifications.</div>
 						{/if}
+						<section class="border-t border-border pt-4" aria-label="Recent alerts">
+							<div class="mb-2 flex items-center justify-between">
+								<h3 class="text-sm font-medium">Recent alerts</h3>
+								<button type="button" class="text-xs underline" disabled={historyLoading} onclick={refreshAlertHistory}>Refresh</button>
+							</div>
+							{#if historyError}<p role="status" class="text-xs text-error">Could not load recent alerts.</p>
+							{:else if !historyLoading && alertHistory.length === 0}<p class="text-xs text-text-muted">No alerts yet.</p>{/if}
+							<ul class="divide-y divide-border">
+								{#each alertHistory as alert (alert.id)}
+									<li><a href={alert.href} class="block py-3">
+										<span class="block text-sm">{alert.title}</span>
+										<span class="block whitespace-pre-line text-xs text-text-muted">{alert.body}</span>
+										<span class="block text-xs text-text-muted">{new Date(alert.createdAt).toLocaleString()}</span>
+									</a></li>
+								{/each}
+							</ul>
+						</section>
 					</div>
 
 				<!-- ═══ Appearance ═══ -->

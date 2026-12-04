@@ -690,6 +690,36 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 			expect(mgr2.getSubscriptionCount()).toBe(0);
 		});
 
+		it("keeps recent alerts after restart even without a push subscription", async () => {
+			const { mock, sendNotification } = createMockWebpush();
+			const first = new PushNotificationManager({
+				configDir: tmpDir,
+				_webpush: mock,
+			});
+			await first.init();
+			await first.sendToAll({
+				type: "done",
+				title: "Reply ready",
+				body: "Tap to open",
+				slug: "demo",
+				sessionId: "ses_1",
+			});
+
+			const restarted = new PushNotificationManager({
+				configDir: tmpDir,
+				_webpush: mock,
+			});
+			await restarted.init();
+
+			expect(sendNotification).not.toHaveBeenCalled();
+			expect(restarted.listNotifications()).toEqual([
+				expect.objectContaining({
+					title: "Reply ready",
+					href: "/p/demo/s/ses_1",
+				}),
+			]);
+		});
+
 		it("restores subscriptions without sending silent notifications", async () => {
 			const { mock, sendNotification } = createMockWebpush();
 			const first = new PushNotificationManager({
