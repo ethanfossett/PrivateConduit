@@ -15,14 +15,23 @@ for (const channel of ["production", "testing"]) {
 	await symlink("../source/node_modules", join(target, "node_modules"), "dir");
 	await cp(join(root, "source", "package.json"), join(target, "package.json"));
 	const frontend = join(target, "dist", "frontend");
-	const manifestFile = join(frontend, "static", "manifest.webmanifest");
-	const manifest = JSON.parse(await readFile(manifestFile, "utf8"));
-	manifest.name = name;
-	manifest.short_name = name;
-	if (channel === "testing") manifest.id = "/privateconduit-testing";
-	await writeFile(manifestFile, JSON.stringify(manifest));
 	const indexFile = join(frontend, "index.html");
-	const html = (await readFile(indexFile, "utf8"))
+	const raw = await readFile(indexFile, "utf8");
+	const manifestLink = raw.match(/rel="manifest" href="([^"]+)"/);
+	if (!manifestLink?.[1]?.startsWith("/assets/"))
+		throw new Error("Built manifest link missing");
+	const manifest = JSON.parse(
+		await readFile(join(frontend, manifestLink[1]), "utf8"),
+	);
+	manifest.name = name;
+	manifest.short_name = channel === "testing" ? "Conduit Test" : name;
+	if (channel === "testing") manifest.id = "/privateconduit-testing";
+	await writeFile(
+		join(frontend, "manifest.webmanifest"),
+		JSON.stringify(manifest),
+	);
+	const html = raw
+		.replace(manifestLink[0], 'rel="manifest" href="/manifest.webmanifest"')
 		.replace(/<title>[^<]*<\/title>/, `<title>${name}</title>`)
 		.replace(
 			/(name="apple-mobile-web-app-title" content=")[^"]*"/,
@@ -34,7 +43,7 @@ for (const channel of ["production", "testing"]) {
 			: "";
 	await writeFile(indexFile, html.replace("</body>", `${banner}</body>`));
 	await writeFile(
-		join(frontend, "static", "release.json"),
+		join(frontend, "release.json"),
 		JSON.stringify({ channel, name, commit: sha }),
 	);
 }

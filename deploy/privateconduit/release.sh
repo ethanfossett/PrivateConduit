@@ -24,8 +24,8 @@ git_repo() { git -C "$repo" "$@"; }
 
 channel_head() {
     local channel="$1"
-    if [[ -r "$root/channels/$channel/dist/frontend/static/release.json" ]]; then
-        jq -r .commit "$root/channels/$channel/dist/frontend/static/release.json"
+    if [[ -r "$root/channels/$channel/dist/frontend/release.json" ]]; then
+        jq -r .commit "$root/channels/$channel/dist/frontend/release.json"
     fi
 }
 
@@ -34,7 +34,7 @@ smoke() {
     [[ "$channel" != testing ]] || port=2646
     local origin="http://127.0.0.1:$port"
     for _ in {1..30}; do
-        if curl -fsS --max-time 2 "$origin/static/release.json" 2>/dev/null |
+        if curl -fsS --max-time 2 "$origin/release.json" 2>/dev/null |
             jq -e --arg sha "$commit" --arg channel "$channel" '.commit == $sha and .channel == $channel' >/dev/null &&
             curl -fsS --max-time 2 "$origin/api/auth/status" |
             jq -e '.hasPin == true' >/dev/null &&
@@ -86,7 +86,7 @@ build_release() {
         pnpm lint &&
         pnpm test:unit &&
         pnpm build &&
-        "$node_bin" "$repo/deploy/privateconduit/stamp.mjs" "$staging" "$sha" &&
+        "$node_bin" "$staging/source/deploy/privateconduit/stamp.mjs" "$staging" "$sha" &&
         touch "$staging/verified"
     ) >"$staging/verification.log" 2>&1; then
         tail -50 "$staging/verification.log" >&2
