@@ -312,12 +312,14 @@ describe("requestCreateTab", () => {
 // ─── requestCloseTab ────────────────────────────────────────────────────────
 
 describe("requestCloseTab", () => {
-	it("sends pty_close and removes the tab optimistically", () => {
+	it("keeps the tab until the server confirms closure", () => {
 		handlePtyCreated(ptyCreatedMsg("pty1"));
 		const sent: Record<string, unknown>[] = [];
 		requestCloseTab("pty1", (data) => sent.push(data));
 		// biome-ignore lint/style/noNonNullAssertion: safe — guarded by prior assertion
 		expect(sent[0]!["type"]).toBe("pty_close");
+		expect(terminalState.tabs.size).toBe(1);
+		handlePtyDeleted({ type: "pty_deleted", ptyId: "pty1" });
 		expect(terminalState.tabs.size).toBe(0);
 	});
 });
@@ -461,14 +463,15 @@ describe("tab number reuse", () => {
 		expect(terminalState.tabs.get("pty2")?.title).toBe("Terminal 1");
 	});
 
-	it("requestCloseTab releases tab number via optimistic deletion", () => {
+	it("confirmed closure releases the tab number", () => {
 		handlePtyCreated(ptyCreatedMsg("pty1"));
 		handlePtyCreated(ptyCreatedMsg("pty2"));
 
 		const sent: Record<string, unknown>[] = [];
 		requestCloseTab("pty1", (data) => sent.push(data));
 
-		// Optimistically deleted — number 1 should be reusable
+		handlePtyDeleted({ type: "pty_deleted", ptyId: "pty1" });
+		// Confirmed close makes the number reusable
 		handlePtyCreated(ptyCreatedMsg("pty3"));
 		expect(terminalState.tabs.get("pty3")?.title).toBe("Terminal 1");
 	});
@@ -542,10 +545,10 @@ describe("handlePtyList", () => {
 		expect(terminalState.tabs.has("pty2")).toBe(true);
 	});
 
-	it("ignores empty pty list", () => {
+	it("clears stale tabs on an authoritative empty pty list", () => {
 		handlePtyCreated(ptyCreatedMsg("pty1"));
 		handlePtyList({ type: "pty_list", ptys: [] });
-		expect(terminalState.tabs.size).toBe(1);
+		expect(terminalState.tabs.size).toBe(0);
 	});
 
 	it("marks exited PTYs", () => {

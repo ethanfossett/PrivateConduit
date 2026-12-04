@@ -19,6 +19,8 @@ import { resolveNotifications } from "./notification-policy.js";
 import {
 	extractSessionId as extractSessionIdFromEvent,
 	hasSessionID,
+	isFormCancelledEvent,
+	isFormRepliedEvent,
 	isPermissionRepliedEvent,
 	isSessionErrorEvent,
 } from "./opencode-events.js";
@@ -296,8 +298,26 @@ export function handleSSEEvent(
 			);
 		}
 	}
+	if (isFormRepliedEvent(event) || isFormCancelledEvent(event)) {
+		const toolId = event.properties.id;
+		if (eventSessionId)
+			sessionMgr.decrementPendingQuestionCount(eventSessionId, toolId);
+		wsHandler.broadcast({
+			type: "ask_user_resolved",
+			toolId,
+			...(eventSessionId && { sessionId: eventSessionId }),
+		});
+	}
+
 	if (isPermissionRepliedEvent(event)) {
-		permissionBridge.onPermissionReplied(event.properties.requestID);
+		const { requestID, reply } = event.properties;
+		permissionBridge.onPermissionReplied(requestID);
+		if (typeof reply === "string")
+			wsHandler.broadcast({
+				type: "permission_resolved",
+				requestId: requestID as PermissionId,
+				decision: reply,
+			});
 	}
 
 	// ── Session lifecycle → refresh session list ─────────────────────────

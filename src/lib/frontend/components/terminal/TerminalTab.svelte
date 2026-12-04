@@ -12,6 +12,7 @@
 		registerTerminalAdapter,
 		unregisterTerminalAdapter,
 	} from "../../stores/terminal.svelte.js";
+	import { showToast } from "../../stores/ui.svelte.js";
 	import { wsSend } from "../../stores/ws.svelte.js";
 	import { XtermAdapter, ANSI_THEME } from "../../utils/xterm-adapter.js";
 	import {
@@ -56,7 +57,9 @@
 			if (!inputBuffer) return;
 			const data = inputBuffer;
 			inputBuffer = "";
-			wsSend({ type: "pty_input", ptyId, data });
+			if (!wsSend({ type: "pty_input", ptyId, data })) {
+				showToast("Terminal disconnected. Reconnect and re-enter your input.", { variant: "warn" });
+			}
 		}
 		xterm.onData((data: string) => {
 			inputBuffer += data;
@@ -97,13 +100,15 @@
 
 		// Own resize handling — fit terminal when container dimensions change
 		let resizeFrame = 0;
-		const ro = new ResizeObserver(() => {
+		const fitOnResize = () => {
 			if (!active || resizeFrame) return;
 			resizeFrame = requestAnimationFrame(() => {
 				resizeFrame = 0;
 				if (active) xterm.resize();
 			});
-		});
+		};
+		const ro = new ResizeObserver(fitOnResize);
+		window.visualViewport?.addEventListener("resize", fitOnResize);
 		ro.observe(containerEl);
 
 		// ─── Touch scrolling ──────────────────────────────────────────────────
@@ -155,6 +160,7 @@
 			containerEl.removeEventListener("touchstart", onTouchStart);
 			containerEl.removeEventListener("touchmove", onTouchMove);
 			containerEl.removeEventListener("touchend", onTouchEnd);
+			window.visualViewport?.removeEventListener("resize", fitOnResize);
 			cancelAnimationFrame(resizeFrame);
 			ro.disconnect();
 			unsubOutput();

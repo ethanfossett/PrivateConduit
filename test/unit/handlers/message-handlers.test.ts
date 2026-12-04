@@ -724,31 +724,21 @@ describe("handleAskUserResponse", () => {
 		);
 	});
 
-	it("falls back to listPendingQuestions when replyQuestion fails", async () => {
+	it("reports replyQuestion failures for the original request", async () => {
 		const deps = createMockHandlerDeps();
-		vi.mocked(deps.client.replyQuestion)
-			.mockRejectedValueOnce(new Error("not found"))
-			.mockResolvedValueOnce(undefined);
-		vi.mocked(deps.client.listPendingQuestions).mockResolvedValue([
-			{ id: "que_fallback" },
-		]);
-
+		vi.mocked(deps.client.replyQuestion).mockRejectedValueOnce(
+			new Error("not found"),
+		);
 		await handleAskUserResponse(deps, "client-1", {
 			toolId: "toolu_123",
 			answers: { "0": "yes" },
 		});
-
-		expect(deps.client.listPendingQuestions).toHaveBeenCalled();
-		expect(deps.client.replyQuestion).toHaveBeenCalledWith({
-			id: "que_fallback",
-			sessionId: "",
-			answers: [["yes"]],
-		});
-		expect(deps.wsHandler.broadcast).toHaveBeenCalledWith({
-			type: "ask_user_resolved",
-			toolId: "que_fallback",
-			sessionId: "",
-		});
+		expect(deps.client.replyQuestion).toHaveBeenCalledTimes(1);
+		expect(deps.wsHandler.broadcast).not.toHaveBeenCalled();
+		expect(deps.wsHandler.sendTo).toHaveBeenCalledWith(
+			"client-1",
+			expect.objectContaining({ type: "ask_user_error", toolId: "toolu_123" }),
+		);
 	});
 
 	it("logs dropped answer when replyQuestion fails and no pending questions", async () => {
@@ -766,16 +756,18 @@ describe("handleAskUserResponse", () => {
 			answers: { "0": "yes" },
 		});
 
-		expect(deps.client.listPendingQuestions).toHaveBeenCalled();
+		expect(deps.client.listPendingQuestions).not.toHaveBeenCalled();
 		// broadcast should NOT have been called since both paths failed
 		expect(deps.wsHandler.broadcast).not.toHaveBeenCalled();
 		// Should log a "DROPPED" message via warn
-		expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("DROPPED"));
+		expect(warnSpy).toHaveBeenCalledWith(
+			expect.stringContaining("replyQuestion failed"),
+		);
 		// Should send ask_user_error to the client
 		expect(deps.wsHandler.sendTo).toHaveBeenCalledWith("client-1", {
 			type: "ask_user_error",
 			toolId: "toolu_123",
-			message: expect.stringContaining("terminal session"),
+			message: expect.stringContaining("still pending"),
 		});
 	});
 });
@@ -804,24 +796,18 @@ describe("handleQuestionReject", () => {
 		);
 	});
 
-	it("falls back to listPendingQuestions when rejectQuestion fails", async () => {
+	it("reports rejectQuestion failures for the original request", async () => {
 		const deps = createMockHandlerDeps();
-		vi.mocked(deps.client.rejectQuestion)
-			.mockRejectedValueOnce(new Error("not found"))
-			.mockResolvedValueOnce(undefined);
-		vi.mocked(deps.client.listPendingQuestions).mockResolvedValue([
-			{ id: "que_from_api" },
-		]);
-
+		vi.mocked(deps.client.rejectQuestion).mockRejectedValueOnce(
+			new Error("not found"),
+		);
 		await handleQuestionReject(deps, "client-1", { toolId: "toolu_123" });
-
-		expect(deps.client.listPendingQuestions).toHaveBeenCalled();
-		expect(deps.client.rejectQuestion).toHaveBeenCalledWith("que_from_api", "");
-		expect(deps.wsHandler.broadcast).toHaveBeenCalledWith({
-			type: "ask_user_resolved",
-			toolId: "que_from_api",
-			sessionId: "",
-		});
+		expect(deps.client.rejectQuestion).toHaveBeenCalledTimes(1);
+		expect(deps.wsHandler.broadcast).not.toHaveBeenCalled();
+		expect(deps.wsHandler.sendTo).toHaveBeenCalledWith(
+			"client-1",
+			expect.objectContaining({ type: "ask_user_error", toolId: "toolu_123" }),
+		);
 	});
 
 	it("does nothing when toolId is empty", async () => {

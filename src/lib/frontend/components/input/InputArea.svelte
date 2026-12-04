@@ -935,6 +935,11 @@
 						<!-- Pending attachment previews -->
 			{#if pendingAttachments.length > 0}
 				<PastePreview attachments={pendingAttachments} onRemove={removePendingAttachment} />
+				<details class="mx-4 mb-2 text-xs text-text-muted">
+					<summary class="min-h-[32px] cursor-pointer">Review files sent with this prompt</summary>
+					<ul class="list-disc ps-4">{#each pendingAttachments as attachment}<li class="break-all">{attachment.name}</li>{/each}</ul>
+					<p class="mt-1">These attachments go to the model selected below when you send.</p>
+				</details>
 			{/if}
 			{#if attachmentsLoading || attachmentsSaving}
 				<p class="text-xs text-text-muted px-4 py-1" role="status">{attachmentsLoading ? "Restoring attachments…" : "Saving attachment draft…"}</p>

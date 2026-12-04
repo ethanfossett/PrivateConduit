@@ -3,6 +3,7 @@
 <!-- Preserves .question-card class and [data-question-tool-id] for E2E. -->
 
 <script lang="ts">
+	import { onDestroy } from "svelte";
 	import type { QuestionRequest } from "../../types.js";
 	import { wsSend } from "../../stores/ws.svelte.js";
 	import {
@@ -30,6 +31,7 @@
 
 	/** Timer for reverting from "submitting" to null on server error */
 	let submitTimeout: ReturnType<typeof setTimeout> | undefined;
+	onDestroy(() => clearTimeout(submitTimeout));
 
 	// Selection state: question index -> selected value(s)
 	let selections = $state(new Map<number, string | string[]>());
@@ -148,15 +150,14 @@
 		if (!canSubmit || resolved) return;
 		errorMessage = null; // Clear any previous error
 		const answers = buildAnswerPayload(selections, request.questions);
-		wsSend({
-			type: "ask_user_response",
-			toolId: request.toolId,
-			answers,
-		});
-		// Show "submitting" state until the server confirms with ask_user_resolved
-		// (which removes this question from pendingQuestions, unmounting us).
-		// If the server fails, an ask_user_error message will revert us immediately.
-		// As a safety net, also revert after 10s if nothing happens.
+		if (!wsSend({ type: "ask_user_response", toolId: request.toolId, answers })) {
+			errorMessage = "Reconnect to send your answer.";
+			return;
+		}
+		waitForResolution();
+	}
+
+	function waitForResolution() {
 		resolved = "submitting";
 		clearTimeout(submitTimeout);
 		submitTimeout = setTimeout(() => {
@@ -169,8 +170,12 @@
 
 	function handleSkip() {
 		if (resolved) return;
-		wsSend({ type: "question_reject", toolId: request.toolId });
-		resolved = "skipped";
+		if (!wsSend({ type: "question_reject", toolId: request.toolId })) {
+			errorMessage = "Reconnect to skip this question.";
+			return;
+		}
+		errorMessage = null;
+		waitForResolution();
 	}
 
 	function isRadioChecked(qIdx: number, value: string): boolean {

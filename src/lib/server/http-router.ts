@@ -82,6 +82,8 @@ export interface RequestRouterDeps {
 	getProjects: () => RouterProject[];
 	/** Remove a project by slug (optional — daemon mode only). */
 	removeProject?: (slug: string) => Promise<void>;
+	codeReview?: (slug: string) => Promise<object>;
+	createWorktree?: (slug: string) => Promise<object>;
 	port: number;
 	isTls: boolean;
 	pushManager?: PushNotificationManager;
@@ -124,6 +126,8 @@ export class RequestRouter {
 	private readonly staticDir: string;
 	private readonly getProjects: () => RouterProject[];
 	private readonly removeProject?: (slug: string) => Promise<void>;
+	private readonly codeReview: RequestRouterDeps["codeReview"];
+	private readonly createWorktree: RequestRouterDeps["createWorktree"];
 	private readonly port: number;
 	private readonly isTls: boolean;
 	private readonly pushManager?: PushNotificationManager;
@@ -139,6 +143,8 @@ export class RequestRouter {
 		this.staticDir = deps.staticDir;
 		this.getProjects = deps.getProjects;
 		if (deps.removeProject) this.removeProject = deps.removeProject;
+		this.codeReview = deps.codeReview;
+		this.createWorktree = deps.createWorktree;
 		this.port = deps.port;
 		this.isTls = deps.isTls;
 		if (deps.pushManager != null) this.pushManager = deps.pushManager;
@@ -344,6 +350,47 @@ export class RequestRouter {
 			) {
 				res.setHeader("X-DNS-Prefetch-Control", "off");
 				await this.serveStaticFile(res, "index.html");
+				return;
+			}
+
+			const workstation = /^\/api\/code\/([^/]+)\/(review|worktree)$/.exec(
+				pathname,
+			);
+			if (workstation) {
+				const slug = decodeURIComponent(workstation[1] ?? "");
+				const project = this.getProjects().find((entry) => entry.slug === slug);
+				const operation =
+					workstation[2] === "review" && req.method === "GET"
+						? this.codeReview
+						: workstation[2] === "worktree" &&
+								req.method === "POST" &&
+								req.headers["x-conduit-workstation"] === "1"
+							? this.createWorktree
+							: undefined;
+				if (!project || !operation) {
+					res.writeHead(404);
+					res.end();
+					return;
+				}
+				try {
+					const data = await operation(slug);
+					res.writeHead(200, {
+						"Content-Type": "application/json",
+						"Cache-Control": "no-store",
+					});
+					res.end(JSON.stringify(data));
+				} catch {
+					res.writeHead(409, {
+						"Content-Type": "application/json",
+						"Cache-Control": "no-store",
+					});
+					res.end(
+						JSON.stringify({
+							message:
+								"The relay could not complete this Git operation. Check the project’s local checkout.",
+						}),
+					);
+				}
 				return;
 			}
 

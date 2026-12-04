@@ -17,7 +17,7 @@
 		closePanel,
 		pasteToTerminal,
 	} from "../../stores/terminal.svelte.js";
-	import { wsSend } from "../../stores/ws.svelte.js";
+	import { getIsConnected, wsSend } from "../../stores/ws.svelte.js";
 	import TerminalTab from "./TerminalTab.svelte";
 
 	// ─── Props ────────────────────────────────────────────────────────────────
@@ -104,7 +104,11 @@
 	 * paste mode and onData→pty_input behave exactly like typing.
 	 */
 	async function handlePaste() {
-		if (!activeTabId) return;
+		const target = activeTabId;
+		if (!target || !getIsConnected()) {
+			terminalState.statusMessage = "Reconnect before pasting into the terminal.";
+			return;
+		}
 		try {
 			if (typeof navigator === "undefined" || !navigator.clipboard?.readText) {
 				terminalState.statusMessage =
@@ -116,7 +120,11 @@
 				terminalState.statusMessage = "Clipboard is empty";
 				return;
 			}
-			if (!pasteToTerminal(activeTabId, text)) {
+			if (activeTabId !== target || !getIsConnected()) {
+				terminalState.statusMessage = "Terminal changed while reading the clipboard. Paste again.";
+				return;
+			}
+			if (!pasteToTerminal(target, text)) {
 				terminalState.statusMessage = "Terminal is not ready yet";
 				return;
 			}
@@ -124,6 +132,20 @@
 		} catch {
 			terminalState.statusMessage =
 				"Allow paste access for this site, then try again";
+		}
+	}
+
+	const mobileKeys = [
+		{ label: "Esc", value: "\x1b" },
+		{ label: "Tab", value: "\t" },
+		{ label: "↑", value: "\x1b[A" },
+		{ label: "↓", value: "\x1b[B" },
+		{ label: "Ctrl+C", value: "\x03" },
+	];
+
+	function sendTerminalKey(data: string) {
+		if (!activeTabId || !getIsConnected() || !wsSend({ type: "pty_input", ptyId: activeTabId, data })) {
+			terminalState.statusMessage = "Reconnect before sending terminal input.";
 		}
 	}
 
@@ -277,6 +299,14 @@
 				&#215;
 			</button>
 		</div>
+
+		{#if activeTabId}
+			<div role="group" aria-label="Terminal shortcuts" class="flex shrink-0 gap-1 overflow-x-auto border-b border-border px-2 sm:hidden">
+				{#each mobileKeys as key (key.label)}
+					<button type="button" class="min-h-[44px] min-w-[44px] rounded-md px-2 text-xs text-text-muted hover:bg-bg-alt" onclick={() => sendTerminalKey(key.value)}>{key.label}</button>
+				{/each}
+			</div>
+		{/if}
 
 		<!-- Terminal body area -->
 		<div class="term-body flex-1 relative overflow-hidden bg-code-bg">

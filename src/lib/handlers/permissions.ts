@@ -40,11 +40,13 @@ export async function handlePermissionResponse(
 	payload: PayloadMap["permission_response"],
 ): Promise<void> {
 	const { requestId, decision, persistScope, persistPattern } = payload;
-	const sessionId = resolveSession(deps, clientId) ?? "";
+	const selectedSession = resolveSession(deps, clientId) ?? "";
 	const result = deps.permissionBridge.onPermissionResponse(
 		requestId,
 		decision,
+		false,
 	);
+	const sessionId = result?.sessionId || selectedSession;
 	if (result) {
 		deps.log.info(
 			`client=${clientId} session=${sessionId} ${result.toolName}: ${result.mapped}`,
@@ -54,6 +56,7 @@ export async function handlePermissionResponse(
 			sessionId,
 			decision: result.mapped,
 		});
+		deps.permissionBridge.onPermissionReplied(requestId);
 		deps.wsHandler.broadcast({
 			type: "permission_resolved",
 			requestId,
@@ -187,9 +190,7 @@ export async function handleAskUserResponse(
 
 	// The toolId from the frontend is the `que_` ID that was included in the
 	// `ask_user` WebSocket message.  Call the OpenCode API directly.
-	deps.log.info(
-		`client=${clientId} session=${sessionId} answering: ${toolId} payload=${JSON.stringify({ id: toolId, answers: formatted })}`,
-	);
+	deps.log.info(`client=${clientId} session=${sessionId} answering: ${toolId}`);
 
 	try {
 		await deps.client.replyQuestion({
@@ -198,45 +199,12 @@ export async function handleAskUserResponse(
 			answers: formatted,
 		});
 		deps.wsHandler.broadcast({ type: "ask_user_resolved", toolId, sessionId });
-		if (sessionId) deps.sessionMgr.decrementPendingQuestionCount(sessionId);
+		if (sessionId)
+			deps.sessionMgr.decrementPendingQuestionCount(sessionId, toolId);
 		restartProcessingTimeout(deps, sessionId);
-	} catch (err) {
+	} catch {
 		deps.log.warn(
-			`client=${clientId} session=${sessionId} replyQuestion failed for ${toolId}: ${err}`,
-		);
-
-		// API rejected the toolId — fall back to querying pending questions
-		// and replying to the first match.
-		try {
-			const pendingQuestions = await deps.client.listPendingQuestions();
-			if (pendingQuestions.length > 0) {
-				// biome-ignore lint/style/noNonNullAssertion: safe — guarded by length check
-				const queId = pendingQuestions[0]!.id;
-				deps.log.info(
-					`client=${clientId} session=${sessionId} API fallback: ${toolId} → ${queId}`,
-				);
-				await deps.client.replyQuestion({
-					id: queId,
-					sessionId,
-					answers: formatted,
-				});
-				deps.wsHandler.broadcast({
-					type: "ask_user_resolved",
-					toolId: queId,
-					sessionId,
-				});
-				if (sessionId) deps.sessionMgr.decrementPendingQuestionCount(sessionId);
-				restartProcessingTimeout(deps, sessionId);
-				return;
-			}
-		} catch (fallbackErr) {
-			deps.log.warn(
-				`client=${clientId} session=${sessionId} API fallback also failed: ${fallbackErr}`,
-			);
-		}
-
-		deps.log.warn(
-			`client=${clientId} session=${sessionId} answer DROPPED (no pending question found): ${toolId}`,
+			`client=${clientId} session=${sessionId} replyQuestion failed for ${toolId}`,
 		);
 
 		// Notify the frontend so the QuestionCard can show an error
@@ -245,7 +213,7 @@ export async function handleAskUserResponse(
 			type: "ask_user_error",
 			toolId,
 			message:
-				"This question was asked in a terminal session and can't be answered from the browser. Answer it in the terminal, or send a follow-up message to continue.",
+				"Could not deliver your answer to this question. Check that the question is still pending and try again.",
 		});
 	}
 }
@@ -265,44 +233,20 @@ export async function handleQuestionReject(
 	try {
 		await deps.client.rejectQuestion(toolId, sessionId);
 		deps.wsHandler.broadcast({ type: "ask_user_resolved", toolId, sessionId });
-		if (sessionId) deps.sessionMgr.decrementPendingQuestionCount(sessionId);
+		if (sessionId)
+			deps.sessionMgr.decrementPendingQuestionCount(sessionId, toolId);
 		restartProcessingTimeout(deps, sessionId);
-	} catch (err) {
+	} catch {
 		deps.log.warn(
-			`client=${clientId} session=${sessionId} rejectQuestion failed for ${toolId}: ${err}`,
+			`client=${clientId} session=${sessionId} rejectQuestion failed for ${toolId}`,
 		);
-
-		// API rejected the toolId — fall back to querying pending questions
-		try {
-			const pendingQuestions = await deps.client.listPendingQuestions();
-			if (pendingQuestions.length > 0) {
-				// biome-ignore lint/style/noNonNullAssertion: safe — guarded by length check
-				const queId = pendingQuestions[0]!.id;
-				deps.log.info(
-					`client=${clientId} session=${sessionId} reject fallback: ${toolId} → ${queId}`,
-				);
-				await deps.client.rejectQuestion(queId, sessionId);
-				deps.wsHandler.broadcast({
-					type: "ask_user_resolved",
-					toolId: queId,
-					sessionId,
-				});
-				if (sessionId) deps.sessionMgr.decrementPendingQuestionCount(sessionId);
-				restartProcessingTimeout(deps, sessionId);
-				return;
-			}
-		} catch (fallbackErr) {
-			deps.log.warn(
-				`client=${clientId} session=${sessionId} reject fallback also failed: ${fallbackErr}`,
-			);
-		}
 
 		// Notify the frontend so the QuestionCard can show an error
 		deps.wsHandler.sendTo(clientId, {
 			type: "ask_user_error",
 			toolId,
 			message:
-				"This question was asked in a terminal session and can't be skipped from the browser. Answer it in the terminal, or send a follow-up message to continue.",
+				"Could not skip this question. Check that it is still pending and try again.",
 		});
 	}
 }

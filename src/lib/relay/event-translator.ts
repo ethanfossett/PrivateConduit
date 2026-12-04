@@ -452,18 +452,23 @@ function normalizeFormFields(
 /** Translate a v2 form field → AskUserQuestion */
 export function mapFormField(field: FormField): AskUserQuestion {
 	const header = field.title ?? field.key ?? "";
-	const options = (field.options ?? []).map((o) => {
-		const label = o.label ?? String(o.value ?? "");
-		return o.description != null
-			? { label, description: o.description }
-			: { label };
-	});
+	const options =
+		field.type === "boolean"
+			? [{ label: "Yes" }, { label: "No" }]
+			: (field.options ?? []).map((o) => {
+					const label = o.label ?? String(o.value ?? "");
+					return o.description != null
+						? { label, description: o.description }
+						: { label };
+				});
 	return {
 		question: header,
 		header,
 		options,
 		multiSelect: field.type === "multiselect",
-		custom: field.custom ?? true,
+		custom: field.type === "boolean" ? false : (field.custom ?? true),
+		...(field.key && { key: field.key }),
+		...(field.type && { fieldType: field.type }),
 	};
 }
 

@@ -107,6 +107,7 @@ export interface ProviderInfo {
 	id: string;
 	name: string;
 	configured: boolean;
+	location?: "loopback" | "network";
 	models: ModelInfo[];
 }
 

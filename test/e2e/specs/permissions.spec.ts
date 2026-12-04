@@ -50,7 +50,7 @@ test.describe("Permissions", () => {
 		const card = await perm.waitForCard(30_000);
 
 		// Card should have Allow button
-		const allowBtn = card.locator("button", { hasText: /^Allow$/ });
+		const allowBtn = card.locator("button", { hasText: /^Allow once$/ });
 		await expect(allowBtn).toBeVisible();
 
 		// Card should have Deny button

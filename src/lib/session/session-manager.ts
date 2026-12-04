@@ -550,6 +550,8 @@ export class SessionManager extends EventEmitter<SessionManagerEvents> {
 
 	// ─── Pending Question Counts ──────────────────────────────────────────
 
+	private readonly resolvedQuestions = new Set<string>();
+
 	/** Increment pending question count (called from SSE wiring on question.asked). */
 	incrementPendingQuestionCount(sessionId: string): void {
 		const current = this.pendingQuestionCounts.get(sessionId) ?? 0;
@@ -557,7 +559,14 @@ export class SessionManager extends EventEmitter<SessionManagerEvents> {
 	}
 
 	/** Decrement pending question count (called from handlers on answer/reject). */
-	decrementPendingQuestionCount(sessionId: string): void {
+	decrementPendingQuestionCount(sessionId: string, toolId?: string): void {
+		if (toolId) {
+			if (this.resolvedQuestions.has(toolId)) return;
+			this.resolvedQuestions.add(toolId);
+			const oldest = this.resolvedQuestions.values().next().value;
+			if (this.resolvedQuestions.size > 512 && oldest)
+				this.resolvedQuestions.delete(oldest);
+		}
 		const current = this.pendingQuestionCounts.get(sessionId) ?? 0;
 		if (current <= 1) {
 			this.pendingQuestionCounts.delete(sessionId);

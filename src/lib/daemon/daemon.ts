@@ -8,7 +8,6 @@ import type { Server as NetServer, Socket } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-
 import { AuthManager } from "../auth.js";
 import {
 	ChatDuplex,
@@ -91,6 +90,7 @@ import {
 } from "./signal-handlers.js";
 import { StorageMonitor } from "./storage-monitor.js";
 import { VersionChecker } from "./version-check.js";
+import { createCodeWorktree, readCodeReview } from "./workstation-git.js";
 
 /**
  * Default frontend directory resolved relative to this file.
@@ -696,6 +696,29 @@ export class Daemon {
 					} satisfies import("../server/http-router.js").RouterProject;
 				});
 			},
+			codeReview: (slug) => {
+				const project = this.registry.get(slug)?.project;
+				if (!project) throw new Error("Project not found");
+				return readCodeReview(
+					project.directory,
+					join(this.configDir, "worktrees"),
+				);
+			},
+			createWorktree: async (slug) => {
+				const project = this.registry.get(slug)?.project;
+				if (!project) throw new Error("Project not found");
+				const worktree = await createCodeWorktree(
+					project.directory,
+					join(this.configDir, "worktrees"),
+				);
+				const registered = await this.addProject(
+					worktree.directory,
+					undefined,
+					project.instanceId,
+				);
+				return { ...worktree, slug: registered.slug };
+			},
+
 			removeProject: (slug) => this.removeProject(slug),
 			port: this.port,
 			isTls: this.tlsEnabled,

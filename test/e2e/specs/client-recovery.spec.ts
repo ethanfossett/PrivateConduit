@@ -68,6 +68,48 @@ test("opens private alerts and covers the workstation without losing a Code draf
 	);
 });
 
+test("reviews the Git commit and shows the isolated branch before opening it", async ({
+	page,
+	relayUrl,
+}) => {
+	await page.route("**/api/code/*/review", (route) =>
+		route.fulfill({
+			json: {
+				directory: "/workspace/example",
+				branch: "main",
+				head: "0123456789",
+				subject: "Synthetic checkpoint",
+				upstream: "origin/main",
+				ahead: 1,
+				behind: 0,
+				changed: "",
+			},
+		}),
+	);
+	await page.route("**/api/code/*/worktree", (route) =>
+		route.fulfill({
+			json: {
+				slug: "isolated-synthetic",
+				directory: "/workspace/task",
+				branch: "conduit/task-demo",
+			},
+		}),
+	);
+	const app = new AppPage(page);
+	await app.goto(relayUrl);
+	await page.getByRole("button", { name: "Review run" }).click();
+	await expect(page.getByText(/Synthetic checkpoint/)).toBeVisible();
+	await expect(page.getByText(/1 ahead, 0 behind/)).toBeVisible();
+	await page.getByRole("button", { name: "Start in a new worktree" }).click();
+	await page
+		.getByRole("button", { name: "Create worktree", exact: true })
+		.click();
+	await expect(page.getByText(/conduit\/task-demo/)).toBeVisible();
+	await expect(
+		page.getByRole("link", { name: "Open worktree and start a session" }),
+	).toHaveAttribute("href", "/p/isolated-synthetic/");
+});
+
 test("a disconnected submission keeps the draft and does not add a sent bubble", async ({
 	page,
 	relayUrl,

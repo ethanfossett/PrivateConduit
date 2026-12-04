@@ -3,6 +3,10 @@
 <!-- from OpenCode's v2 /api/vcs endpoints. Opens as a right-side slide-over.     -->
 
 <script lang="ts">
+	import { chatState } from "../../stores/chat.svelte.js";
+	import { getCurrentSlug } from "../../stores/router.svelte.js";
+	import { getLocalPermissions, permissionsState } from "../../stores/permissions.svelte.js";
+	import { sessionState } from "../../stores/session.svelte.js";
 	import type { RelayMessage } from "../../types.js";
 	import { onFileBrowser, wsSend } from "../../stores/ws.svelte.js";
 	import Icon from "../shared/Icon.svelte";
@@ -35,6 +39,58 @@
 	let diffLoading = $state(false);
 	let showDiff = $state(false);
 
+	type GitReview = { directory: string; branch: string; head: string; subject: string; upstream: string; ahead?: number; behind?: number; base?: string; changed: string };
+	let review = $state<GitReview>();
+	let gitNotice = $state("");
+	let confirmingWorktree = $state(false);
+	let creatingWorktree = $state(false);
+	let newWorktree = $state<{ slug: string; branch: string; directory: string }>();
+
+	const pending = $derived(getLocalPermissions(sessionState.currentId).length + permissionsState.pendingQuestions.length);
+	const checkCommands = $derived(chatState.messages.flatMap((message) => {
+		if (message.type !== "tool" || !["bash", "shell", "command"].includes(message.name.toLowerCase())) return [];
+		const input = message.input as { command?: unknown } | undefined;
+		const command = input?.command;
+		if (typeof command !== "string" || !/(?:^|\s)(?:test|vitest|pytest|playwright|lint|typecheck|check)(?:\s|$|:)/i.test(command)) return [];
+		return [{ id: message.uuid, command, status: message.status }];
+	}).slice(-8));
+
+	async function loadReview() {
+		const slug = getCurrentSlug();
+		if (!slug) return;
+		review = undefined;
+		try {
+			const response = await fetch(`/api/code/${encodeURIComponent(slug)}/review`);
+			if (!response.ok) throw new Error("Git review unavailable");
+			const data = await response.json();
+			if (getCurrentSlug() === slug) {
+				review = data;
+				gitNotice = "";
+			}
+		} catch {
+			if (getCurrentSlug() === slug) gitNotice = "Commit and tracking information is unavailable for this checkout.";
+		}
+	}
+
+	async function createWorktree() {
+		const slug = getCurrentSlug();
+		if (!slug || creatingWorktree) return;
+		creatingWorktree = true;
+		try {
+			const response = await fetch(`/api/code/${encodeURIComponent(slug)}/worktree`, {
+				method: "POST", headers: { "X-Conduit-Workstation": "1" },
+			});
+			if (!response.ok) throw new Error("Worktree creation failed");
+			newWorktree = await response.json();
+			confirmingWorktree = false;
+			gitNotice = "";
+		} catch {
+			gitNotice = "Worktree creation could not be confirmed. Check the project list before retrying.";
+		} finally {
+			creatingWorktree = false;
+		}
+	}
+
 	// ─── WS subscription ───────────────────────────────────────────────────────
 
 	$effect(() => {
@@ -58,6 +114,7 @@
 		if (visible) {
 			loading = true;
 			wsSend({ type: "get_vcs" });
+			void loadReview();
 		}
 	});
 
@@ -68,6 +125,7 @@
 		showDiff = false;
 		diffs = [];
 		wsSend({ type: "get_vcs" });
+		void loadReview();
 	}
 
 	function loadDiff() {
@@ -115,7 +173,7 @@
 		<div class="flex items-center gap-2 px-4 py-2.5 border-b border-border-subtle shrink-0 min-h-[44px]">
 			<Icon name="git-fork" size={16} />
 			<span class="flex-1 font-brand font-semibold text-text truncate">
-				Changes
+				Review run
 				{#if branch}<span class="text-text-dimmer font-normal">· {branch}</span>{/if}
 			</span>
 			<button
@@ -135,6 +193,38 @@
 				<Icon name="x" size={16} />
 			</button>
 		</div>
+		<section class="space-y-2 border-b border-border px-4 py-3 text-sm">
+			{#if review}
+				<p class="break-words"><strong>{review.branch || "Detached HEAD"}</strong> · <code>{review.head.slice(0, 8)}</code> · {review.subject}</p>
+				<p class="text-xs text-text-muted">{review.upstream && review.ahead !== undefined ? `${review.ahead} ahead, ${review.behind} behind ${review.upstream} (last fetched)` : "No upstream comparison available."}</p>
+				{#if review.base}
+					<details><summary>Files changed since worktree creation</summary><pre class="mt-1 max-h-24 overflow-auto whitespace-pre-wrap text-xs">{review.changed || "No tracked changes."}</pre></details>
+					<p class="text-xs text-text-muted">Base {review.base.slice(0, 8)}. Includes tracked changes by anyone using this worktree.</p>
+				{:else}
+					<p class="text-xs text-text-muted">Shared checkout. Git changes may come from other sessions or earlier work.</p>
+				{/if}
+			{/if}
+			<p class="text-xs text-text-muted">{pending ? `${pending} pending approvals or questions in this session` : "No pending approvals or questions in this session."}</p>
+			<details>
+				<summary>Test and check commands in this session</summary>
+				{#each checkCommands as check (check.id)}
+					<p class="mt-1 break-words text-xs"><strong>{check.status}</strong> · <code>{check.command}</code></p>
+				{:else}
+					<p class="mt-1 text-xs text-text-muted">No recognized test or check commands in the loaded messages.</p>
+				{/each}
+			</details>
+			{#if gitNotice}<p role="status" class="text-xs text-text-muted">{gitNotice}</p>{/if}
+			{#if newWorktree}
+				<p class="break-all text-xs">{newWorktree.branch} · {newWorktree.directory}</p>
+				<a class="inline-flex min-h-[44px] items-center underline" href={`/p/${encodeURIComponent(newWorktree.slug)}/`}>Open worktree and start a session</a>
+			{:else if confirmingWorktree}
+				<p class="text-xs text-text-muted">Create a new branch and worktree from the current commit. Existing checkout changes stay in place.</p>
+				<button type="button" class="min-h-[44px] underline" disabled={creatingWorktree} onclick={createWorktree}>{creatingWorktree ? "Creating…" : "Create worktree"}</button>
+				<button type="button" class="ms-3 min-h-[44px] underline" disabled={creatingWorktree} onclick={() => confirmingWorktree = false}>Cancel</button>
+			{:else}
+				<button type="button" class="min-h-[44px] underline" onclick={() => confirmingWorktree = true}>Start in a new worktree</button>
+			{/if}
+		</section>
 
 		<!-- Body -->
 		<div class="flex-1 overflow-y-auto px-3 py-2">

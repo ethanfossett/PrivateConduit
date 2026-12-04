@@ -64,40 +64,21 @@ describe("handleAskUserResponse: bridge-less flow", () => {
 		});
 	});
 
-	it("API fallback: replyQuestion throws → listPendingQuestions returns a question → replies to first one", async () => {
+	it("never redirects an answer to a different form", async () => {
 		const deps = createDeps();
-		vi.mocked(deps.client.replyQuestion)
-			.mockRejectedValueOnce(new Error("Not found"))
-			.mockResolvedValueOnce(undefined);
-		vi.mocked(deps.client.listPendingQuestions).mockResolvedValue([
-			{ id: "que_fallback_001" },
-		] as Awaited<ReturnType<HandlerDeps["client"]["listPendingQuestions"]>>);
-
+		vi.mocked(deps.client.replyQuestion).mockRejectedValueOnce(
+			new Error("Not found"),
+		);
 		await handleAskUserResponse(deps, "client-1", {
 			toolId: "que_stale",
 			answers: { "0": "PostgreSQL" },
 		});
-
-		// First attempt with the original toolId
-		expect(deps.client.replyQuestion).toHaveBeenCalledWith({
-			id: "que_stale",
-			sessionId: "ses_test_001",
-			answers: [["PostgreSQL"]],
-		});
-		// Fallback: queries pending questions
-		expect(deps.client.listPendingQuestions).toHaveBeenCalled();
-		// Replies to the first pending question
-		expect(deps.client.replyQuestion).toHaveBeenCalledWith({
-			id: "que_fallback_001",
-			sessionId: "ses_test_001",
-			answers: [["PostgreSQL"]],
-		});
-		// Broadcasts with the fallback question's ID
-		expect(deps.wsHandler.broadcast).toHaveBeenCalledWith({
-			type: "ask_user_resolved",
-			toolId: "que_fallback_001",
-			sessionId: "ses_test_001",
-		});
+		expect(deps.client.replyQuestion).toHaveBeenCalledTimes(1);
+		expect(deps.wsHandler.broadcast).not.toHaveBeenCalled();
+		expect(deps.wsHandler.sendTo).toHaveBeenCalledWith(
+			"client-1",
+			expect.objectContaining({ type: "ask_user_error", toolId: "que_stale" }),
+		);
 	});
 
 	it("answer dropped: both replyQuestion and listPendingQuestions fail → logs drop message and sends error", async () => {
@@ -121,18 +102,18 @@ describe("handleAskUserResponse: bridge-less flow", () => {
 			answers: [["Yes"]],
 		});
 		// listPendingQuestions was attempted as fallback
-		expect(deps.client.listPendingQuestions).toHaveBeenCalled();
+		expect(deps.client.listPendingQuestions).not.toHaveBeenCalled();
 		// No broadcast — answer was dropped
 		expect(deps.wsHandler.broadcast).not.toHaveBeenCalled();
 		// Log shows the drop
 		expect(deps.logSpy.warn).toHaveBeenCalledWith(
-			expect.stringContaining("answer DROPPED"),
+			expect.stringContaining("replyQuestion failed"),
 		);
 		// Sends ask_user_error to the client
 		expect(deps.wsHandler.sendTo).toHaveBeenCalledWith("client-1", {
 			type: "ask_user_error",
 			toolId: "que_orphan",
-			message: expect.stringContaining("terminal session"),
+			message: expect.stringContaining("still pending"),
 		});
 	});
 
@@ -148,16 +129,16 @@ describe("handleAskUserResponse: bridge-less flow", () => {
 			answers: { "0": "Yes" },
 		});
 
-		expect(deps.client.listPendingQuestions).toHaveBeenCalled();
+		expect(deps.client.listPendingQuestions).not.toHaveBeenCalled();
 		expect(deps.wsHandler.broadcast).not.toHaveBeenCalled();
 		expect(deps.logSpy.warn).toHaveBeenCalledWith(
-			expect.stringContaining("answer DROPPED"),
+			expect.stringContaining("replyQuestion failed"),
 		);
 		// Sends ask_user_error with user-friendly message
 		expect(deps.wsHandler.sendTo).toHaveBeenCalledWith("client-1", {
 			type: "ask_user_error",
 			toolId: "que_gone",
-			message: expect.stringContaining("terminal session"),
+			message: expect.stringContaining("still pending"),
 		});
 	});
 
@@ -216,37 +197,18 @@ describe("handleQuestionReject: bridge-less flow", () => {
 		});
 	});
 
-	it("reject fallback: rejectQuestion throws → listPendingQuestions fallback", async () => {
+	it("never redirects a skip to a different form", async () => {
 		const deps = createDeps();
-		vi.mocked(deps.client.rejectQuestion)
-			.mockRejectedValueOnce(new Error("Not found"))
-			.mockResolvedValueOnce(undefined);
-		vi.mocked(deps.client.listPendingQuestions).mockResolvedValue([
-			{ id: "que_pending_001" },
-		] as Awaited<ReturnType<HandlerDeps["client"]["listPendingQuestions"]>>);
-
-		await handleQuestionReject(deps, "client-1", {
-			toolId: "que_stale_reject",
-		});
-
-		// First attempt with the original toolId
-		expect(deps.client.rejectQuestion).toHaveBeenCalledWith(
-			"que_stale_reject",
-			"ses_test_001",
+		vi.mocked(deps.client.rejectQuestion).mockRejectedValueOnce(
+			new Error("Not found"),
 		);
-		// Fallback: queries pending questions
-		expect(deps.client.listPendingQuestions).toHaveBeenCalled();
-		// Rejects the first pending question
-		expect(deps.client.rejectQuestion).toHaveBeenCalledWith(
-			"que_pending_001",
-			"ses_test_001",
+		await handleQuestionReject(deps, "client-1", { toolId: "que_stale" });
+		expect(deps.client.rejectQuestion).toHaveBeenCalledTimes(1);
+		expect(deps.wsHandler.broadcast).not.toHaveBeenCalled();
+		expect(deps.wsHandler.sendTo).toHaveBeenCalledWith(
+			"client-1",
+			expect.objectContaining({ type: "ask_user_error", toolId: "que_stale" }),
 		);
-		// Broadcasts with the fallback question's ID
-		expect(deps.wsHandler.broadcast).toHaveBeenCalledWith({
-			type: "ask_user_resolved",
-			toolId: "que_pending_001",
-			sessionId: "ses_test_001",
-		});
 	});
 
 	it("reject with empty toolId → early return, no API calls", async () => {
@@ -277,13 +239,13 @@ describe("handleQuestionReject: bridge-less flow", () => {
 			"que_double_fail",
 			"ses_test_001",
 		);
-		expect(deps.client.listPendingQuestions).toHaveBeenCalled();
+		expect(deps.client.listPendingQuestions).not.toHaveBeenCalled();
 		expect(deps.wsHandler.broadcast).not.toHaveBeenCalled();
 		// Sends ask_user_error with user-friendly message
 		expect(deps.wsHandler.sendTo).toHaveBeenCalledWith("client-1", {
 			type: "ask_user_error",
 			toolId: "que_double_fail",
-			message: expect.stringContaining("terminal session"),
+			message: expect.stringContaining("still pending"),
 		});
 	});
 });

@@ -220,7 +220,7 @@
 		<button
 			id="header-vcs-btn"
 			class="header-icon-btn"
-			title="Changes"
+			title="Review run" aria-label="Review run"
 			onclick={() => window.dispatchEvent(new CustomEvent("vcs:toggle"))}
 		>
 			<Icon name="git-fork" size={15} />

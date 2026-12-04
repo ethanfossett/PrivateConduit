@@ -3,6 +3,7 @@
 <!-- Reads from sessionState store and renders SessionItem components. -->
 
 <script lang="ts">
+	import { getAttentionSessions } from "../../stores/notification-reducer.svelte.js";
 	import type { DateGroups, SessionInfo } from "../../types.js";
 	import {
 		sessionState,
@@ -47,6 +48,10 @@
 
 	const filtered = $derived(getFilteredSessions());
 	const groups: DateGroups = $derived(getDateGroups());
+	const needsAttention = $derived.by(() => {
+		const attention = getAttentionSessions(null, () => new Set());
+		return filtered.filter((session) => attention.has(session.id));
+	});
 	const isEmpty = $derived(filtered.length === 0);
 
 	const emptyMessage = $derived(
@@ -378,6 +383,15 @@
 
 	<!-- Scrollable session list content -->
 	<div class="flex-1 overflow-y-auto px-2 py-0.5">
+		{#if needsAttention.length && !cleanupMode && !searchActive}
+			<section class="mb-2 border-b border-border pb-2" aria-label="Needs attention">
+				<h3 class="px-3 text-xs text-text-muted">Needs attention</h3>
+				{#each needsAttention as session (session.id)}
+					<button type="button" class="block min-h-[44px] w-full truncate px-3 text-left text-sm text-accent"
+						onclick={() => { switchToSession(session.id, wsSend); }}>{session.title}</button>
+				{/each}
+			</section>
+		{/if}
 		{#if isEmpty}
 			<div class="session-empty py-6 px-3.5 text-center text-xs text-text-dimmer font-brand">
 				{emptyMessage}

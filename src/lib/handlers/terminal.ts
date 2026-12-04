@@ -239,7 +239,13 @@ export async function handlePtyInput(
 ): Promise<void> {
 	const { ptyId, data } = payload;
 	if (ptyId && data) {
-		deps.ptyManager.sendInput(ptyId, data);
+		if (deps.ptyManager.sendInput(ptyId, data) === false) {
+			deps.wsHandler.sendTo(_clientId, {
+				type: "error",
+				code: "PTY_CONNECT_FAILED",
+				message: "Terminal connection is unavailable. Input was not sent.",
+			});
+		}
 	}
 }
 
@@ -276,13 +282,19 @@ export async function handlePtyClose(
 ): Promise<void> {
 	const { ptyId } = payload;
 	if (ptyId) {
-		deps.ptyManager.closeSession(ptyId);
 		try {
 			await deps.client.deletePersistentPty(ptyId);
+			deps.ptyManager.closeSession(ptyId);
 		} catch (err) {
 			deps.log.warn(
 				`client=${clientId} Delete failed ${ptyId}: ${formatErrorDetail(err)}`,
 			);
+			deps.wsHandler.sendTo(clientId, {
+				type: "error",
+				code: "TERMINAL_CLOSE_FAILED",
+				message: "Could not close terminal. Try again.",
+			});
+			return;
 		}
 		deps.wsHandler.broadcast({ type: "pty_deleted", ptyId });
 	}

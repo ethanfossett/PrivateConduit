@@ -814,7 +814,13 @@ export function extractSessionId(event: {
 	properties: Record<string, unknown>;
 }): string | undefined {
 	if (hasSessionID(event.properties)) return event.properties.sessionID;
-	return undefined;
+	const form = event.properties["form"];
+	return form &&
+		typeof form === "object" &&
+		"sessionID" in form &&
+		typeof form.sessionID === "string"
+		? form.sessionID
+		: undefined;
 }
 
 // ─── Composed Event Union ────────────────────────────────────────────────────

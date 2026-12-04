@@ -180,3 +180,9 @@ The relay sends Web Push for Code events and saved text Chat replies, including 
 The **Recent alerts** panel retains the latest 100 notifications on the relay, including when push is unavailable. Notification links preserve the destination through PIN sign-in. Saved Chat checkpoints streamed replies so a restart can show the last saved partial response and offer a manual retry. A retry starts a new generation. Temporary Chat stays in memory.
 
 The Alerts panel can clear recent alert history for the whole relay. Use **Cover workspace now** to hide the current workspace without closing it, or enable **Cover workspace when switching apps** on this device. The cover is a visual privacy layer. It leaves sessions and drafts open and does not require another PIN.
+
+### Review a Code run
+
+Open **Review run** from the Code toolbar to see the latest local Git commit, its last-fetched upstream comparison, working-tree changes, pending interactions, and recognized test or check commands from loaded session messages. A completed tool call is evidence that the command ran. Inspect its output before treating it as a passing test.
+
+Use **Start in a new worktree** to make an isolated branch from the project’s current commit. Review its branch and directory before opening it. The relay registers the worktree as a separate project and keeps it after the task. Review run shows changes against the saved worktree base. In a shared checkout, working-tree changes can belong to other sessions.

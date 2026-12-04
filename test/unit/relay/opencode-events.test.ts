@@ -291,3 +291,11 @@ describe("extractSessionId", () => {
 		expect(extractSessionId({ properties: {} })).toBeUndefined();
 	});
 });
+
+it("routes a newly created form to its owning session", () => {
+	expect(
+		extractSessionId({
+			properties: { form: { id: "frm_1", sessionID: "ses_2" } },
+		}),
+	).toBe("ses_2");
+});

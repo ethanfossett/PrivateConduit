@@ -513,7 +513,12 @@
 		<Header />
 		{#if handoff}
 			<section class="flex flex-wrap items-center gap-3 border-b border-border bg-bg-surface px-4 py-3 text-sm" aria-label="Draft from Chat">
-				<span class="flex-1">Create a Code session with the draft you reviewed in Chat.</span>
+				<div class="min-w-0 flex-1">
+					<p>Create a Code session with the selected draft.</p>
+					<details class="mt-1"><summary class="cursor-pointer text-text-muted">Review draft text</summary>
+						<pre class="mt-2 max-h-36 overflow-auto whitespace-pre-wrap break-words text-xs">{handoff.text}</pre>
+					</details>
+				</div>
 				{#if sessionCreation.value.phase === "error"}
 					<span role="alert" class="text-error">{sessionCreation.value.message}</span>
 				{/if}
@@ -602,5 +607,5 @@
 <SettingsPanel visible={settingsVisible} initialTab={settingsInitialTab} onClose={() => (settingsVisible = false)} />
 {#if featureFlags.debug}
 	<DebugPanel visible={debugPanelVisible} onClose={() => (debugPanelVisible = false)} />
-	<VcsPanel visible={vcsPanelVisible} onClose={() => (vcsPanelVisible = false)} />
 {/if}
+<VcsPanel visible={vcsPanelVisible} onClose={() => (vcsPanelVisible = false)} />

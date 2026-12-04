@@ -179,6 +179,7 @@ export interface Agent {
 export interface Provider {
 	id: string;
 	name: string;
+	location?: "loopback" | "network";
 	models?: Array<{
 		id: string;
 		name: string;
@@ -514,6 +515,7 @@ interface V2ProviderInfo {
 	id: string;
 	name: string;
 	activation?: string;
+	settings?: { baseURL?: string };
 }
 
 // ─── Wire helpers ────────────────────────────────────────────────────────────
@@ -1199,12 +1201,15 @@ export class OpenCodeClient {
 			const questions = fields.map((field) => ({
 				question: field.title ?? field.key ?? "",
 				header: field.title ?? field.key ?? "",
-				options: (field.options ?? []).map((o) => ({
-					label: String(o.label),
-					description: o.description,
-				})),
+				options:
+					field.type === "boolean"
+						? [{ label: "Yes" }, { label: "No" }]
+						: (field.options ?? []).map((o) => ({
+								label: String(o.label),
+								description: o.description,
+							})),
 				multiple: field.type === "multiselect",
-				custom: field["custom"] ?? true,
+				custom: field.type === "boolean" ? false : (field["custom"] ?? true),
 				key: field.key,
 				fieldType: field.type,
 			}));
@@ -1295,12 +1300,22 @@ export class OpenCodeClient {
 			modelsByProvider.set(m.providerID, list);
 		}
 
-		const result: Provider[] = providers.map((p) => ({
-			id: p.id,
-			name: p.name ?? p.id,
-			models: modelsByProvider.get(p.id) ?? [],
-		}));
-
+		const result: Provider[] = providers.map((p) => {
+			const endpoint = p.settings?.baseURL
+				? URL.parse(p.settings.baseURL)
+				: null;
+			const location = endpoint
+				? ["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname)
+					? ("loopback" as const)
+					: ("network" as const)
+				: undefined;
+			return {
+				id: p.id,
+				name: p.name ?? p.id,
+				...(location && { location }),
+				models: modelsByProvider.get(p.id) ?? [],
+			};
+		});
 		const defaults: Record<string, string> = {};
 		if (defaultModel) defaults[defaultModel.providerID] = defaultModel.id;
 
@@ -2172,14 +2187,19 @@ function formatFormAnswer(
 	}
 	fields.forEach((field, i) => {
 		const key = field.key ?? `q${i}`;
-		const values = answers[i] ?? [];
+		const values = (answers[i] ?? []).map((value) => {
+			const option = field.options?.find((entry) => entry.label === value);
+			return typeof option?.value === "string" ? option.value : value;
+		});
 		const type = (field.type ?? "string").toLowerCase();
 		switch (type) {
 			case "multiselect":
 				answer[key] = values;
 				break;
 			case "boolean":
-				answer[key] = values[0] === "true" || values[0] === "1";
+				answer[key] = ["true", "1", "yes"].includes(
+					values[0]?.toLowerCase() ?? "",
+				);
 				break;
 			case "number":
 			case "integer": {

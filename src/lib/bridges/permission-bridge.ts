@@ -77,15 +77,20 @@ export class PermissionBridge {
 	onPermissionResponse(
 		requestId: string,
 		decision: string,
-	): { mapped: OpenCodeDecision; toolName: string } | null {
+		consume = true,
+	): { mapped: OpenCodeDecision; toolName: string; sessionId?: string } | null {
 		const entry = this.pending.get(requestId);
 		if (!entry) return null; // Already resolved or unknown — ignore duplicate
 
 		const mapped = mapDecision(decision);
 		if (!mapped) return null;
 
-		this.pending.delete(requestId);
-		return { mapped, toolName: entry.toolName };
+		if (consume) this.pending.delete(requestId);
+		return {
+			mapped,
+			toolName: entry.toolName,
+			...(!consume && { sessionId: entry.sessionId }),
+		};
 	}
 
 	/** Handle a permission.replied SSE event (resolved from CLI) */

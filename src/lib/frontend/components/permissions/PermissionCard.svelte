@@ -3,12 +3,32 @@
 <!-- Preserves .permission-card class and [data-request-id] for E2E. -->
 
 <script lang="ts">
+	import { onDestroy } from "svelte";
 	import type { PermissionRequest } from "../../types.js";
 	import { wsSend } from "../../stores/ws.svelte.js";
 	let { request }: { request: PermissionRequest } = $props();
 
 	let resolved = $state<"allow" | "allow_always" | "deny" | null>(null);
 	let showAlwaysOptions = $state(false);
+	let delivery = $state("");
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	onDestroy(() => clearTimeout(timer));
+
+	function sendDecision(decision: "allow" | "allow_always" | "deny", scope?: "tool" | "pattern", pattern?: string) {
+		if (resolved) return;
+		if (!wsSend({ type: "permission_response", requestId: request.requestId, decision,
+			...(scope && { persistScope: scope }), ...(pattern && { persistPattern: pattern }) })) {
+			delivery = "Reconnect to send this decision.";
+			return;
+		}
+		resolved = decision;
+		delivery = "Sending decision…";
+		clearTimeout(timer);
+		timer = setTimeout(() => {
+			resolved = null;
+			delivery = "Decision was not confirmed. Refresh the session before trying again.";
+		}, 8000);
+	}
 
 	// Format tool input for display (unchanged logic)
 	const inputDisplay = $derived.by(() => {
@@ -38,54 +58,12 @@
 			.slice(0, 500);
 	});
 
-	const resolvedText = $derived.by(() => {
-		if (!resolved) return "";
-		if (resolved === "deny") return "Denied \u2717";
-		if (resolved === "allow_always") return "Approved \u2713 (always)";
-		return "Approved \u2713";
-	});
-
-	const resolvedClass = $derived(
-		resolved === "deny" ? "text-error" : "text-success",
-	);
-
 	const alwaysPatterns = $derived(request.always ?? []);
 	const hasPatterns = $derived(alwaysPatterns.length > 0);
 
-	function handleAllow() {
-		if (resolved) return;
-		wsSend({
-			type: "permission_response",
-			requestId: request.requestId,
-			decision: "allow",
-		});
-		resolved = "allow";
-	}
-
-	function handleAlwaysAllowTool() {
-		if (resolved) return;
-		wsSend({
-			type: "permission_response",
-			requestId: request.requestId,
-			decision: "allow_always",
-			persistScope: "tool",
-		});
-		resolved = "allow_always";
-		showAlwaysOptions = false;
-	}
-
-	function handleAlwaysAllowPattern(pattern: string) {
-		if (resolved) return;
-		wsSend({
-			type: "permission_response",
-			requestId: request.requestId,
-			decision: "allow_always",
-			persistScope: "pattern",
-			persistPattern: pattern,
-		});
-		resolved = "allow_always";
-		showAlwaysOptions = false;
-	}
+	function handleAllow() { sendDecision("allow"); }
+	function handleAlwaysAllowTool() { sendDecision("allow_always", "tool"); }
+	function handleAlwaysAllowPattern(pattern: string) { sendDecision("allow_always", "pattern", pattern); }
 
 	function handleAlwaysAllow() {
 		if (resolved) return;
@@ -97,15 +75,7 @@
 		}
 	}
 
-	function handleDeny() {
-		if (resolved) return;
-		wsSend({
-			type: "permission_response",
-			requestId: request.requestId,
-			decision: "deny",
-		});
-		resolved = "deny";
-	}
+	function handleDeny() { sendDecision("deny"); }
 </script>
 
 <div
@@ -132,12 +102,13 @@
 		{/if}
 
 		{#if !resolved}
+			{#if delivery}<p role="status" class="mb-2 text-sm text-text-muted">{delivery}</p>{/if}
 			<div class="perm-actions flex gap-2 max-sm:flex-col">
 				<button
 					class="min-h-[48px] flex-1 px-4 py-2 rounded-lg border cursor-pointer font-sans text-sm font-medium bg-success/10 border-success/20 text-success hover:bg-success/15"
 					onclick={handleAllow}
 				>
-					Allow
+					Allow once
 				</button>
 				<button
 					class="min-h-[48px] flex-1 px-4 py-2 rounded-lg border cursor-pointer font-sans text-sm font-medium bg-success/[0.08] border-success/15 text-success/70 hover:bg-success/15"
@@ -174,7 +145,7 @@
 			{/if}
 		{:else}
 			<div class="perm-resolved text-sm py-2 opacity-60">
-				<span class={resolvedClass}>{resolvedText}</span>
+				<span role="status">{delivery}</span>
 			</div>
 		{/if}
 	</div>

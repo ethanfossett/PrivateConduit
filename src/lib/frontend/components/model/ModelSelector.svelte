@@ -56,6 +56,15 @@
 		return "Select model";
 	});
 
+	const providerLocation = $derived.by(() => {
+		const id = discoveryState.currentProviderId;
+		const provider = discoveryState.providers.find((entry) => entry.id === id);
+		if (provider?.location === "loopback") return "On OpenCode host";
+		if (provider?.location === "network") return "Network provider";
+		if (["nodecode", "openai", "anthropic", "google", "openrouter", "opencode", "opencode-go", "github-copilot"].includes(id)) return "Hosted";
+		return id ? "Endpoint unknown" : "";
+	});
+
 	const hasModel = $derived(!!discoveryState.currentModelId);
 
 	// ─── Pure helpers ───────────────────────────────────────────────────────────
@@ -196,7 +205,7 @@
 		onclick={toggleDropdown}
 	>
 		<span class="model-label overflow-hidden text-ellipsis whitespace-nowrap">
-			{displayName}
+			{displayName}{#if providerLocation}<span class="ms-1 text-[10px] font-normal text-text-muted">· {providerLocation}</span>{/if}
 		</span>
 		<Icon name="chevron-down" size={10} class="shrink-0 opacity-50" />
 	</button>

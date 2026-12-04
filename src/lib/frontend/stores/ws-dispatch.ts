@@ -948,7 +948,11 @@ function handleChatError(msg: Extract<RelayMessage, { type: "error" }>): void {
 	}
 
 	// PTY-related errors
-	if (code === "PTY_CONNECT_FAILED") {
+	if (
+		code === "PTY_CONNECT_FAILED" ||
+		code === "PTY_CREATE_FAILED" ||
+		code === "TERMINAL_CLOSE_FAILED"
+	) {
 		handlePtyError(msg);
 		return;
 	}

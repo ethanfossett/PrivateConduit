@@ -155,8 +155,6 @@ export function handlePtyList(
 ): void {
 	const ptys = msg.ptys ?? [];
 
-	if (ptys.length === 0) return;
-
 	const newTabs = new Map(terminalState.tabs);
 	const serverIds = new Set<string>();
 
@@ -334,14 +332,18 @@ export function handlePtyError(
 
 /** Request a new terminal tab (sends pty_create). */
 export function requestCreateTab(
-	sendFn: (data: Record<string, unknown>) => void,
+	sendFn: (data: Record<string, unknown>) => unknown,
 ): void {
 	if (terminalState.pendingCreate) return;
 	if (terminalState.tabs.size >= terminalState.maxTabs) return;
 
 	terminalState.pendingCreate = true;
 	terminalState.statusMessage = "Creating terminal...";
-	sendFn({ type: "pty_create" });
+	if (sendFn({ type: "pty_create" }) === false) {
+		terminalState.pendingCreate = false;
+		terminalState.statusMessage = "Reconnect before creating a terminal.";
+		return;
+	}
 
 	// Timeout for creation
 	pendingCreateTimer = setTimeout(() => {
@@ -358,11 +360,11 @@ export function requestCreateTab(
 /** Close a terminal tab (sends pty_close). */
 export function requestCloseTab(
 	ptyId: string,
-	sendFn: (data: Record<string, unknown>) => void,
+	sendFn: (data: Record<string, unknown>) => unknown,
 ): void {
-	sendFn({ type: "pty_close", ptyId });
-	// Optimistic removal
-	handlePtyDeleted({ type: "pty_deleted", ptyId });
+	if (sendFn({ type: "pty_close", ptyId }) === false) {
+		terminalState.statusMessage = "Reconnect before closing this terminal.";
+	}
 }
 
 /** Switch to a different tab. */

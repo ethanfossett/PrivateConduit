@@ -293,6 +293,7 @@ export async function handleClientConnected(
 				id: p.id || p.name || "",
 				name: p.name || p.id || "",
 				configured: connectedSet.has(p.id) || connectedSet.has(p.name),
+				...(p.location && { location: p.location }),
 				models: (p.models ?? []).map((m) => ({
 					id: m.id,
 					name: m.name || m.id,

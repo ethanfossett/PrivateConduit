@@ -122,7 +122,7 @@ export class PtyManager {
 		}
 	}
 
-	sendInput(ptyId: string, data: string): void {
+	sendInput(ptyId: string, data: string): boolean {
 		const session = this.sessions.get(ptyId);
 		if (session?.upstream.readyState === WS_OPEN) {
 			if (session.inputProtocol === 1) {
@@ -136,7 +136,9 @@ export class PtyManager {
 			} else {
 				session.upstream.send(data);
 			}
+			return true;
 		}
+		return false;
 	}
 
 	closeSession(ptyId: string): void {
