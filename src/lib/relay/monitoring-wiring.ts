@@ -167,6 +167,7 @@ export function wireMonitoring(
 			);
 			if (notification.sendPush && config.pushManager) {
 				sendPushForEvent(config.pushManager, doneMsg, sseLog, {
+					sessionTitle: sessionMgr.getCachedSessionTitle?.(sessionId),
 					slug: config.slug,
 					sessionId,
 				});

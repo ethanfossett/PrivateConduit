@@ -103,7 +103,7 @@ describe("AC1 — SSE Event Shape Validation (v2)", () => {
 	});
 
 	describe("Event type enumeration", () => {
-		it("server.connected has an empty data object", async () => {
+		it("server.connected identifies the stream", async () => {
 			if (skipIfNoServer()) return;
 
 			const events: Array<{ type: string; data: string }> = [];
@@ -119,7 +119,7 @@ describe("AC1 — SSE Event Shape Validation (v2)", () => {
 				.map((e) => JSON.parse(e.data))
 				.find((e: { type: string }) => e.type === "server.connected");
 			expect(connected).toBeDefined();
-			expect(connected.data).toEqual({});
+			expect(connected.data?.stream).toMatch(/\S/);
 		});
 	});
 

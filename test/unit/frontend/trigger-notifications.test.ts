@@ -113,12 +113,12 @@ describe("triggerNotifications", () => {
 			"../../../src/lib/frontend/stores/ws-notifications.js"
 		);
 
-		mod.triggerNotifications({ type: "done" } as RelayMessage);
+		mod.triggerNotifications({ type: "done", code: 0 } as RelayMessage);
 
 		expect(notificationInstances).toHaveLength(1);
-		expect(notificationInstances[0]?.title).toBe("Task Complete");
+		expect(notificationInstances[0]?.title).toBe("Conduit · Task complete");
 		expect(notificationInstances[0]?.options.body).toBe(
-			"Agent has finished processing.",
+			"Your reply is ready. Tap to open the session.",
 		);
 		expect(notificationInstances[0]?.options.tag).toBe("opencode-done");
 	});
@@ -135,9 +135,9 @@ describe("triggerNotifications", () => {
 		} as RelayMessage);
 
 		expect(notificationInstances).toHaveLength(1);
-		expect(notificationInstances[0]?.title).toBe("Error");
+		expect(notificationInstances[0]?.title).toBe("Conduit · Task error");
 		expect(notificationInstances[0]?.options.body).toBe(
-			"OpenCode reported an error — open the app for details.",
+			"OpenCode reported an error. Tap to see what happened.",
 		);
 	});
 
@@ -153,9 +153,9 @@ describe("triggerNotifications", () => {
 		} as RelayMessage);
 
 		expect(notificationInstances).toHaveLength(1);
-		expect(notificationInstances[0]?.title).toBe("Permission Needed");
+		expect(notificationInstances[0]?.title).toBe("Conduit · Approval needed");
 		expect(notificationInstances[0]?.options.body).toBe(
-			"A tool is waiting for your approval.",
+			"bash is waiting for your approval.",
 		);
 		expect(notificationInstances[0]?.options.tag).toBe("perm-req-123");
 	});
@@ -172,7 +172,7 @@ describe("triggerNotifications", () => {
 		} as RelayMessage);
 
 		expect(notificationInstances).toHaveLength(1);
-		expect(notificationInstances[0]?.title).toBe("Question from Agent");
+		expect(notificationInstances[0]?.title).toBe("Conduit · Input needed");
 	});
 
 	// ─── Gating: non-notification types are ignored ─────────────────────
@@ -211,7 +211,7 @@ describe("triggerNotifications", () => {
 			"../../../src/lib/frontend/stores/ws-notifications.js"
 		);
 
-		mod.triggerNotifications({ type: "done" } as RelayMessage);
+		mod.triggerNotifications({ type: "done", code: 0 } as RelayMessage);
 
 		expect(notificationInstances).toHaveLength(1);
 		expect(playDoneSoundMock).toHaveBeenCalledOnce();
@@ -230,7 +230,7 @@ describe("triggerNotifications", () => {
 			"../../../src/lib/frontend/stores/ws-notifications.js"
 		);
 
-		mod.triggerNotifications({ type: "done" } as RelayMessage);
+		mod.triggerNotifications({ type: "done", code: 0 } as RelayMessage);
 
 		expect(playDoneSoundMock).toHaveBeenCalledOnce();
 	});
@@ -246,7 +246,7 @@ describe("triggerNotifications", () => {
 			"../../../src/lib/frontend/stores/ws-notifications.js"
 		);
 
-		mod.triggerNotifications({ type: "done" } as RelayMessage);
+		mod.triggerNotifications({ type: "done", code: 0 } as RelayMessage);
 
 		expect(playDoneSoundMock).not.toHaveBeenCalled();
 	});
@@ -267,7 +267,7 @@ describe("triggerNotifications", () => {
 		// Activate push (simulates user enabling push notifications)
 		mod.setPushActive(true);
 
-		mod.triggerNotifications({ type: "done" } as RelayMessage);
+		mod.triggerNotifications({ type: "done", code: 0 } as RelayMessage);
 
 		// Browser notification should NOT fire because push is active
 		expect(notificationInstances).toHaveLength(0);
@@ -286,7 +286,7 @@ describe("triggerNotifications", () => {
 
 		mod.setPushActive(false);
 
-		mod.triggerNotifications({ type: "done" } as RelayMessage);
+		mod.triggerNotifications({ type: "done", code: 0 } as RelayMessage);
 
 		expect(notificationInstances).toHaveLength(1);
 	});
@@ -304,7 +304,7 @@ describe("triggerNotifications", () => {
 			"../../../src/lib/frontend/stores/ws-notifications.js"
 		);
 
-		mod.triggerNotifications({ type: "done" } as RelayMessage);
+		mod.triggerNotifications({ type: "done", code: 0 } as RelayMessage);
 
 		expect(notificationInstances).toHaveLength(0);
 	});
@@ -322,7 +322,7 @@ describe("triggerNotifications", () => {
 			"../../../src/lib/frontend/stores/ws-notifications.js"
 		);
 
-		mod.triggerNotifications({ type: "done" } as RelayMessage);
+		mod.triggerNotifications({ type: "done", code: 0 } as RelayMessage);
 
 		expect(notificationInstances).toHaveLength(0);
 	});
@@ -342,7 +342,7 @@ describe("triggerNotifications", () => {
 
 		mod.setPushActive(true);
 
-		mod.triggerNotifications({ type: "done" } as RelayMessage);
+		mod.triggerNotifications({ type: "done", code: 0 } as RelayMessage);
 
 		// Sound should play regardless of push state
 		expect(playDoneSoundMock).toHaveBeenCalledOnce();

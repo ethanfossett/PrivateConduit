@@ -507,7 +507,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 			expect(mgr.getSubscriptionCount()).toBe(0);
 		});
 
-		it("removes subscription on 403 Forbidden", async () => {
+		it("keeps subscription on 403 Forbidden", async () => {
 			const { mock, sendNotification } = createMockWebpush();
 			sendNotification.mockRejectedValueOnce({ statusCode: 403 });
 
@@ -519,7 +519,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 
 			mgr.addSubscription("client-1", makeSub());
 			await mgr.sendToAll({ title: "Test", body: "Forbidden" });
-			expect(mgr.getSubscriptionCount()).toBe(0);
+			expect(mgr.getSubscriptionCount()).toBe(1);
 		});
 
 		it("keeps subscription on transient errors (e.g. 500)", async () => {
@@ -690,78 +690,23 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 			expect(mgr2.getSubscriptionCount()).toBe(0);
 		});
 
-		it("startup purge removes dead subscriptions (404)", async () => {
+		it("restores subscriptions without sending silent notifications", async () => {
 			const { mock, sendNotification } = createMockWebpush();
-
-			// First instance: add subscriptions
-			const mgr1 = new PushNotificationManager({
+			const first = new PushNotificationManager({
 				configDir: tmpDir,
 				_webpush: mock,
 			});
-			await mgr1.init();
-			mgr1.addSubscription("client-1", makeSub("https://push.example.com/1"));
-			mgr1.addSubscription("client-2", makeSub("https://push.example.com/2"));
-			expect(mgr1.getSubscriptionCount()).toBe(2);
+			await first.init();
+			first.addSubscription("client-1", makeSub());
 
-			// Second instance: client-1 is dead (404), client-2 is alive
-			sendNotification
-				.mockRejectedValueOnce({ statusCode: 404 }) // purge: client-1 dead
-				.mockResolvedValueOnce({ statusCode: 201 }); // purge: client-2 ok
-
-			const mgr2 = new PushNotificationManager({
+			const restarted = new PushNotificationManager({
 				configDir: tmpDir,
 				_webpush: mock,
 			});
-			await mgr2.init();
-			expect(mgr2.getSubscriptionCount()).toBe(1);
-		});
+			await restarted.init();
 
-		it("startup purge removes dead subscriptions (410)", async () => {
-			const { mock, sendNotification } = createMockWebpush();
-
-			// First instance: add subscription
-			const mgr1 = new PushNotificationManager({
-				configDir: tmpDir,
-				_webpush: mock,
-			});
-			await mgr1.init();
-			mgr1.addSubscription("client-1", makeSub());
-
-			// Second instance: client-1 is gone (410)
-			sendNotification.mockRejectedValueOnce({ statusCode: 410 });
-
-			const mgr2 = new PushNotificationManager({
-				configDir: tmpDir,
-				_webpush: mock,
-			});
-			await mgr2.init();
-			expect(mgr2.getSubscriptionCount()).toBe(0);
-		});
-
-		it("startup purge sends test payload with TTL: 0", async () => {
-			const { mock, sendNotification } = createMockWebpush();
-
-			// First instance: add subscription
-			const mgr1 = new PushNotificationManager({
-				configDir: tmpDir,
-				_webpush: mock,
-			});
-			await mgr1.init();
-			mgr1.addSubscription("client-1", makeSub());
-			sendNotification.mockClear();
-
-			// Second instance: purge should send test with TTL: 0
-			const mgr2 = new PushNotificationManager({
-				configDir: tmpDir,
-				_webpush: mock,
-			});
-			await mgr2.init();
-
-			expect(sendNotification).toHaveBeenCalledTimes(1);
-			// biome-ignore lint/style/noNonNullAssertion: safe — guarded by prior assertion
-			const [, payload, options] = sendNotification.mock.calls[0]!;
-			expect(JSON.parse(payload)).toEqual({ type: "test" });
-			expect(options?.TTL).toBe(0);
+			expect(restarted.getSubscriptionCount()).toBe(1);
+			expect(sendNotification).not.toHaveBeenCalled();
 		});
 
 		it("saves subscriptions to push-subs.json on addSubscription", async () => {

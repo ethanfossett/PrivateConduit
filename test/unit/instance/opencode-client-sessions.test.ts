@@ -134,3 +134,36 @@ describe("OpenCodeClient — abort signal", () => {
 		expect(fetchMock).not.toHaveBeenCalled();
 	});
 });
+
+describe("OpenCodeClient.generateText", () => {
+	const model = { providerID: "nodecode", modelID: "nodecode-cyber-v1" };
+
+	it("retries a typed model lookup failure from a cold server", async () => {
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValueOnce(
+				Response.json({ _tag: "ModelNotFoundError" }, { status: 404 }),
+			)
+			.mockResolvedValueOnce(Response.json({ data: { text: "OK" } }));
+		vi.stubGlobal("fetch", fetchMock);
+
+		await expect(
+			makeClient().generateText(model, "Reply with OK."),
+		).resolves.toBe("OK");
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+	});
+
+	it("does not retry an upstream provider error", async () => {
+		const fetchMock = vi
+			.fn()
+			.mockResolvedValue(
+				Response.json({ _tag: "ProviderRequestError" }, { status: 502 }),
+			);
+		vi.stubGlobal("fetch", fetchMock);
+
+		await expect(
+			makeClient().generateText(model, "Reply with OK."),
+		).rejects.toThrow();
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+	});
+});

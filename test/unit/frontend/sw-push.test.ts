@@ -147,7 +147,7 @@ describe("SW push handler", () => {
 		});
 	});
 
-	it("shows notification for 'error' event with requireInteraction", () => {
+	it("shows an error notification without overriding the server tag", () => {
 		const event = createPushEvent({
 			type: "error",
 			title: "Error",
@@ -159,9 +159,8 @@ describe("SW push handler", () => {
 		const spy = getShowNotificationSpy();
 		expect(spy).toHaveBeenCalledWith("Error", {
 			body: "Something broke",
-			tag: "opencode-error",
+			tag: "error",
 			data: expect.objectContaining({ type: "error" }),
-			requireInteraction: true,
 		});
 	});
 
@@ -178,7 +177,7 @@ describe("SW push handler", () => {
 		const spy = getShowNotificationSpy();
 		expect(spy).toHaveBeenCalledWith("Permission Needed", {
 			body: "bash needs approval",
-			tag: "perm-req-42",
+			tag: "permission_request",
 			data: expect.objectContaining({ type: "permission_request" }),
 			requireInteraction: true,
 		});
@@ -263,19 +262,24 @@ describe("SW push handler", () => {
 		);
 	});
 
-	it("defaults to opencode-done tag for done events without tag", () => {
-		const event = createPushEvent({ type: "done", title: "Done" });
+	it("scopes fallback completion tags to the session", () => {
+		const event = createPushEvent({
+			type: "done",
+			title: "Done",
+			slug: "project",
+			sessionId: "session-2",
+		});
 
 		callPushListener(event);
 
 		const spy = getShowNotificationSpy();
 		expect(spy).toHaveBeenCalledWith(
 			"Done",
-			expect.objectContaining({ tag: "opencode-done" }),
+			expect.objectContaining({ tag: "done:project:session-2" }),
 		);
 	});
 
-	it("uses perm-unknown tag for permission_request without requestId", () => {
+	it("uses the event type when a permission push lacks a tag", () => {
 		const event = createPushEvent({
 			type: "permission_request",
 			title: "Permission",
@@ -286,7 +290,7 @@ describe("SW push handler", () => {
 		const spy = getShowNotificationSpy();
 		expect(spy).toHaveBeenCalledWith(
 			"Permission",
-			expect.objectContaining({ tag: "perm-unknown" }),
+			expect.objectContaining({ tag: "permission_request" }),
 		);
 	});
 

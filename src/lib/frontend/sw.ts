@@ -92,19 +92,17 @@ self.addEventListener("push", (event: PushEvent) => {
 
 	const options: NotificationOptions = {
 		body: data.body ?? "",
-		tag: data.tag ?? "conduit",
+		tag:
+			data.tag ??
+			[data.type ?? "conduit", data.slug, data.sessionId]
+				.filter(Boolean)
+				.join(":"),
 		data,
 	};
 
 	// Permission requests and errors need user interaction
 	if (data.type === "permission_request") {
 		options.requireInteraction = true;
-		options.tag = `perm-${data.requestId ?? "unknown"}`;
-	} else if (data.type === "error") {
-		options.requireInteraction = true;
-		options.tag = "opencode-error";
-	} else if (data.type === "done") {
-		options.tag = data.tag ?? "opencode-done";
 	}
 
 	// Always show the notification — no visibility suppression.

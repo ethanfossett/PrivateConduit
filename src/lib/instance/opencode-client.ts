@@ -11,6 +11,7 @@
 // shape (tagged-union content) are normalised back into conduit's flat
 // `SessionDetail` / `Message` shapes here.
 
+import { setTimeout as wait } from "node:timers/promises";
 import { DEFAULT_OPENCODE_URL } from "../constants.js";
 import { ENV } from "../env.js";
 import { OpenCodeApiError, OpenCodeConnectionError } from "../errors.js";
@@ -1722,23 +1723,40 @@ export class OpenCodeClient {
 		});
 	}
 
-	/** Send one text request without creating a chat or retrying a paid call. */
+	/** Send one text request without creating a chat or retrying a provider call. */
 	async generateText(
 		model: { providerID: string; modelID: string },
 		prompt: string,
 		signal?: AbortSignal,
 	): Promise<string> {
-		const res = await this.request(
-			"POST",
-			"/experimental/generate",
-			{
-				model: { providerID: model.providerID, id: model.modelID },
-				prompt,
-			},
-			signal,
-			0,
-		);
-		return unwrapData<{ text?: string }>(res)?.text ?? "";
+		for (const delay of [250, 750, 1500, 0]) {
+			try {
+				const res = await this.request(
+					"POST",
+					"/experimental/generate",
+					{
+						model: { providerID: model.providerID, id: model.modelID },
+						prompt,
+					},
+					signal,
+					0,
+				);
+				return unwrapData<{ text?: string }>(res)?.text ?? "";
+			} catch (err) {
+				// OpenCode can report healthy before its provider plugins load.
+				// This typed rejection happens before submission to the provider.
+				if (
+					!delay ||
+					!(err instanceof OpenCodeApiError) ||
+					err.responseStatus !== 404 ||
+					(err.responseBody as { _tag?: string } | null)?._tag !==
+						"ModelNotFoundError"
+				)
+					throw err;
+				await wait(delay, undefined, signal ? { signal } : undefined);
+			}
+		}
+		throw new Error("OpenCode model did not become available.");
 	}
 
 	// ─── Server Info ─────────────────────────────────────────────────────────

@@ -34,8 +34,8 @@ describe("sendPushForEvent", () => {
 
 		expect(push.sendToAll).toHaveBeenCalledWith({
 			type: "done",
-			title: "Task Complete",
-			body: "Agent has finished processing.",
+			title: "Conduit · Task complete",
+			body: "Your reply is ready. Tap to open the session.",
 			tag: "opencode-done",
 		});
 	});
@@ -50,8 +50,8 @@ describe("sendPushForEvent", () => {
 
 		expect(push.sendToAll).toHaveBeenCalledWith({
 			type: "error",
-			title: "Error",
-			body: "OpenCode reported an error — open the app for details.",
+			title: "Conduit · Task error",
+			body: "OpenCode reported an error. Tap to see what happened.",
 			tag: "opencode-error",
 		});
 	});
@@ -67,7 +67,7 @@ describe("sendPushForEvent", () => {
 		expect(push.sendToAll).toHaveBeenCalledWith(
 			expect.objectContaining({
 				type: "error",
-				body: "OpenCode reported an error — open the app for details.",
+				body: "OpenCode reported an error. Tap to see what happened.",
 				tag: "opencode-error",
 			}),
 		);

@@ -13,13 +13,7 @@ import { getCurrentSlug, navigate } from "./router.svelte.js";
 // When push notifications are active, browser alerts are suppressed (the SW
 // handles it via push). Set by NotifSettings.svelte on toggle.
 //
-// IMPORTANT: Must start as `false`, not read from localStorage. The push
-// subscription is NOT automatically re-established on page load — it requires
-// the user to toggle it in NotifSettings, which calls setPushActive(true)
-// only after the service worker subscription succeeds. Reading `push: true`
-// from localStorage would suppress browser notifications even though no SW
-// subscription is actually active, creating a dead zone where neither
-// browser nor push notifications fire.
+// Activation follows successful registration with the relay.
 
 let _pushActive = false;
 
@@ -167,7 +161,8 @@ export function triggerNotifications(msg: RelayMessage): void {
 			});
 	}
 	if (settings.browser && !suppressForPush) {
-		const content = notificationContent(msg);
+		const slug = getCurrentSlug();
+		const content = notificationContent(msg, { slug: slug ?? undefined });
 		if (
 			content &&
 			typeof Notification !== "undefined" &&
@@ -194,6 +189,7 @@ export function triggerNotifications(msg: RelayMessage): void {
 								tag: content.tag,
 								data: {
 									type: msg.type,
+									...(slug && { slug }),
 									...(sessionId != null ? { sessionId } : {}),
 								},
 							});

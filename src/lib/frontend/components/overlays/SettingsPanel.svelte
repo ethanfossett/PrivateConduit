@@ -251,6 +251,34 @@
 
 	// ─── Notification handlers ──────────────────────────────────────────────
 
+	let pushTestStatus = $state("");
+	let pushTestBusy = $state(false);
+
+	async function testPush() {
+		pushTestBusy = true;
+		pushTestStatus = "";
+		try {
+			const registration = await navigator.serviceWorker.getRegistration();
+			const subscription = await registration?.pushManager.getSubscription();
+			if (!subscription) {
+				pushTestStatus = "Enable push notifications again to register this device.";
+				return;
+			}
+			const response = await fetch("/api/push/test", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ endpoint: subscription.endpoint }),
+			});
+			pushTestStatus = response.ok
+				? "The push service accepted the test. Check Notification Center."
+				: "The push service did not accept this test. Try enabling push again.";
+		} catch {
+			pushTestStatus = "The server could not be reached to send the test.";
+		} finally {
+			pushTestBusy = false;
+		}
+	}
+
 	async function togglePush(): Promise<void> {
 		if (pushBusy) return;
 		pushBusy = true;
@@ -391,6 +419,12 @@
 							dimmed={pushUnavailable}
 							class="bg-bg-surface border border-border rounded-[10px] px-5 py-4 gap-4 font-brand {pushBusy || pushUnavailable ? 'opacity-60' : ''}"
 						/>
+						{#if notifSettings.push && !pushUnavailable}
+							<div class="px-2 py-1.5 text-xs">
+								<button type="button" class="underline" disabled={pushTestBusy} onclick={testPush}>Send test notification</button>
+								{#if pushTestStatus}<p class="mt-1 text-text-muted" role="status">{pushTestStatus}</p>{/if}
+							</div>
+						{/if}
 						<ToggleSetting
 							icon="bell"
 							label="Browser alerts"

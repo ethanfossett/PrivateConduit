@@ -645,8 +645,25 @@ export class Daemon {
 		// Create HTTP request router
 		let chat: ChatService | undefined;
 		try {
-			chat = createConfiguredChat(join(this.configDir, "chat"), () =>
-				this.instanceManager.getInstances().map((instance) => instance.port),
+			chat = createConfiguredChat(
+				join(this.configDir, "chat"),
+				() =>
+					this.instanceManager.getInstances().map((instance) => instance.port),
+				(id, failed) => {
+					void this.pushManager
+						?.sendToAll({
+							type: failed ? "error" : "done",
+							title: failed
+								? "Conduit Chat · Reply failed"
+								: "Conduit Chat · Reply ready",
+							body: failed
+								? "Tap to review this conversation."
+								: "Tap to read your reply.",
+							tag: `conduit-chat:${id}`,
+							url: `/chat?c=${encodeURIComponent(id)}`,
+						})
+						.catch(() => this.log.warn("Chat push delivery failed"));
+				},
 			);
 		} catch {
 			this.log.warn(

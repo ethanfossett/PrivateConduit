@@ -135,6 +135,7 @@ interface PushSender {
 
 /** Session routing context for push notifications. */
 export interface PushEventContext {
+	sessionTitle?: string | undefined;
 	slug?: string;
 	sessionId?: string;
 }
@@ -143,8 +144,12 @@ export interface PushEventContext {
  * Build a PushEventContext from optional values.
  * Avoids setting keys to `undefined` (required by exactOptionalPropertyTypes).
  */
-function buildPushContext(slug?: string, sessionId?: string): PushEventContext {
-	const ctx: PushEventContext = {};
+function buildPushContext(
+	slug?: string,
+	sessionId?: string,
+	sessionTitle?: string,
+): PushEventContext {
+	const ctx: PushEventContext = { sessionTitle };
 	if (slug != null) ctx.slug = slug;
 	if (sessionId != null) ctx.sessionId = sessionId;
 	return ctx;
@@ -165,7 +170,7 @@ export function sendPushForEvent(
 	log: Logger,
 	context?: PushEventContext,
 ): void {
-	const content = notificationContent(msg);
+	const content = notificationContent(msg, context);
 	if (!content) return;
 	pushManager
 		.sendToAll({
@@ -238,7 +243,11 @@ export function handleSSEEvent(
 					pushManager,
 					permMsg,
 					log,
-					buildPushContext(deps.slug, permSessionId),
+					buildPushContext(
+						deps.slug,
+						permSessionId,
+						sessionMgr.getCachedSessionTitle?.(permSessionId),
+					),
 				);
 			}
 		} else if (pushManager) {
@@ -257,7 +266,11 @@ export function handleSSEEvent(
 					toolInput: {},
 				},
 				log,
-				buildPushContext(deps.slug, eventSessionId),
+				buildPushContext(
+					deps.slug,
+					eventSessionId,
+					sessionMgr.getCachedSessionTitle?.(eventSessionId),
+				),
 			);
 		}
 	}
@@ -275,7 +288,11 @@ export function handleSSEEvent(
 				pushManager,
 				{ type: "ask_user", toolId: "", questions: [] },
 				log,
-				buildPushContext(deps.slug, eventSessionId),
+				buildPushContext(
+					deps.slug,
+					eventSessionId,
+					sessionMgr.getCachedSessionTitle?.(eventSessionId),
+				),
 			);
 		}
 	}
@@ -434,7 +451,11 @@ export function handleSSEEvent(
 				pushManager,
 				msg,
 				log,
-				buildPushContext(deps.slug, targetSessionId),
+				buildPushContext(
+					deps.slug,
+					targetSessionId,
+					sessionMgr.getCachedSessionTitle?.(targetSessionId),
+				),
 			);
 		}
 		if (

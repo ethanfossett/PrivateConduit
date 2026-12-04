@@ -27,13 +27,14 @@ describe("sendPushForEvent with context", () => {
 		sendPushForEvent(push, { type: "done", code: 0 }, createSilentLogger(), {
 			slug: "my-project",
 			sessionId: "sess-123",
+			sessionTitle: "Check invoice totals",
 		});
 
 		expect(push.sendToAll).toHaveBeenCalledWith({
 			type: "done",
-			title: "Task Complete",
-			body: "Agent has finished processing.",
-			tag: "opencode-done",
+			title: "Conduit · Task complete",
+			body: "my-project · Check invoice totals\nYour reply is ready. Tap to open the session.",
+			tag: "opencode-done:my-project:sess-123",
 			slug: "my-project",
 			sessionId: "sess-123",
 		});
@@ -71,8 +72,8 @@ describe("sendPushForEvent with context", () => {
 		const payload = push.sendToAll.mock.calls[0]![0];
 		expect(payload).toEqual({
 			type: "done",
-			title: "Task Complete",
-			body: "Agent has finished processing.",
+			title: "Conduit · Task complete",
+			body: "Your reply is ready. Tap to open the session.",
 			tag: "opencode-done",
 		});
 		expect(payload).not.toHaveProperty("slug");

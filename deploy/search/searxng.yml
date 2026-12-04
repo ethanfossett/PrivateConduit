@@ -7,7 +7,7 @@ use_default_settings:
       - bing
 
 general:
-  contact_url: https://github.com/ethanfossett/conduit-opencode
+  contact_url: https://github.com/ethanfossett/PrivateConduit
 
 engines:
   - name: brave

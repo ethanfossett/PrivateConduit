@@ -7,7 +7,7 @@
 	"description": "Web UI relay for OpenCode. Access your OpenCode sessions from any device.",
 	"repository": {
 		"type": "git",
-		"url": "https://github.com/ethanfossett/conduit-opencode"
+		"url": "https://github.com/ethanfossett/PrivateConduit"
 	},
 	"bin": {
 		"conduit": "dist/src/bin/cli.js"

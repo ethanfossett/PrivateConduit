@@ -17,31 +17,51 @@ export interface NotificationContent {
  */
 export function notificationContent(
 	msg: RelayMessage,
+	context?: {
+		slug?: string | undefined;
+		sessionId?: string | undefined;
+		sessionTitle?: string | undefined;
+	},
 ): NotificationContent | null {
+	const sessionId =
+		context?.sessionId ?? ("sessionId" in msg ? msg.sessionId : undefined);
+	const location = [context?.slug, context?.sessionTitle?.trim().slice(0, 100)]
+		.filter(Boolean)
+		.join(" · ");
+	const describe = (body: string) => (location ? `${location}\n${body}` : body);
+	const tag = (kind: string) =>
+		[kind, context?.slug, sessionId].filter(Boolean).join(":");
 	switch (msg.type) {
 		case "done":
 			return {
-				title: "Task Complete",
-				body: "Agent has finished processing.",
-				tag: "opencode-done",
+				title:
+					msg.code === 0 ? "Conduit · Task complete" : "Conduit · Task ended",
+				body: describe(
+					msg.code === 0
+						? "Your reply is ready. Tap to open the session."
+						: "The run ended with an error. Tap to review the session.",
+				),
+				tag: tag("opencode-done"),
 			};
 		case "error":
 			return {
-				title: "Error",
-				body: "OpenCode reported an error — open the app for details.",
-				tag: "opencode-error",
+				title: "Conduit · Task error",
+				body: describe("OpenCode reported an error. Tap to see what happened."),
+				tag: tag("opencode-error"),
 			};
 		case "permission_request":
 			return {
-				title: "Permission Needed",
-				body: "A tool is waiting for your approval.",
-				tag: `perm-${msg.requestId ?? "unknown"}`,
+				title: "Conduit · Approval needed",
+				body: describe(
+					`${msg.toolName.slice(0, 80) || "A tool"} is waiting for your approval.`,
+				),
+				tag: tag(`perm-${msg.requestId ?? "unknown"}`),
 			};
 		case "ask_user":
 			return {
-				title: "Question from Agent",
-				body: "Agent has a question for you.",
-				tag: "opencode-ask",
+				title: "Conduit · Input needed",
+				body: describe("OpenCode is waiting for your answer. Tap to respond."),
+				tag: tag(msg.toolId ? `opencode-ask-${msg.toolId}` : "opencode-ask"),
 			};
 		default:
 			return null;

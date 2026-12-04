@@ -655,9 +655,9 @@ describe("handleSSEEvent", () => {
 		// biome-ignore lint/style/noNonNullAssertion: safe — guarded by prior assertion
 		expect(mockPush!.sendToAll).toHaveBeenCalledWith({
 			type: "permission_request",
-			title: "Permission Needed",
-			body: "A tool is waiting for your approval.",
-			tag: "perm-perm-1",
+			title: "Conduit · Approval needed",
+			body: "test-project\nBash is waiting for your approval.",
+			tag: "perm-perm-1:test-project",
 			slug: "test-project",
 			sessionId: "",
 		});
@@ -678,9 +678,9 @@ describe("handleSSEEvent", () => {
 		// biome-ignore lint/style/noNonNullAssertion: safe — guarded by prior assertion
 		expect(mockPush!.sendToAll).toHaveBeenCalledWith({
 			type: "ask_user",
-			title: "Question from Agent",
-			body: "Agent has a question for you.",
-			tag: "opencode-ask",
+			title: "Conduit · Input needed",
+			body: "test-project\nOpenCode is waiting for your answer. Tap to respond.",
+			tag: "opencode-ask:test-project",
 			slug: "test-project",
 		});
 	});
@@ -704,7 +704,10 @@ describe("handleSSEEvent", () => {
 
 		// biome-ignore lint/style/noNonNullAssertion: safe — guarded by prior assertion
 		expect(mockPush!.sendToAll).toHaveBeenCalledWith(
-			expect.objectContaining({ type: "done", title: "Task Complete" }),
+			expect.objectContaining({
+				type: "done",
+				title: "Conduit · Task complete",
+			}),
 		);
 	});
 
@@ -736,9 +739,9 @@ describe("handleSSEEvent", () => {
 		expect(mockPush!.sendToAll).toHaveBeenCalledWith(
 			expect.objectContaining({
 				type: "error",
-				title: "Error",
-				body: "OpenCode reported an error — open the app for details.",
-				tag: "opencode-error",
+				title: "Conduit · Task error",
+				body: "test-project\nOpenCode reported an error. Tap to see what happened.",
+				tag: "opencode-error:test-project:active-session",
 			}),
 		);
 	});

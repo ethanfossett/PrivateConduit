@@ -119,6 +119,9 @@ export function wirePollers(deps: PollerWiringDeps): void {
 			);
 			if (pollerNotification.sendPush && config.pushManager) {
 				sendPushForEvent(config.pushManager, msg, pollerLog, {
+					sessionTitle: sessionMgr.getCachedSessionTitle?.(
+						polledSessionId ?? undefined,
+					),
 					slug: config.slug,
 					sessionId: polledSessionId ?? undefined,
 				});

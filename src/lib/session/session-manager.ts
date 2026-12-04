@@ -82,6 +82,12 @@ export class SessionManager extends EventEmitter<SessionManagerEvents> {
 	 * Updated every time listSessions() is called. Used by the status poller
 	 * to propagate subagent busy status to parent sessions.
 	 */
+	private cachedSessionTitles = new Map<string, string>();
+
+	getCachedSessionTitle(id?: string): string | undefined {
+		return id ? this.cachedSessionTitles.get(id) : undefined;
+	}
+
 	private cachedParentMap = new Map<string, string>();
 
 	/**
@@ -165,6 +171,9 @@ export class SessionManager extends EventEmitter<SessionManagerEvents> {
 		const clientOpts =
 			options?.roots !== undefined ? { roots: options.roots } : undefined;
 		const sessions = await this.client.listSessions(clientOpts);
+		this.cachedSessionTitles = new Map(
+			sessions.map((session) => [session.id, session.title ?? ""]),
+		);
 
 		// Track total session count from unfiltered fetches
 		if (!options?.roots) {

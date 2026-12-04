@@ -79,6 +79,7 @@ export class ChatService {
 		private readonly searchWorker?: ChatSearch,
 		readonly reasoningEnabled = false,
 		readonly models: ChatModel[] = [],
+		private readonly notifyTurn?: (id: string, failed: boolean) => void,
 	) {
 		this.files = new ChatFiles(join(directory, "files"));
 	}
@@ -529,6 +530,16 @@ export class ChatService {
 			const controller = new AbortController();
 			const done = this.finishTurn(accepted, turn, controller.signal);
 			this.active.set(id, { chat: accepted, controller, done });
+			if (this.notifyTurn && !accepted.temporary && !turn.prompt.voice) {
+				void done
+					.then((result) => {
+						if (!controller.signal.aborted)
+							this.notifyTurn?.(id, !!result.turn);
+					})
+					.catch(() => {
+						// The turn's own result remains available to the Chat client.
+					});
+			}
 			return accepted;
 		} finally {
 			if (!this.active.has(id)) {
@@ -1021,6 +1032,7 @@ function withoutFile(message: ChatMessage, id: string): ChatMessage {
 export function createConfiguredChat(
 	directory: string,
 	codePorts: () => number[],
+	notifyTurn?: (id: string, failed: boolean) => void,
 ): ChatService | undefined {
 	const password = process.env["CONDUIT_CHAT_OPENCODE_PASSWORD"];
 	if (!password) return undefined;
@@ -1093,6 +1105,7 @@ export function createConfiguredChat(
 		createConfiguredSearch(),
 		!!streamKey,
 		models,
+		notifyTurn,
 	);
 }
 

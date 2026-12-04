@@ -39,6 +39,7 @@ Run `pnpm check`, `pnpm lint`, `pnpm test:unit`, and `pnpm build` from this chec
 
 ### Preview results
 
+- OpenCode 2.4.4 passed the live API contract suite. On the preview host, the connected Cyber v1 account passed both the tool-free OpenCode generation request and the direct NodeCode stream. OpenCode loads provider plugins in the background, so a successful server health check can precede model availability.
 - Live loopback preview against OpenCode 2.3.2. The NodeCode card found an existing connection and the short inference test succeeded.
 - A mobile-sized Chromium session created a new Cyber v1 chat, received a real streamed response, and restored the conversation after reload. Physical iPhone acceptance is still outstanding.
 - The isolated Chat runtime replied through the existing NodeCode account in a mobile-sized Chromium preview. The same preview verified search failed closed with Mullvad disconnected and a temporary transcript was absent after reload and on disk. A locally built worker container also returned HTTP 503 with its network disconnected. The desktop and mobile Chromium regression run passed all 56 Chat, recovery, and terminal cases.
@@ -169,3 +170,9 @@ Validate on a physical iPhone over Wi-Fi and cellular with Tailscale connected. 
 The Chat completion adapter measures header and first answer text latency for failed or slow NodeCode requests. Timing records contain no prompt, audio, credentials, or reply text. It accepts terminal completion frames even when the stream closes without a `[DONE]` sentinel, preserves visible partial text on a genuine disconnect, and reports rate limiting, authentication errors, and stalls separately. A stalled request does not silently change providers or repeat the request.
 
 Live voice uses an 18 KB context budget with shorter history excerpts to limit hosted model prefill. It still prioritizes recent turns, pinned messages and recalled decisions. Explicit current-turn content is preserved, and typed Chat outside a call retains its larger history budget.
+
+## iPhone push notifications
+
+On iOS 16.4 or later, open the HTTPS preview in Safari, add Conduit to the Home Screen, and launch it from its icon. Sign in, open **Settings → Notifications**, enable push, and allow notifications when iOS prompts. Use **Send test notification** to check your subscription, then start a Code task, close Conduit, and check Notification Center for the completion. Tap the alert to reopen its session.
+
+The relay sends Web Push for Code events and saved text Chat replies, including when the app is closed. Code alerts identify the project and show the session title when available. They keep prompt and reply text off the lock screen. Code completions from different sessions have distinct notification tags.

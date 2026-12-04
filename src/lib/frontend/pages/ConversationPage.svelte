@@ -53,6 +53,7 @@
 	} | null = null;
 	let refreshingId: string | null = null;
 	let offline = $state(false);
+	let refreshError = $state("");
 	let feedback = $state("");
 	let dictationActive = $state(false);
 	const speech = createChatSpeech();
@@ -104,9 +105,11 @@
 		});
 		if (response.status === 401) {
 			navigate("/auth");
-			throw new Error("Sign in again to open Chat.");
+			throw new ChatApiError(401, "Sign in again to open Chat.");
 		}
-		const result = await response.json();
+		const result = await response.json().catch(() => {
+			throw new ChatApiError(response.status, "Chat returned an unreadable response.");
+		});
 		if (!response.ok) throw new ChatApiError(response.status, result.message ?? "Chat is unavailable.");
 		return result as T;
 	}
@@ -305,6 +308,7 @@
 						if (following) await scrollToLatest();
 					}
 					offline = false;
+					refreshError = "";
 					return;
 				}
 			}
@@ -313,10 +317,16 @@
 			acknowledge(updated);
 			chat = updated;
 			offline = false;
+			refreshError = "";
 			if (following && (wasRunning || updated.turn?.status === "running")) await scrollToLatest();
 			if (wasRunning && updated.turn?.status !== "running" && !updated.temporary) await refresh();
-		} catch {
-			if (chat?.id === id) offline = true;
+		} catch (err) {
+			if (chat?.id === id) {
+				offline = err instanceof TypeError;
+				if (!offline && !(err instanceof ChatApiError && err.status === 401)) {
+					refreshError = err instanceof ChatApiError ? err.message : "Could not refresh Chat.";
+				}
+			}
 		} finally {
 			refreshingId = null;
 		}
@@ -349,6 +359,7 @@
 		filesOpen = false;
 		pdfPreview = undefined;
 		offline = false;
+		refreshError = "";
 		feedback = "";
 		text = conversation && !conversation.temporary ? loadDraft(draftKey("conversation", conversation.id)) : "";
 		if (conversation) acknowledge(conversation);
@@ -1050,7 +1061,7 @@
 				{/if}
 				<span class="sr-only" role="status">{feedback}</span>
 				{#if speech.state.error}<p class="px-4 pb-3 text-sm text-error" role="alert">{speech.state.error}</p>{/if}
-				{#if error}<p class="px-4 pb-3 text-sm text-error" role="alert">{error}</p>{/if}
+				{#if error || refreshError}<p class="px-4 pb-3 text-sm text-error" role="alert">{error || refreshError}</p>{/if}
 			</main>
 		</div>
 	{/if}

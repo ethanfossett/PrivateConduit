@@ -752,6 +752,32 @@ export class RequestRouter {
 			return true;
 		}
 
+		if (pathname === "/api/push/test" && req.method === "POST") {
+			const body = await readBody(req);
+			let endpoint: unknown;
+			try {
+				endpoint = JSON.parse(body)?.endpoint;
+			} catch {
+				// Report malformed and missing endpoints with the same error below.
+			}
+			if (typeof endpoint !== "string" || !endpoint) {
+				res.writeHead(400, { "Content-Type": "application/json" });
+				res.end(JSON.stringify({ ok: false }));
+				return true;
+			}
+			const accepted = await this.pushManager?.sendTo(endpoint, {
+				type: "delivery_check",
+				title: "Conduit · Push delivery check",
+				body: "This notification came from your Conduit server.",
+				tag: "conduit-delivery-check",
+			});
+			res.writeHead(accepted ? 200 : 503, {
+				"Content-Type": "application/json",
+			});
+			res.end(JSON.stringify({ ok: accepted === true }));
+			return true;
+		}
+
 		if (pathname === "/api/push/unsubscribe" && req.method === "POST") {
 			if (!this.pushManager) {
 				res.writeHead(404, { "Content-Type": "application/json" });

@@ -5,8 +5,10 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
 
 import { DEFAULT_CONFIG_DIR } from "../env.js";
+import { createLogger } from "../logger.js";
 
 // web-push is CJS-only — use createRequire (same pattern as ws in ws-handler.ts)
 const require = createRequire(import.meta.url);
@@ -20,7 +22,7 @@ export interface WebPushModule {
 	sendNotification(
 		subscription: PushSubscriptionData,
 		payload: string,
-		options?: { TTL?: number; vapidDetails?: VapidDetails },
+		options?: { TTL?: number; timeout?: number; vapidDetails?: VapidDetails },
 	): Promise<{ statusCode: number }>;
 }
 
@@ -79,7 +81,6 @@ export class PushNotificationManager {
 	async init(): Promise<{ publicKey: string }> {
 		this.vapidKeys = this.loadOrCreateVapidKeys();
 		this.loadSubscriptions();
-		await this.purgeDeadSubscriptions();
 		return { publicKey: this.vapidKeys.publicKey };
 	}
 
@@ -110,66 +111,65 @@ export class PushNotificationManager {
 
 	// ─── Push delivery ──────────────────────────────────────────────────
 
+	private readonly log = createLogger("push");
+
 	/** Send push notification to all subscribed clients. */
 	async sendToAll(payload: PushPayload): Promise<void> {
-		if (!this.vapidKeys) {
-			throw new Error(
-				"PushNotificationManager not initialized — call init() first",
-			);
-		}
-
-		const json = JSON.stringify(payload);
 		const vapidDetails = this.getVapidDetails();
-		const toRemove: string[] = [];
-
-		const promises = Array.from(this.subscriptions.entries()).map(
-			async ([clientId, sub]) => {
-				try {
-					await this.webpush.sendNotification(sub, json, { vapidDetails });
-				} catch (err: unknown) {
-					const statusCode = (err as { statusCode?: number }).statusCode;
-					// Remove invalid/expired subscriptions
-					if (statusCode === 403 || statusCode === 404 || statusCode === 410) {
-						toRemove.push(clientId);
-					}
-				}
-			},
+		await Promise.all(
+			Array.from(this.subscriptions.keys(), (id) =>
+				this.deliver(id, payload, vapidDetails),
+			),
 		);
-
-		await Promise.all(promises);
-
-		// Clean up invalid subscriptions
-		if (toRemove.length > 0) {
-			for (const clientId of toRemove) {
-				this.subscriptions.delete(clientId);
-			}
-			this.saveSubscriptions();
-		}
 	}
 
-	/** Send push notification to a specific client. */
-	async sendTo(clientId: string, payload: PushPayload): Promise<void> {
-		if (!this.vapidKeys) {
-			throw new Error(
-				"PushNotificationManager not initialized — call init() first",
-			);
-		}
+	/** Send a notification to one registered device and report gateway acceptance. */
+	async sendTo(clientId: string, payload: PushPayload): Promise<boolean> {
+		return this.deliver(clientId, payload, this.getVapidDetails());
+	}
 
+	private async deliver(
+		clientId: string,
+		payload: PushPayload,
+		vapidDetails: VapidDetails,
+	): Promise<boolean> {
 		const sub = this.subscriptions.get(clientId);
-		if (!sub) return;
-
+		if (!sub) return false;
 		const json = JSON.stringify(payload);
-		const vapidDetails = this.getVapidDetails();
-
-		try {
-			await this.webpush.sendNotification(sub, json, { vapidDetails });
-		} catch (err: unknown) {
-			const statusCode = (err as { statusCode?: number }).statusCode;
-			if (statusCode === 403 || statusCode === 404 || statusCode === 410) {
-				this.subscriptions.delete(clientId);
-				this.saveSubscriptions();
+		const TTL =
+			payload.type === "permission_request" || payload.type === "ask_user"
+				? 3600
+				: 86400;
+		for (const retry of [true, false]) {
+			if (this.subscriptions.get(clientId) !== sub) return false;
+			try {
+				await this.webpush.sendNotification(sub, json, {
+					vapidDetails,
+					TTL,
+					timeout: 10_000,
+				});
+				return true;
+			} catch (err: unknown) {
+				const status = (err as { statusCode?: number } | null)?.statusCode;
+				if (
+					(status === 404 || status === 410) &&
+					this.subscriptions.get(clientId) === sub
+				) {
+					this.removeSubscription(clientId);
+				} else if (
+					retry &&
+					(status === 429 || status === 502 || status === 503 || status === 504)
+				) {
+					await wait(1_000);
+					continue;
+				}
+				this.log.warn(
+					`Push gateway rejected ${payload.type ?? "notification"} (${status ?? "transport error"})`,
+				);
+				return false;
 			}
 		}
+		return false;
 	}
 
 	// ─── Subscription persistence ───────────────────────────────────────
@@ -222,40 +222,6 @@ export class PushNotificationManager {
 		}
 	}
 
-	/** Send test notification to each subscription, remove dead ones (403/404/410). */
-	private async purgeDeadSubscriptions(): Promise<void> {
-		if (!this.vapidKeys || this.subscriptions.size === 0) return;
-
-		const vapidDetails = this.getVapidDetails();
-		const testPayload = JSON.stringify({ type: "test" });
-		const toRemove: string[] = [];
-
-		const promises = Array.from(this.subscriptions.entries()).map(
-			async ([clientId, sub]) => {
-				try {
-					await this.webpush.sendNotification(sub, testPayload, {
-						TTL: 0,
-						vapidDetails,
-					});
-				} catch (err: unknown) {
-					const statusCode = (err as { statusCode?: number }).statusCode;
-					if (statusCode === 403 || statusCode === 404 || statusCode === 410) {
-						toRemove.push(clientId);
-					}
-				}
-			},
-		);
-
-		await Promise.all(promises);
-
-		if (toRemove.length > 0) {
-			for (const clientId of toRemove) {
-				this.subscriptions.delete(clientId);
-			}
-			this.saveSubscriptions();
-		}
-	}
-
 	// ─── VAPID key management ──────────────────────────────────────────
 
 	private loadOrCreateVapidKeys(): {
@@ -282,7 +248,9 @@ export class PushNotificationManager {
 
 	private getVapidDetails(): VapidDetails {
 		if (!this.vapidKeys) {
-			throw new Error("VAPID keys not initialized");
+			throw new Error(
+				"PushNotificationManager not initialized — call init() first",
+			);
 		}
 		return {
 			subject: this.vapidSubject,
