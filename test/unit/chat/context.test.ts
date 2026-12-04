@@ -169,3 +169,39 @@ it("bounds voice history on a long chat while retaining recent text and pins", (
 	expect(Buffer.byteLength(JSON.stringify(spoken))).toBeLessThan(17_210);
 	expect(Buffer.byteLength(JSON.stringify(typed))).toBeGreaterThan(18_000);
 });
+
+it("recovers a saved partial reply after an interrupted relay", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "conduit-checkpoint-"));
+	let finish = () => {};
+	const service = new ChatService(
+		directory,
+		async (_input, _signal, onText) => {
+			onText("Saved partial reply");
+			await new Promise<void>((resolve) => {
+				finish = resolve;
+			});
+			return "Complete reply";
+		},
+	);
+	try {
+		const { id } = await service.create(false);
+		await service.startTurn(id, {
+			requestId: randomUUID(),
+			text: "Write a reply",
+		});
+		const restarted = new ChatService(directory, async () => "Retried");
+		await vi.waitFor(async () => {
+			expect((await restarted.get(id)).turn).toMatchObject({
+				status: "failed",
+				reply: "Saved partial reply",
+			});
+		});
+		finish();
+		await vi.waitFor(async () =>
+			expect((await service.get(id)).turn).toBeUndefined(),
+		);
+	} finally {
+		finish();
+		await rm(directory, { recursive: true, force: true });
+	}
+});

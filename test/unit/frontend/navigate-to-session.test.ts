@@ -51,6 +51,15 @@ const addEventListenerMock = vi.fn(
 	},
 );
 
+vi.stubGlobal("window", {
+	location: {
+		href: "https://conduit.test/",
+		origin: "https://conduit.test",
+		pathname: "/",
+		search: "",
+	},
+});
+
 vi.stubGlobal("navigator", {
 	serviceWorker: {
 		addEventListener: addEventListenerMock,

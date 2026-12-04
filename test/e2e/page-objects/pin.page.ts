@@ -9,7 +9,7 @@ export class PinPage {
 
 	constructor(page: Page) {
 		this.page = page;
-		this.pinInput = page.locator("#pin");
+		this.pinInput = page.getByPlaceholder("PIN (4-8 digits)");
 		this.errorMessage = page.locator("#err");
 		this.heading = page.locator("h1");
 		this.subtitle = page.locator(".sub");

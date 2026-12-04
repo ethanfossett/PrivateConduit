@@ -173,6 +173,8 @@ Live voice uses an 18 KB context budget with shorter history excerpts to limit h
 
 ## iPhone push notifications
 
-On iOS 16.4 or later, open the HTTPS preview in Safari, add Conduit to the Home Screen, and launch it from its icon. Sign in, open **Settings → Notifications**, enable push, and allow notifications when iOS prompts. Use **Send test notification** to check your subscription, then start a Code task, close Conduit, and check Notification Center for the completion. Tap the alert to reopen its session.
+On iOS 16.4 or later, open the HTTPS preview in Safari, add Conduit to the Home Screen, and launch it from its icon. Sign in, open **Settings → Alerts**, enable push, and allow notifications when iOS prompts. Use **Send test notification** to check your subscription, then start a Code task, close Conduit, and check Notification Center for the completion. Tap the alert to reopen its session.
 
 The relay sends Web Push for Code events and saved text Chat replies, including when the app is closed. Code alerts identify the project and show the session title when available. They keep prompt and reply text off the lock screen. Code completions from different sessions have distinct notification tags.
+
+**Recent alerts** in Settings retains the latest 100 notifications on the relay, including when push is unavailable. Notification links preserve the destination through PIN sign-in. Saved Chat checkpoints streamed replies so a restart can show the last saved partial response and offer a manual retry. A retry starts a new generation. Temporary Chat stays in memory.

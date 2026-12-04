@@ -2298,7 +2298,7 @@ describe("Daemon PIN authentication", () => {
 
 		const res = await httpGetRaw(port, "/p/app/");
 		expect(res.status).toBe(302);
-		expect(res.headers.location).toBe("/auth");
+		expect(res.headers.location).toBe("/auth?next=%2Fp%2Fapp%2F");
 
 		await d.stop();
 	});

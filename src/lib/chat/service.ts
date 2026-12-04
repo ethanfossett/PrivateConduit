@@ -251,7 +251,8 @@ export class ChatService {
 				chat.turn = {
 					...chat.turn,
 					status: "failed",
-					error: "Conduit restarted before this reply finished.",
+					error:
+						"Conduit restarted before this reply finished. Retry to generate a new reply.",
 				};
 			}
 			return chat;
@@ -696,6 +697,8 @@ export class ChatService {
 			turn.replaceFrom ?? chat.messages.length,
 		);
 		let updated: ChatConversation = chat;
+		let checkpoint: Promise<void> | undefined;
+		let lastCheckpoint = 0;
 		try {
 			const {
 				documents: _documents,
@@ -774,13 +777,27 @@ export class ChatService {
 						JSON.stringify(context),
 					signal,
 					(text) => {
-						if (!signal.aborted) turn.reply = text.slice(0, MAX_REPLY);
+						if (signal.aborted) return;
+						turn.reply = text.slice(0, MAX_REPLY);
+						if (
+							!chat.temporary &&
+							!checkpoint &&
+							Date.now() - lastCheckpoint >= 1000
+						) {
+							lastCheckpoint = Date.now();
+							checkpoint = this.save({ ...chat, turn: { ...turn } })
+								.catch(() => undefined)
+								.finally(() => {
+									checkpoint = undefined;
+								});
+						}
 					},
 					reasoning,
 					model,
 					...structured,
 				),
 			);
+			await checkpoint;
 			if (signal.aborted) throw new Error("Stopped");
 			if (!reply.trim()) throw new Error("Empty reply");
 			const { turn: _turn, ...rest } = chat;
@@ -820,6 +837,7 @@ export class ChatService {
 			};
 			await this.save(updated);
 		} catch (error) {
+			await checkpoint;
 			if (signal.aborted && turn.prompt.voice && turn.played !== undefined) {
 				const { turn: _turn, lastContext: _context, ...rest } = chat;
 				const heard = (turn.reply ?? "").slice(0, turn.played).trimEnd();

@@ -39,6 +39,41 @@ test.describe("PIN Page", () => {
 		await expect(app.input).toBeVisible();
 	});
 
+	test("opens the original Chat conversation after PIN sign-in", async ({
+		page,
+		relayUrl,
+	}) => {
+		await page.route("**/auth", async (route) => {
+			if (route.request().method() === "POST")
+				await route.fulfill({ json: { ok: true } });
+			else await route.continue();
+		});
+		const target = "/chat?c=00000000-0000-0000-0000-000000000001";
+		await page.goto(
+			new URL(`/auth?${new URLSearchParams({ next: target })}`, relayUrl).href,
+		);
+		await new PinPage(page).enterPin("123456");
+		await new PinPage(page).pinInput.press("Enter");
+		await expect(page).toHaveURL(new URL(target, relayUrl).href);
+	});
+
+	test("keeps PIN redirects on Conduit", async ({ page, relayUrl }) => {
+		await page.route("**/auth", async (route) => {
+			if (route.request().method() === "POST")
+				await route.fulfill({ json: { ok: true } });
+			else await route.continue();
+		});
+		await page.goto(
+			new URL(
+				`/auth?${new URLSearchParams({ next: "//example.invalid/" })}`,
+				relayUrl,
+			).href,
+		);
+		await new PinPage(page).enterPin("123456");
+		await new PinPage(page).pinInput.press("Enter");
+		await expect(page).toHaveURL(new URL("/", relayUrl).href);
+	});
+
 	test("page title is correct on main app", async ({ page, relayUrl }) => {
 		const app = new AppPage(page);
 		await app.goto(relayUrl);
