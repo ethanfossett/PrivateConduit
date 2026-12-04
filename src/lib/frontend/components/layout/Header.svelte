@@ -3,6 +3,7 @@
 <!-- Settings, notification, and terminal buttons live in the sidebar footer. -->
 
 <script lang="ts">
+	import AlertsButton from "../shared/AlertsButton.svelte";
 	import Icon from "../shared/Icon.svelte";
 	import {
 		uiState,
@@ -225,6 +226,7 @@
 			<Icon name="git-fork" size={15} />
 		</button>
 
+		<AlertsButton />
 		<a href="/chat" class="header-icon-btn flex items-center px-2 text-xs" title="Open Chat">Chat</a>
 
 		<!-- Settings -->

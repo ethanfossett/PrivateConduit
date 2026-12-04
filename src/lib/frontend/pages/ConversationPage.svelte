@@ -1,4 +1,5 @@
 <script lang="ts">
+	import AlertsButton from "../components/shared/AlertsButton.svelte";
 	import { onMount, tick } from "svelte";
 	import ChatFilesPanel from "../components/chat/ChatFilesPanel.svelte";
 	import { type DraftPdf, pdfSelections } from "../utils/chat-file-drafts.js";
@@ -678,6 +679,7 @@
 			<a href="/" class="text-text-muted hover:text-text">Code</a>
 		</nav>
 		<div class="flex items-center gap-3">
+			<AlertsButton />
 			{#if filesEnabled && !chat?.temporary}
 				<button type="button" class="rounded border border-border px-3 py-1 text-sm" disabled={busy || sending} onclick={() => openFiles()}>Files</button>
 			{/if}

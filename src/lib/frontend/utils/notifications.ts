@@ -2,6 +2,32 @@
 // Push subscription management and service worker registration.
 // Pure functions — integrates with service worker.
 
+const PREVIEW_KEY = "conduit-alert-details";
+
+export function showAlertDetails(): boolean {
+	try {
+		return localStorage.getItem(PREVIEW_KEY) === "true";
+	} catch {
+		return false;
+	}
+}
+
+export function saveAlertDetails(show: boolean): void {
+	localStorage.setItem(PREVIEW_KEY, String(show));
+}
+
+export async function registerPushSubscription(
+	subscription: PushSubscription,
+	showDetails = showAlertDetails(),
+): Promise<boolean> {
+	const response = await fetch("/api/push/subscribe", {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ subscription: subscription.toJSON(), showDetails }),
+	});
+	return response.ok;
+}
+
 /**
  * Full push subscription lifecycle: register SW, fetch VAPID key,
  * subscribe browser, and register with server.
@@ -81,13 +107,7 @@ export async function enablePushSubscription(): Promise<PushSubscriptionJSON> {
 	}
 
 	// Register subscription with server
-	const registered = await fetch("/api/push/subscribe", {
-		method: "POST",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ subscription: subscription.toJSON() }),
-	});
-
-	if (!registered.ok) {
+	if (!(await registerPushSubscription(subscription))) {
 		throw new Error(
 			"The server could not register notifications. Try enabling them again.",
 		);

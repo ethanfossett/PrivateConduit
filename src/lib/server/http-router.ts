@@ -730,7 +730,7 @@ export class RequestRouter {
 			}
 			const body = await readBody(req);
 			try {
-				const { subscription } = JSON.parse(body);
+				const { subscription, showDetails } = JSON.parse(body);
 				if (!subscription?.endpoint) {
 					res.writeHead(400, { "Content-Type": "application/json" });
 					res.end(
@@ -743,7 +743,11 @@ export class RequestRouter {
 					);
 					return true;
 				}
-				this.pushManager.addSubscription(subscription.endpoint, subscription);
+				this.pushManager.addSubscription(subscription.endpoint, {
+					endpoint: subscription.endpoint,
+					keys: subscription.keys,
+					showDetails: showDetails === true,
+				});
 				res.writeHead(200, { "Content-Type": "application/json" });
 				res.end(JSON.stringify({ ok: true } satisfies PushOkResponse));
 			} catch {
@@ -767,6 +771,13 @@ export class RequestRouter {
 					entries: this.pushManager?.listNotifications() ?? [],
 				}),
 			);
+			return true;
+		}
+
+		if (pathname === "/api/push/history" && req.method === "DELETE") {
+			this.pushManager?.clearNotificationHistory();
+			res.writeHead(204, { "Cache-Control": "no-store" });
+			res.end();
 			return true;
 		}
 

@@ -98,7 +98,7 @@ describe("triggerNotifications", () => {
 		});
 
 		// localStorage stub (needed for module to load without errors)
-		const storage = createLocalStorageMock();
+		const storage = createLocalStorageMock({ "conduit-alert-details": "true" });
 		vi.stubGlobal("localStorage", storage);
 	});
 
@@ -107,6 +107,18 @@ describe("triggerNotifications", () => {
 	});
 
 	// ─── Core behavior: fires for notification-worthy types ─────────────
+
+	it("keeps system banners generic when device previews are off", async () => {
+		localStorage.removeItem("conduit-alert-details");
+		const mod = await import(
+			"../../../src/lib/frontend/stores/ws-notifications.js"
+		);
+		mod.triggerNotifications({ type: "done", code: 0 } as RelayMessage);
+		expect(notificationInstances[0]?.title).toBe("Conduit");
+		expect(notificationInstances[0]?.options.body).toBe(
+			"Open Conduit to view this alert.",
+		);
+	});
 
 	it("fires browser notification for 'done' message when tab is hidden", async () => {
 		const mod = await import(

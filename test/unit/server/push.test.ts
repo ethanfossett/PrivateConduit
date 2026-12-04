@@ -319,7 +319,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 				_webpush: mock,
 			});
 			await mgr.init();
-			mgr.addSubscription("client-1", makeSub());
+			mgr.addSubscription("client-1", { ...makeSub(), showDetails: true });
 
 			const payload = {
 				title: "Approval needed",
@@ -349,7 +349,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 				_webpush: mock,
 			});
 			await mgr.init();
-			mgr.addSubscription("client-1", makeSub());
+			mgr.addSubscription("client-1", { ...makeSub(), showDetails: true });
 
 			const payload = {
 				title: "Task complete",
@@ -369,6 +369,41 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		});
 	});
 
+	it("hides system notification details by default and preserves the recovery link", async () => {
+		const { mock, sendNotification } = createMockWebpush();
+		const manager = new PushNotificationManager({
+			configDir: tmpDir,
+			_webpush: mock,
+		});
+		await manager.init();
+		manager.addSubscription("phone", makeSub());
+		await manager.sendToAll({
+			title: "Reply ready",
+			body: "Private project",
+			type: "done",
+			slug: "project",
+			sessionId: "ses_1",
+		});
+
+		const [, payload] = sendNotification.mock.calls[0] ?? [];
+		expect(JSON.parse(payload ?? "{}")).toMatchObject({
+			title: "Conduit",
+			body: "Open Conduit to view this alert.",
+			sessionId: "ses_1",
+		});
+		expect(manager.listNotifications()[0]).toMatchObject({
+			body: "Private project",
+		});
+		manager.clearNotificationHistory();
+
+		const restarted = new PushNotificationManager({
+			configDir: tmpDir,
+			_webpush: mock,
+		});
+		await restarted.init();
+		expect(restarted.listNotifications()).toEqual([]);
+	});
+
 	// ─── Push payload for error events (AC6) ────────────────────────────
 
 	describe("Push payload for error events (AC6)", () => {
@@ -379,7 +414,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 				_webpush: mock,
 			});
 			await mgr.init();
-			mgr.addSubscription("client-1", makeSub());
+			mgr.addSubscription("client-1", { ...makeSub(), showDetails: true });
 
 			const payload = {
 				title: "Error",

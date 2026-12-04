@@ -6,6 +6,10 @@ import { notificationContent } from "../../notification-content.js";
 import type { RelayMessage } from "../types.js";
 import { NOTIFICATION_DISMISS_MS } from "../ui-constants.js";
 import { getNotifSettings } from "../utils/notif-settings.js";
+import {
+	registerPushSubscription,
+	showAlertDetails,
+} from "../utils/notifications.js";
 import { playDoneSound } from "../utils/sound.js";
 import { getCurrentSlug, navigate } from "./router.svelte.js";
 
@@ -32,12 +36,8 @@ export async function restorePushSubscription(): Promise<void> {
 			setPushActive(false);
 			return;
 		}
-		const response = await fetch("/api/push/subscribe", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ subscription: subscription.toJSON() }),
-		});
-		setPushActive(response.ok && getNotifSettings().push);
+		const registered = await registerPushSubscription(subscription);
+		setPushActive(registered && getNotifSettings().push);
 	} catch {
 		setPushActive(false);
 	}
@@ -187,7 +187,15 @@ export function triggerNotifications(msg: RelayMessage): void {
 	}
 	if (settings.browser && !suppressForPush) {
 		const slug = getCurrentSlug();
-		const content = notificationContent(msg, { slug: slug ?? undefined });
+		const detail = notificationContent(msg, { slug: slug ?? undefined });
+		const content =
+			detail && !showAlertDetails()
+				? {
+						...detail,
+						title: "Conduit",
+						body: "Open Conduit to view this alert.",
+					}
+				: detail;
 		if (
 			content &&
 			typeof Notification !== "undefined" &&

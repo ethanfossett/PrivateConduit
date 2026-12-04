@@ -11,6 +11,8 @@
 	import ConversationPage from "./pages/ConversationPage.svelte";
 	import DashboardPage from "./pages/DashboardPage.svelte";
 	import SetupPage from "./pages/SetupPage.svelte";
+	import WorkspaceCover from "./components/overlays/WorkspaceCover.svelte";
+	import AlertsPanel from "./components/overlays/AlertsPanel.svelte";
 	import ConfirmModal from "./components/overlays/ConfirmModal.svelte";
 
 	const route = $derived(getCurrentRoute());
@@ -30,6 +32,8 @@
 {/if}
 
 <ConfirmModal />
+<AlertsPanel />
+<WorkspaceCover />
 
 {#snippet failed(_error, reset)}
 	<DisplayRecovery retry={reset} />

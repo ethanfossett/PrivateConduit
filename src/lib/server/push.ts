@@ -41,6 +41,7 @@ export interface VapidDetails {
 
 export interface PushSubscriptionData {
 	endpoint: string;
+	showDetails?: boolean;
 	keys?: {
 		p256dh?: string;
 		auth?: string;
@@ -179,6 +180,25 @@ export class PushNotificationManager {
 			},
 			...this.history,
 		].slice(0, 100);
+		try {
+			this.persistNotificationHistory();
+		} catch {
+			this.log.warn("Could not save notification history");
+		}
+	}
+
+	clearNotificationHistory(): void {
+		const previous = this.history;
+		this.history = [];
+		try {
+			this.persistNotificationHistory();
+		} catch (err) {
+			this.history = previous;
+			throw err;
+		}
+	}
+
+	private persistNotificationHistory(): void {
 		const destination = join(this.configDir, "notification-history.json");
 		const staging = `${destination}.${randomUUID()}.tmp`;
 		try {
@@ -187,8 +207,6 @@ export class PushNotificationManager {
 				flag: "wx",
 			});
 			renameSync(staging, destination);
-		} catch {
-			this.log.warn("Could not save notification history");
 		} finally {
 			try {
 				rmSync(staging, { force: true });
@@ -210,7 +228,15 @@ export class PushNotificationManager {
 	): Promise<boolean> {
 		const sub = this.subscriptions.get(clientId);
 		if (!sub) return false;
-		const json = JSON.stringify(payload);
+		const json = JSON.stringify(
+			sub.showDetails === true || payload.type === "delivery_check"
+				? payload
+				: {
+						...payload,
+						title: "Conduit",
+						body: "Open Conduit to view this alert.",
+					},
+		);
 		const TTL =
 			payload.type === "permission_request" || payload.type === "ask_user"
 				? 3600
@@ -287,6 +313,7 @@ export class PushNotificationManager {
 					if (entry?.clientId && entry?.endpoint) {
 						this.subscriptions.set(entry.clientId, {
 							endpoint: entry.endpoint,
+							showDetails: entry.showDetails === true,
 							keys: entry.keys,
 						});
 					}

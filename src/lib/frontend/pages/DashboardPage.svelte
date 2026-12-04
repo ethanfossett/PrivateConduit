@@ -5,6 +5,7 @@
 
 <!-- svelte-ignore state_referenced_locally -->
 <script lang="ts">
+	import AlertsButton from "../components/shared/AlertsButton.svelte";
 	import { onMount } from "svelte";
 	import { navigate } from "../stores/router.svelte.js";
 	import type { DashboardProject } from "./dashboard-types.js";
@@ -214,7 +215,7 @@
 	class="bg-bg h-screen flex flex-col items-center pt-10 text-text font-sans"
 >
 	<!-- Pinned header -->
-	<h1 class="text-2xl font-semibold mb-2 shrink-0">Conduit</h1>
+	<div class="flex items-center justify-between"><h1 class="text-2xl font-semibold mb-2 shrink-0">Conduit</h1><AlertsButton /></div>
 	<div class="text-base text-text-muted mb-6 shrink-0">Select a project · <a href="/chat" class="underline text-accent">Open Chat</a></div>
 
 	<!-- Scrollable project list area -->

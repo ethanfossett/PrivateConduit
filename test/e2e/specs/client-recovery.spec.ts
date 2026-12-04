@@ -19,6 +19,55 @@ test("text draft survives reload and an empty relay snapshot", async ({
 	);
 });
 
+test("opens private alerts and covers the workstation without losing a Code draft", async ({
+	page,
+	relayUrl,
+}) => {
+	await page.route("**/api/push/history", async (route) => {
+		if (route.request().method() === "DELETE")
+			return route.fulfill({ status: 204 });
+		await route.fulfill({
+			json: {
+				entries: [
+					{
+						id: "alert-1",
+						createdAt: 1000,
+						title: "Task complete",
+						body: "Synthetic project",
+						href: "/",
+					},
+				],
+			},
+		});
+	});
+	const app = new AppPage(page);
+	await app.goto(relayUrl);
+	await app.input.fill("Keep this draft visible only after reveal");
+	await page.getByRole("button", { name: "Open alerts" }).click();
+	const alerts = page.getByRole("dialog", { name: "Alerts" });
+	await expect(alerts.getByText("Synthetic project")).toBeVisible();
+	await expect(
+		alerts.getByRole("checkbox", { name: /Show details/ }),
+	).not.toBeChecked();
+	await alerts.getByRole("button", { name: "Clear alert history" }).click();
+	await expect(
+		alerts.getByText(
+			"Clear recent alerts for every device connected to this relay?",
+		),
+	).toBeVisible();
+	await alerts
+		.getByRole("button", { name: "Clear alerts", exact: true })
+		.click();
+	await expect(alerts.getByText("No recent alerts.")).toBeVisible();
+	await alerts.getByRole("button", { name: "Cover workspace now" }).click();
+	const cover = page.getByRole("dialog", { name: "Workspace covered" });
+	await expect(cover).toBeVisible();
+	await cover.getByRole("button", { name: "Reveal workspace" }).click();
+	await expect(app.input).toHaveValue(
+		"Keep this draft visible only after reveal",
+	);
+});
+
 test("a disconnected submission keeps the draft and does not add a sent bubble", async ({
 	page,
 	relayUrl,
