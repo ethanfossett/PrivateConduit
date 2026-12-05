@@ -30,15 +30,25 @@ channel_head() {
 }
 
 smoke() {
-    local channel="$1" commit="$2" port=2645
+    local channel="$1" commit="$2" port=2645 has_pin=true projects_status=401
+    local access_mode=pin
+    if [[ -r "$HOME/.config/privateconduit/access-mode" ]]; then
+        access_mode="$(<"$HOME/.config/privateconduit/access-mode")"
+    fi
+    case "$access_mode" in
+        pin) ;;
+        tailnet) has_pin=false; projects_status=200 ;;
+        *) echo "Invalid PrivateConduit access mode." >&2; return 1 ;;
+    esac
     [[ "$channel" != testing ]] || port=2646
     local origin="http://127.0.0.1:$port"
     for _ in {1..30}; do
         if curl -fsS --max-time 2 "$origin/release.json" 2>/dev/null |
             jq -e --arg sha "$commit" --arg channel "$channel" '.commit == $sha and .channel == $channel' >/dev/null &&
             curl -fsS --max-time 2 "$origin/api/auth/status" |
-            jq -e '.hasPin == true' >/dev/null &&
-            [[ "$(curl -sS --max-time 2 -o /dev/null -w '%{http_code}' "$origin/api/projects")" == 401 ]]; then
+            jq -e --argjson expected "$has_pin" '.hasPin == $expected' >/dev/null &&
+            [[ "$(curl -sS --max-time 2 -o /dev/null -w '%{http_code}' "$origin/api/projects")" == "$projects_status" ]] &&
+            ss -H -ltn "sport = :$port" | awk '$4 == "127.0.0.1:" port { good++ } END { exit !(NR == 1 && good == 1) }' port="$port"; then
             return
         fi
         sleep 0.5
