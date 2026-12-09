@@ -2,83 +2,410 @@
 set -euo pipefail
 umask 077
 
-firefox=/snap/firefox/current/usr/lib/firefox
-worker=conduit-iphone-search_worker_1
-script_dir="$(dirname "$(realpath "$0")")"
-runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+# Default unwrapped Firefox candidate paths (overrideable in tests).
+_BROWSER_FALLBACK_PATHS=(
+    /usr/lib/firefox/firefox
+    /usr/lib64/firefox/firefox
+    /usr/lib/firefox-esr/firefox-esr
+    /opt/firefox/firefox
+    /snap/firefox/current/usr/lib/firefox/firefox
+)
 
-if ! podman exec "$worker" curl -qfsS --max-time 8 --proxy socks5h://10.64.0.1:1080 https://am.i.mullvad.net/json |
-    jq -e '.mullvad_exit_ip == true' >/dev/null; then
-    echo "Mullvad exit could not be verified. The private browser was not opened." >&2
-    exit 1
-fi
-
-bridge="$(mktemp -d "$runtime/privateconduit-browser.XXXXXXXX")"
-socat "UNIX-LISTEN:$bridge/proxy,mode=0600,fork" "EXEC:$script_dir/browser-proxy" &
-proxy_pid=$!
-trap 'kill "$proxy_pid" 2>/dev/null || true; python3 -c "import shutil,sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$bridge"' EXIT
-for attempt in {1..20}; do
-    [[ ! -S "$bridge/proxy" ]] || break
-    sleep .1
-done
-[[ -S "$bridge/proxy" ]]
-
-args=(--new-session --die-with-parent --unshare-all --clearenv
-    --ro-bind /usr /usr --ro-bind "$firefox" /opt/firefox
-    --ro-bind /etc/fonts /etc/fonts --ro-bind /etc/ssl /etc/ssl
-    --ro-bind /etc/passwd /etc/passwd --ro-bind /etc/group /etc/group
-    --proc /proc --dev /dev --tmpfs /tmp --dir /home/browser
-    --ro-bind "$bridge" /bridge --setenv HOME /home/browser
-    --setenv PATH /usr/bin:/bin --setenv XDG_RUNTIME_DIR /tmp/runtime
-    --dir /tmp/runtime)
-for directory in /lib /lib64 /bin; do
-    if [[ -L "$directory" ]]; then
-        args+=(--symlink "$(readlink "$directory")" "$directory")
+is_snap_wrapper() {
+    local path="$1"
+    local base
+    base="$(basename "$path")"
+    if [[ "$base" == "snap" || "$path" == /snap/bin/* ]]; then
+        return 0
     fi
-done
-url="https://am.i.mullvad.net/"
-browser_args=(/opt/firefox/firefox --no-remote --profile /home/browser/profile)
+    # Detect Ubuntu's /usr/bin/firefox POSIX wrapper that execs /snap/bin/firefox or snap run.
+    local header
+    header="$(head -c 2048 -- "$path" 2>/dev/null | tr -d '\0' || true)"
+    if [[ "$header" == "#!"* ]] && grep -Eq '(^|[[:space:]/])(snap[[:space:]]+run|/snap/bin/firefox)' <<<"$header"; then
+        return 0
+    fi
+    return 1
+}
 
-if [[ "${1:-}" == --check ]]; then
-    browser_args+=(--headless --screenshot /result/check.png)
-    args+=(--bind "$bridge" /result)
-else
-    wayland="${WAYLAND_DISPLAY:-wayland-0}"
-    [[ "$wayland" =~ ^wayland-[0-9]+$ && -S "$runtime/$wayland" ]] || {
-        echo "A local Wayland desktop is required." >&2
+is_disallowed_browser_name() {
+    local base
+    base="$(basename "$1" | tr '[:upper:]' '[:lower:]')"
+    case "$base" in
+        chromium|chromium-*|google-chrome|google-chrome-*|chrome|brave|brave-*|vivaldi|vivaldi-*|microsoft-edge|microsoft-edge-*|opera|opera-*)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+validate_firefox_bin() {
+    local candidate="$1"
+    [[ -n "$candidate" ]] || return 1
+
+    local found=""
+    if [[ "$candidate" == */* ]]; then
+        found="$candidate"
+    else
+        found="$(command -v -- "$candidate" 2>/dev/null || true)"
+    fi
+    [[ -n "$found" ]] || return 1
+
+    if is_disallowed_browser_name "$found"; then
+        return 1
+    fi
+
+    local resolved=""
+    resolved="$(realpath -e -- "$found" 2>/dev/null || true)"
+    [[ -n "$resolved" && -f "$resolved" && -x "$resolved" ]] || return 1
+
+    if is_disallowed_browser_name "$resolved"; then
+        return 1
+    fi
+    if is_snap_wrapper "$found" || is_snap_wrapper "$resolved"; then
+        return 1
+    fi
+
+    printf '%s\n' "$resolved"
+}
+
+resolve_browser_bin() {
+    local resolved=""
+    if [[ -n "${PRIVATE_BROWSER_BIN:-}" ]]; then
+        if resolved="$(validate_firefox_bin "$PRIVATE_BROWSER_BIN")"; then
+            printf '%s\n' "$resolved"
+            return 0
+        fi
+        echo "PRIVATE_BROWSER_BIN is not a usable Firefox executable (Snap stubs and non-Firefox browsers are rejected): $PRIVATE_BROWSER_BIN" >&2
+        return 1
+    fi
+
+    local name
+    for name in firefox firefox-esr; do
+        if resolved="$(validate_firefox_bin "$name")"; then
+            printf '%s\n' "$resolved"
+            return 0
+        fi
+    done
+
+    local path
+    for path in "${_BROWSER_FALLBACK_PATHS[@]}"; do
+        if resolved="$(validate_firefox_bin "$path")"; then
+            printf '%s\n' "$resolved"
+            return 0
+        fi
+    done
+
+    echo "No usable Firefox executable found. Install Firefox or set PRIVATE_BROWSER_BIN to an unwrapped Firefox binary." >&2
+    return 1
+}
+
+resolve_transport() {
+    if [[ -n "${PRIVATE_BROWSER_NETNS:-}" ]]; then
+        local netns="$PRIVATE_BROWSER_NETNS"
+        if [[ ! "$netns" =~ ^[A-Za-z0-9_.-]{1,64}$ ]]; then
+            echo "Invalid PRIVATE_BROWSER_NETNS name." >&2
+            return 1
+        fi
+        command -v ip >/dev/null 2>&1 || {
+            echo "ip command is required for PRIVATE_BROWSER_NETNS mode." >&2
+            return 1
+        }
+        if [[ ! -e "/run/netns/$netns" ]] && ! ip netns list 2>/dev/null | awk '{print $1}' | grep -Fxq "$netns"; then
+            echo "Network namespace not found: $netns" >&2
+            return 1
+        fi
+        PRIVATE_BROWSER_MODE="netns"
+        PRIVATE_BROWSER_RUNTIME=""
+        PRIVATE_BROWSER_CONTAINER=""
+        return 0
+    fi
+
+    local runtime="${PRIVATE_BROWSER_RUNTIME:-}"
+    if [[ -n "$runtime" ]]; then
+        case "$runtime" in
+            podman|docker)
+                command -v "$runtime" >/dev/null 2>&1 || {
+                    echo "Container runtime not found in PATH: $runtime" >&2
+                    return 1
+                }
+                ;;
+            *)
+                echo "PRIVATE_BROWSER_RUNTIME must be 'podman' or 'docker'." >&2
+                return 1
+                ;;
+        esac
+    elif command -v podman >/dev/null 2>&1; then
+        runtime="podman"
+    elif command -v docker >/dev/null 2>&1; then
+        runtime="docker"
+    else
+        echo "No container runtime (podman/docker) or PRIVATE_BROWSER_NETNS configured." >&2
+        return 1
+    fi
+
+    local container="${PRIVATE_BROWSER_CONTAINER:-}"
+    if [[ -n "$container" ]]; then
+        if [[ ! "$container" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$ ]]; then
+            echo "Invalid PRIVATE_BROWSER_CONTAINER name." >&2
+            return 1
+        fi
+    else
+        local candidates=""
+        candidates="$("$runtime" ps --filter "label=com.docker.compose.service=worker" --format '{{.Names}}' 2>/dev/null | grep -E 'search' || true)"
+        if [[ -z "$candidates" ]]; then
+            candidates="$("$runtime" ps --format '{{.Names}}' 2>/dev/null | grep -E 'search[_-]worker' || true)"
+        fi
+        local count=0
+        if [[ -n "$candidates" ]]; then
+            count="$(printf '%s\n' "$candidates" | wc -l | tr -d ' ')"
+        fi
+        if [[ "$count" -ne 1 ]]; then
+            echo "Could not uniquely identify the search worker container (found $count). Set PRIVATE_BROWSER_CONTAINER." >&2
+            return 1
+        fi
+        container="$(printf '%s\n' "$candidates" | head -n 1)"
+        if [[ ! "$container" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$ ]]; then
+            echo "Discovered container name failed validation." >&2
+            return 1
+        fi
+    fi
+
+    PRIVATE_BROWSER_MODE="container"
+    PRIVATE_BROWSER_RUNTIME="$runtime"
+    PRIVATE_BROWSER_CONTAINER="$container"
+    return 0
+}
+
+verify_mullvad_exit() {
+    local check_json=""
+    if [[ "$PRIVATE_BROWSER_MODE" == "netns" ]]; then
+        check_json="$(ip netns exec "$PRIVATE_BROWSER_NETNS" curl -qfsS --max-time 8 --proxy socks5h://10.64.0.1:1080 https://am.i.mullvad.net/json 2>/dev/null || true)"
+    else
+        check_json="$("$PRIVATE_BROWSER_RUNTIME" exec "$PRIVATE_BROWSER_CONTAINER" curl -qfsS --max-time 8 --proxy socks5h://10.64.0.1:1080 https://am.i.mullvad.net/json 2>/dev/null || true)"
+    fi
+    if [[ -z "$check_json" ]] || ! jq -e '.mullvad_exit_ip == true' >/dev/null 2>&1 <<<"$check_json"; then
+        echo "Mullvad exit could not be verified. The private browser was not opened." >&2
+        return 1
+    fi
+}
+
+build_bwrap_args() {
+    local resolved_bin="$1"
+    local bridge="$2"
+    local check_mode="$3"
+    local runtime_dir="$4"
+    local wayland_display="$5"
+
+    BWRAP_ARGS=(
+        --new-session
+        --die-with-parent
+        --unshare-all
+        --clearenv
+        --ro-bind /usr /usr
+    )
+
+    local sandbox_bin=""
+    if [[ "$resolved_bin" == /usr/* ]]; then
+        sandbox_bin="$resolved_bin"
+    else
+        BWRAP_ARGS+=(--ro-bind "$(dirname "$resolved_bin")" /opt/firefox)
+        sandbox_bin="/opt/firefox/$(basename "$resolved_bin")"
+    fi
+
+    local etc_path
+    for etc_path in /etc/fonts /etc/ssl /etc/ca-certificates /etc/pki /etc/passwd /etc/group; do
+        if [[ -e "$etc_path" ]]; then
+            BWRAP_ARGS+=(--ro-bind "$etc_path" "$etc_path")
+        fi
+    done
+
+    BWRAP_ARGS+=(
+        --proc /proc
+        --dev /dev
+        --tmpfs /tmp
+        --dir /home/browser
+        --ro-bind "$bridge" /bridge
+        --setenv HOME /home/browser
+        --setenv PATH /usr/bin:/bin
+        --setenv XDG_RUNTIME_DIR /tmp/runtime
+        --dir /tmp/runtime
+    )
+
+    local directory
+    for directory in /lib /lib64 /bin /sbin; do
+        if [[ -L "$directory" ]]; then
+            BWRAP_ARGS+=(--symlink "$(readlink "$directory")" "$directory")
+        elif [[ -d "$directory" ]]; then
+            BWRAP_ARGS+=(--ro-bind "$directory" "$directory")
+        fi
+    done
+
+    BROWSER_ARGS=("$sandbox_bin" --no-remote --profile /home/browser/profile)
+
+    if [[ "$check_mode" == "1" ]]; then
+        BROWSER_ARGS+=(--headless --screenshot /result/check.png)
+        BWRAP_ARGS+=(--bind "$bridge/result" /result)
+    else
+        if [[ ! "$wayland_display" =~ ^wayland-[0-9]+$ || ! -S "$runtime_dir/$wayland_display" ]]; then
+            echo "A local Wayland desktop is required." >&2
+            return 1
+        fi
+        BWRAP_ARGS+=(
+            --ro-bind "$runtime_dir/$wayland_display" /tmp/runtime/wayland-0
+            --setenv WAYLAND_DISPLAY wayland-0
+            --setenv MOZ_ENABLE_WAYLAND 1
+        )
+    fi
+}
+
+main() {
+    local check_mode=0
+    if [[ $# -eq 1 && "$1" == "--check" ]]; then
+        check_mode=1
+    elif [[ $# -ne 0 ]]; then
+        echo "Usage: private-browser [--check]" >&2
+        exit 2
+    fi
+
+    local dep
+    for dep in bwrap socat curl jq realpath; do
+        command -v "$dep" >/dev/null 2>&1 || {
+            echo "Required command not found: $dep" >&2
+            exit 1
+        }
+    done
+
+    local script_dir
+    script_dir="$(dirname "$(realpath "$0")")"
+    if [[ "$script_dir" == *[,:$'\n']* || "$script_dir" == *[[:space:]]* ]]; then
+        echo "Unsupported characters in script directory path." >&2
+        exit 1
+    fi
+
+    local resolved_bin
+    resolved_bin="$(resolve_browser_bin)"
+
+    resolve_transport
+    verify_mullvad_exit
+
+    local runtime_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    local bridge_parent="$runtime_dir"
+    if [[ ! -d "$bridge_parent" || ! -w "$bridge_parent" ]]; then
+        if [[ "$check_mode" -eq 1 ]]; then
+            bridge_parent="${TMPDIR:-/tmp}"
+        else
+            echo "A writable XDG_RUNTIME_DIR is required for Wayland desktop mode." >&2
+            exit 1
+        fi
+    fi
+
+    local bridge
+    bridge="$(mktemp -d "$bridge_parent/privateconduit-browser.XXXXXXXX")"
+    if [[ "$bridge" == *[,:$'\n']* ]]; then
+        rm -rf -- "$bridge"
+        echo "Unsupported characters in temporary bridge path." >&2
+        exit 1
+    fi
+    if [[ "$check_mode" -eq 1 ]]; then
+        mkdir -m 0700 "$bridge/result"
+    fi
+
+    local proxy_pid=""
+    cleanup() {
+        if [[ -n "$proxy_pid" ]]; then
+            kill "$proxy_pid" 2>/dev/null || true
+            wait "$proxy_pid" 2>/dev/null || true
+        fi
+        if [[ -n "${bridge:-}" && -d "$bridge" ]]; then
+            rm -rf -- "$bridge"
+        fi
+    }
+    trap cleanup EXIT INT TERM
+
+    PRIVATE_BROWSER_MODE="$PRIVATE_BROWSER_MODE" \
+    PRIVATE_BROWSER_RUNTIME="$PRIVATE_BROWSER_RUNTIME" \
+    PRIVATE_BROWSER_CONTAINER="$PRIVATE_BROWSER_CONTAINER" \
+    PRIVATE_BROWSER_NETNS="${PRIVATE_BROWSER_NETNS:-}" \
+        socat "UNIX-LISTEN:$bridge/proxy,mode=0600,fork" "EXEC:$script_dir/browser-proxy" &
+    proxy_pid=$!
+
+    local attempt
+    for attempt in {1..20}; do
+        [[ ! -S "$bridge/proxy" ]] || break
+        if ! kill -0 "$proxy_pid" 2>/dev/null; then
+            echo "Proxy bridge exited unexpectedly." >&2
+            exit 1
+        fi
+        sleep .1
+    done
+    [[ -S "$bridge/proxy" ]] || {
+        echo "Proxy bridge socket did not become ready." >&2
         exit 1
     }
-    args+=(--ro-bind "$runtime/$wayland" /tmp/runtime/wayland-0 --setenv WAYLAND_DISPLAY wayland-0)
-    args+=(--setenv MOZ_ENABLE_WAYLAND 1)
-fi
 
-bwrap "${args[@]}" /usr/bin/sh -eu -c '
-    chmod 700 "$XDG_RUNTIME_DIR"
-    mkdir -p "$HOME/profile"
-    cat > "$HOME/profile/user.js" <<PREFS
+    local wayland="${WAYLAND_DISPLAY:-wayland-0}"
+    build_bwrap_args "$resolved_bin" "$bridge" "$check_mode" "$runtime_dir" "$wayland"
+
+    local url="https://am.i.mullvad.net/"
+    bwrap "${BWRAP_ARGS[@]}" -- /bin/sh -eu -c '
+        chmod 700 "$XDG_RUNTIME_DIR"
+        mkdir -p "$HOME/profile"
+        cat > "$HOME/profile/user.js" <<PREFS
 user_pref("network.proxy.type", 1);
 user_pref("network.proxy.socks", "127.0.0.1");
 user_pref("network.proxy.socks_port", 1080);
+user_pref("network.proxy.socks_version", 5);
 user_pref("network.proxy.socks_remote_dns", true);
 user_pref("network.proxy.no_proxies_on", "");
 user_pref("network.trr.mode", 5);
 user_pref("media.peerconnection.enabled", false);
+user_pref("browser.privatebrowsing.autostart", true);
+user_pref("browser.cache.disk.enable", false);
 user_pref("browser.shell.checkDefaultBrowser", false);
 user_pref("browser.aboutwelcome.enabled", false);
 user_pref("datareporting.healthreport.uploadEnabled", false);
+user_pref("app.update.auto", false);
 PREFS
-    socat TCP4-LISTEN:1080,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/bridge/proxy &
-    if [ -d /result ]; then
-        curl -qfsS --max-time 8 --proxy socks5h://127.0.0.1:1080 https://am.i.mullvad.net/json |
-            jq -e ".mullvad_exit_ip == true" >/dev/null
-        if curl -qfsS --max-time 3 --noproxy "*" https://am.i.mullvad.net/json >/dev/null 2>&1; then
-            echo "Direct network unexpectedly reachable." >&2
+        socat TCP4-LISTEN:1080,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/bridge/proxy &
+        local_proxy_pid=$!
+        ready=0
+        for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+            if ! kill -0 "$local_proxy_pid" 2>/dev/null; then
+                echo "Sandbox SOCKS listener exited unexpectedly." >&2
+                exit 1
+            fi
+            if grep -q ":0438 " /proc/net/tcp 2>/dev/null; then
+                ready=1
+                break
+            fi
+            sleep 0.05
+        done
+        if [ "$ready" -ne 1 ]; then
+            echo "Sandbox SOCKS listener did not become ready." >&2
             exit 1
         fi
+        if [ -d /result ]; then
+            curl -qfsS --max-time 8 --proxy socks5h://127.0.0.1:1080 https://am.i.mullvad.net/json |
+                jq -e ".mullvad_exit_ip == true" >/dev/null
+            if curl -qfsS --max-time 3 --noproxy "*" https://am.i.mullvad.net/json >/dev/null 2>&1; then
+                echo "Direct network unexpectedly reachable." >&2
+                exit 1
+            fi
+        fi
+        exec "$@"
+    ' sh "${BROWSER_ARGS[@]}" "$url"
+
+    if [[ "$check_mode" -eq 1 ]]; then
+        [[ -s "$bridge/result/check.png" ]] || {
+            echo "Verification screenshot was not produced." >&2
+            exit 1
+        }
+        echo "Verified Mullvad exit, blocked direct access, and rendered Firefox in the isolated environment."
     fi
-    exec "$@"
-' sh "${browser_args[@]}" "$url"
-if [[ "${1:-}" == --check ]]; then
-    [[ -s "$bridge/check.png" ]]
-    echo "Verified Mullvad exit, blocked direct access, and rendered Firefox in the isolated environment."
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
 fi

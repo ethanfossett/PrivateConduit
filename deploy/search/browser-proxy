@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-exec podman exec -i conduit-iphone-search_worker_1 python -u -c '
+
+mode="${PRIVATE_BROWSER_MODE:-container}"
+read -r -d '' bridge_py <<'PY' || true
 import os
 import socket
 import threading
@@ -21,4 +23,35 @@ with socket.create_connection(("10.64.0.1", 1080), timeout=8) as upstream:
         view = memoryview(data)
         while view:
             view = view[os.write(1, view):]
-'
+PY
+
+case "$mode" in
+    netns)
+        netns="${PRIVATE_BROWSER_NETNS:-}"
+        [[ "$netns" =~ ^[A-Za-z0-9_.-]{1,64}$ ]] || {
+            echo "Invalid PRIVATE_BROWSER_NETNS." >&2
+            exit 1
+        }
+        exec ip netns exec "$netns" python3 -u -c "$bridge_py"
+        ;;
+    container)
+        runtime="${PRIVATE_BROWSER_RUNTIME:-}"
+        container="${PRIVATE_BROWSER_CONTAINER:-}"
+        case "$runtime" in
+            podman|docker) ;;
+            *)
+                echo "Invalid PRIVATE_BROWSER_RUNTIME (expected podman or docker)." >&2
+                exit 1
+                ;;
+        esac
+        [[ "$container" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$ ]] || {
+            echo "Invalid PRIVATE_BROWSER_CONTAINER." >&2
+            exit 1
+        }
+        exec "$runtime" exec -i "$container" python -u -c "$bridge_py"
+        ;;
+    *)
+        echo "Unsupported PRIVATE_BROWSER_MODE." >&2
+        exit 1
+        ;;
+esac
