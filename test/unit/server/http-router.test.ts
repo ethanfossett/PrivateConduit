@@ -1503,3 +1503,279 @@ it("unconditionally enforces loopback, redirect block, no-store, and sanitized e
 		await new Promise<void>((resolve) => upstream.close(() => resolve()));
 	}
 });
+
+function parseSseFrames(raw: string): {
+	events: { id?: string; event?: string; data?: unknown }[];
+	comments: string[];
+} {
+	const events: { id?: string; event?: string; data?: unknown }[] = [];
+	const comments: string[] = [];
+	for (const block of raw.split("\n\n")) {
+		if (!block.trim()) continue;
+		let id: string | undefined;
+		let event: string | undefined;
+		const dataLines: string[] = [];
+		for (const line of block.split("\n")) {
+			if (line.startsWith(":")) {
+				comments.push(line.slice(1).trim());
+			} else if (line.startsWith("id:")) {
+				id = line.slice(3).trim();
+			} else if (line.startsWith("event:")) {
+				event = line.slice(6).trim();
+			} else if (line.startsWith("data:")) {
+				dataLines.push(line.slice(5).trimStart());
+			}
+		}
+		if (dataLines.length) {
+			events.push({
+				...(id !== undefined && { id }),
+				...(event !== undefined && { event }),
+				data: JSON.parse(dataLines.join("\n")),
+			});
+		}
+	}
+	return { events, comments };
+}
+
+describe("Chat SSE turn streaming (/api/chat/:id/turns/stream)", () => {
+	it("streams snapshot, coalesced deltas, heartbeats, and terminal done event", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "conduit-chat-sse-"));
+		let emitText: ((text: string) => void) | undefined;
+		let finishTurn: ((reply: string) => void) | undefined;
+		const generate = vi.fn(
+			async (
+				_input: string,
+				_signal: AbortSignal,
+				onText: (text: string) => void,
+			) => {
+				emitText = onText;
+				onText("Hello");
+				return new Promise<string>((resolve) => {
+					finishTurn = resolve;
+				});
+			},
+		);
+		const chat = new ChatService(
+			directory,
+			generate,
+			undefined,
+			false,
+			[],
+			undefined,
+			{ heartbeatMs: 40, coalesceMs: 10 },
+		);
+		const app = createTestServer({ chat });
+		await app.start();
+		try {
+			const item = await chat.create(false);
+			const requestId = randomUUID();
+			await chat.startTurn(item.id, { requestId, text: "Stream me" });
+			await vi.waitFor(() => expect(emitText).toBeDefined());
+
+			const res = await fetch(app.url(`/api/chat/${item.id}/turns/stream`), {
+				headers: { "Sec-Fetch-Site": "same-origin" },
+			});
+			expect(res.status).toBe(200);
+			expect(res.headers.get("Content-Type")).toBe(
+				"text/event-stream; charset=utf-8",
+			);
+			expect(res.headers.get("Cache-Control")).toBe(
+				"no-cache, no-store, no-transform",
+			);
+			expect(res.headers.get("X-Accel-Buffering")).toBe("no");
+			expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+			await vi.waitFor(() =>
+				expect(chat.streamSubscriberCount(item.id)).toBe(1),
+			);
+
+			// Allow at least one heartbeat and emit incremental deltas
+			await new Promise((r) => setTimeout(r, 60));
+			emitText?.("Hello, world");
+			await new Promise((r) => setTimeout(r, 25));
+			emitText?.("Hello, world!");
+			await new Promise((r) => setTimeout(r, 25));
+			finishTurn?.("Hello, world!");
+
+			const raw = await res.text();
+			const { events, comments } = parseSseFrames(raw);
+			expect(comments.length).toBeGreaterThanOrEqual(1);
+			expect(events[0]).toEqual({
+				id: "1",
+				event: "snapshot",
+				data: {
+					turn: { id: requestId, status: "running", reply: "Hello" },
+				},
+			});
+			const deltas = events.filter((e) => e.event === "delta");
+			expect(deltas.length).toBeGreaterThanOrEqual(1);
+			let rebuilt = "Hello";
+			for (const d of deltas) {
+				const payload = d.data as { id: string; offset: number; delta: string };
+				expect(payload.id).toBe(requestId);
+				expect(payload.offset).toBe(rebuilt.length);
+				rebuilt += payload.delta;
+			}
+			expect(rebuilt).toBe("Hello, world!");
+			const terminal = events.at(-1);
+			expect(terminal?.event).toBe("done");
+			expect(
+				(
+					terminal?.data as { chat: { messages: { text: string }[] } }
+				).chat.messages.at(-1)?.text,
+			).toBe("Hello, world!");
+			expect(chat.streamSubscriberCount(item.id)).toBe(0);
+
+			// Connecting after completion immediately emits terminal done and closes
+			const lateRes = await fetch(app.url(`/api/chat/${item.id}/turns/stream`));
+			expect(lateRes.status).toBe(200);
+			const lateFrames = parseSseFrames(await lateRes.text());
+			expect(lateFrames.events).toHaveLength(1);
+			expect(lateFrames.events[0]?.event).toBe("done");
+			expect(chat.streamSubscriberCount(item.id)).toBe(0);
+		} finally {
+			chat.close();
+			await app.stop();
+			rmSync(directory, { recursive: true, force: true });
+		}
+	});
+
+	it("emits stopped and failed terminal events cleanly", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "conduit-chat-sse-term-"));
+		let rejectTurn: ((err: Error) => void) | undefined;
+		const generate = vi.fn(
+			async (
+				_input: string,
+				signal: AbortSignal,
+				onText: (text: string) => void,
+			) => {
+				onText("Partial");
+				return new Promise<string>((_, reject) => {
+					rejectTurn = reject;
+					signal.addEventListener("abort", () => reject(new Error("Stopped")), {
+						once: true,
+					});
+				});
+			},
+		);
+		const chat = new ChatService(directory, generate);
+		const app = createTestServer({ chat });
+		await app.start();
+		try {
+			const item = await chat.create(false);
+
+			// Stopped turn
+			const stopReqId = randomUUID();
+			await chat.startTurn(item.id, { requestId: stopReqId, text: "Stop me" });
+			const stopStream = fetch(app.url(`/api/chat/${item.id}/turns/stream`));
+			await vi.waitFor(() =>
+				expect(chat.streamSubscriberCount(item.id)).toBe(1),
+			);
+			await chat.stopTurn(item.id, stopReqId);
+			const stopFrames = parseSseFrames(await (await stopStream).text());
+			expect(stopFrames.events.at(-1)?.event).toBe("stopped");
+
+			// Failed turn
+			const failReqId = randomUUID();
+			await chat.startTurn(item.id, { requestId: failReqId, text: "Fail me" });
+			const failStream = fetch(app.url(`/api/chat/${item.id}/turns/stream`));
+			await vi.waitFor(() =>
+				expect(chat.streamSubscriberCount(item.id)).toBe(1),
+			);
+			rejectTurn?.(new Error("boom"));
+			const failFrames = parseSseFrames(await (await failStream).text());
+			expect(failFrames.events.at(-1)?.event).toBe("failed");
+		} finally {
+			chat.close();
+			await app.stop();
+			rmSync(directory, { recursive: true, force: true });
+		}
+	});
+
+	it("enforces PIN 401, cross-origin 403, subscriber 429 cap, and clean client abort + close teardown", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "conduit-chat-sse-sec-"));
+		const generate = vi.fn(
+			async (_input: string, signal: AbortSignal) =>
+				new Promise<string>((_, reject) =>
+					signal.addEventListener("abort", () => reject(new Error("Stopped")), {
+						once: true,
+					}),
+				),
+		);
+		const chat = new ChatService(
+			directory,
+			generate,
+			undefined,
+			false,
+			[],
+			undefined,
+			{ maxPerChat: 2, maxTotal: 4 },
+		);
+		const auth = new AuthManager();
+		auth.setPin("1234");
+		const app = createTestServer({ chat, auth });
+		await app.start();
+		try {
+			const item = await chat.create(false);
+			await chat.startTurn(item.id, { requestId: randomUUID(), text: "Hold" });
+
+			// Unauthenticated -> 401
+			const unauth = await fetch(app.url(`/api/chat/${item.id}/turns/stream`));
+			expect(unauth.status).toBe(401);
+
+			// Cross-origin -> 403
+			const crossOrigin = await fetch(
+				app.url(`/api/chat/${item.id}/turns/stream`),
+				{ headers: { "Sec-Fetch-Site": "cross-site" } },
+			);
+			expect(crossOrigin.status).toBe(403);
+
+			// Authenticate via PIN
+			const authRes = await fetch(app.url("/auth"), {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ pin: "1234" }),
+			});
+			const cookie = authRes.headers.get("set-cookie")?.split(";")[0] ?? "";
+			expect(cookie).toContain("relay_");
+
+			// Open 2 streams (cap = 2)
+			const ac1 = new AbortController();
+			const ac2 = new AbortController();
+			const res1 = await fetch(app.url(`/api/chat/${item.id}/turns/stream`), {
+				headers: { Cookie: cookie },
+				signal: ac1.signal,
+			});
+			const res2 = await fetch(app.url(`/api/chat/${item.id}/turns/stream`), {
+				headers: { Cookie: cookie },
+				signal: ac2.signal,
+			});
+			expect(res1.status).toBe(200);
+			expect(res2.status).toBe(200);
+			await vi.waitFor(() =>
+				expect(chat.streamSubscriberCount(item.id)).toBe(2),
+			);
+
+			// 3rd stream hits 429 cap before headers
+			const third = await fetch(app.url(`/api/chat/${item.id}/turns/stream`), {
+				headers: { Cookie: cookie },
+			});
+			expect(third.status).toBe(429);
+
+			// Client abort cleans up subscriber slot
+			ac1.abort();
+			await res1.body?.cancel().catch(() => undefined);
+			await vi.waitFor(() =>
+				expect(chat.streamSubscriberCount(item.id)).toBe(1),
+			);
+
+			// chat.close() ends remaining stream cleanly
+			chat.close();
+			await res2.text().catch(() => undefined);
+			expect(chat.streamSubscriberCount()).toBe(0);
+		} finally {
+			chat.close();
+			await app.stop();
+			rmSync(directory, { recursive: true, force: true });
+		}
+	});
+});

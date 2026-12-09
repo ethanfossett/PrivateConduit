@@ -37,7 +37,7 @@ export async function handleChatApi(
 			return;
 		}
 		const match =
-			/^\/api\/chat\/([0-9a-f-]{36})(\/search(?:\/read)?|\/turns(?:\/stop)?|\/metadata|\/context(?:\/preview)?|\/file-review|\/voice\/(?:offer|interrupt))?$/.exec(
+			/^\/api\/chat\/([0-9a-f-]{36})(\/search(?:\/read)?|\/turns(?:\/stop|\/stream)?|\/metadata|\/context(?:\/preview)?|\/file-review|\/voice\/(?:offer|interrupt))?$/.exec(
 				path,
 			);
 		const id = match?.[1];
@@ -64,6 +64,10 @@ export async function handleChatApi(
 			return;
 		}
 		if (!service) throw new ChatError(503, "Chat is not configured.");
+		if (req.method === "GET" && id && operation === "/turns/stream") {
+			await service.streamTurn(id, req, res);
+			return;
+		}
 		if (req.method === "GET" && id && operation === "/turns") {
 			respond(res, 200, { running: service.turnProgress(id) ?? null });
 			return;
@@ -277,7 +281,11 @@ export async function handleChatApi(
 		}
 		throw new ChatError(404, "Unknown Chat operation.");
 	} catch (err) {
-		if (res.destroyed) return;
+		if (res.destroyed || res.writableEnded) return;
+		if (res.headersSent) {
+			res.destroy();
+			return;
+		}
 		respond(res, err instanceof ChatError ? err.status : 500, {
 			message:
 				err instanceof ChatError

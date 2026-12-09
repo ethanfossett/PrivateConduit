@@ -7,6 +7,7 @@ import {
 	rm,
 	writeFile,
 } from "node:fs/promises";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { OpenCodeClient } from "../instance/opencode-client.js";
 import { NODECODE_MODEL_ID, nodecodeModel } from "../nodecode.js";
@@ -21,6 +22,10 @@ import {
 	streamNodeCode,
 } from "./nodecode-stream.js";
 import { type ChatSearch, createConfiguredSearch } from "./search.js";
+import {
+	ChatTurnStreamBroker,
+	type TurnStreamBrokerOptions,
+} from "./turn-stream.js";
 import type {
 	ChatContextChange,
 	ChatConversation,
@@ -61,6 +66,7 @@ export class ChatService {
 	private creating = false;
 	private deletingFile = false;
 	private readonly documentReviews = new DocumentReviews();
+	private readonly turnStreams: ChatTurnStreamBroker;
 	private searchesInProgress = 0;
 
 	readonly files: ChatFiles;
@@ -79,8 +85,10 @@ export class ChatService {
 		readonly reasoningEnabled = false,
 		readonly models: ChatModel[] = [],
 		private readonly notifyTurn?: (id: string, failed: boolean) => void,
+		streamOptions?: TurnStreamBrokerOptions,
 	) {
 		this.files = new ChatFiles(join(directory, "files"));
+		this.turnStreams = new ChatTurnStreamBroker(streamOptions);
 	}
 
 	private checkFileDeletion() {
@@ -276,6 +284,7 @@ export class ChatService {
 			const chat = await this.get(id);
 			if (chat.temporary) this.removeTemporary(id);
 			else await rm(this.path(id), { force: true });
+			this.turnStreams.closeChat(id);
 			this.searchWorker?.clear(id);
 			this.documentReviews.clear(id);
 		} finally {
@@ -782,6 +791,7 @@ export class ChatService {
 					(text) => {
 						if (signal.aborted) return;
 						turn.reply = text.slice(0, MAX_REPLY);
+						this.turnStreams.publishProgress(chat.id, turn.id, turn.reply);
 						if (
 							!chat.temporary &&
 							!checkpoint &&
@@ -883,6 +893,7 @@ export class ChatService {
 		} finally {
 			this.active.delete(chat.id);
 			this.pending.delete(chat.id);
+			this.turnStreams.publishTerminal(chat.id, turn.id, updated);
 			this.expireTemporary();
 		}
 		return updated;
@@ -891,6 +902,29 @@ export class ChatService {
 	turnProgress(id: string) {
 		const turn = this.active.get(id)?.chat.turn;
 		return turn && { id: turn.id, ...(turn.reply && { reply: turn.reply }) };
+	}
+
+	async streamTurn(
+		id: string,
+		req: IncomingMessage,
+		res: ServerResponse,
+	): Promise<void> {
+		const chat = await this.get(id);
+		this.turnStreams.attach(chat, req, res);
+	}
+
+	streamSubscriberCount(id?: string): number {
+		return this.turnStreams.subscriberCount(id);
+	}
+
+	close(): void {
+		for (const { controller } of this.active.values()) {
+			controller.abort();
+		}
+		for (const { timer } of this.temporary.values()) {
+			clearTimeout(timer);
+		}
+		this.turnStreams.closeAll();
 	}
 
 	async stopTurn(id: string, requestId: string): Promise<ChatConversation> {
@@ -981,6 +1015,7 @@ export class ChatService {
 		const stored = this.temporary.get(id);
 		if (stored) clearTimeout(stored.timer);
 		this.temporary.delete(id);
+		this.turnStreams.closeChat(id);
 		this.documentReviews.clear(id);
 		this.searchWorker?.clear(id);
 		this.files.dropTemporary(id);

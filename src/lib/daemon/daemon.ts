@@ -234,6 +234,7 @@ export class Daemon {
 
 	// HTTP request router
 	private router: RequestRouter | null = null;
+	private chat: ChatService | undefined;
 
 	// Crash counter
 	private readonly crashCounter = new CrashCounter();
@@ -667,6 +668,7 @@ export class Daemon {
 				"Chat configuration rejected",
 			);
 		}
+		this.chat = chat;
 		this.router = new RequestRouter({
 			...(chat && { chat }),
 			auth: this.auth,
@@ -1089,6 +1091,10 @@ export class Daemon {
 
 		// Close onboarding server
 		await this.closeOnboarding();
+
+		// Close active Chat SSE streams and timers before closing HTTP server
+		this.chat?.close();
+		this.chat = undefined;
 
 		// Close HTTP server
 		await this.closeHttp();
