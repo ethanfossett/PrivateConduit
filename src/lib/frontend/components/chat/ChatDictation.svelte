@@ -178,16 +178,18 @@
 	}
 </script>
 
-<div class="flex flex-wrap items-center gap-2">
+<div class="flex flex-wrap items-center gap-1.5">
 	{#if phase === "retry" && audio}
-		<button type="button" class="underline" {disabled} onclick={() => audio && void transcribe(audio, generation)}>Retry dictation</button>
-		<button type="button" class="underline" onclick={discard}>Discard recording</button>
+		<button type="button" class="min-h-[44px] sm:min-h-[34px] rounded-xl border border-accent px-2.5 text-xs font-medium text-accent hover:bg-bg-alt disabled:opacity-50" {disabled} onclick={() => audio && void transcribe(audio, generation)}>Retry dictation</button>
+		<button type="button" class="min-h-[44px] sm:min-h-[34px] rounded-xl border border-border px-2.5 text-xs text-text-muted hover:bg-bg-alt hover:text-text" onclick={discard}>Discard recording</button>
 	{:else}
-		<button type="button" class="inline-flex min-h-8 items-center gap-1 rounded border border-border px-2 disabled:opacity-50"
-			class:text-accent={phase === "recording"} aria-pressed={phase === "recording"} aria-busy={phase === "requesting" || phase === "transcribing"}
+		<button type="button" class="inline-flex min-h-[44px] sm:min-h-[34px] items-center gap-1.5 rounded-xl border border-border bg-bg-surface px-2.5 text-xs text-text-muted transition-colors hover:bg-bg-alt hover:text-text disabled:opacity-50"
+			class:border-accent={phase === "recording"}
+			class:text-accent={phase === "recording"}
+			aria-pressed={phase === "recording"} aria-busy={phase === "requesting" || phase === "transcribing"}
 			disabled={disabled || phase === "requesting" || phase === "transcribing"} onclick={phase === "recording" ? finish : start}>
 			<Icon name="mic" size={16} />
-			{phase === "recording" ? "Stop dictation" : phase === "transcribing" ? "Transcribing…" : phase === "requesting" ? "Opening mic…" : "Dictate"}
+			<span>{phase === "recording" ? "Stop dictation" : phase === "transcribing" ? "Transcribing…" : phase === "requesting" ? "Opening mic…" : "Dictate"}</span>
 		</button>
 	{/if}
 	{#if status}<span class="text-xs text-text-muted" role="status">{status}</span>{/if}

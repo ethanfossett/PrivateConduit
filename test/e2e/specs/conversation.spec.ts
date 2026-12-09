@@ -93,6 +93,9 @@ test("Chat reviews private search and transfers only edited text into a Code dra
 	).toHaveValue("Private message for the model");
 
 	await page
+		.getByRole("button", { name: "Tools and attachments", exact: true })
+		.click();
+	await page
 		.getByRole("button", { name: "Private research", exact: true })
 		.click();
 	const query = page.getByRole("textbox", { name: "Review your web query" });
@@ -207,11 +210,25 @@ test("an accepted Chat turn recovers after reload and is searchable once complet
 	await expect(page.getByText("The complete searchable reply.")).toBeVisible();
 	expect(calls).toBe(1);
 
+	const openDrawer = page.getByRole("button", {
+		name: "Open conversations",
+		exact: true,
+	});
+	if (await openDrawer.isVisible()) {
+		await openDrawer.click();
+	}
 	await page
 		.getByRole("searchbox", { name: "Search chat history" })
 		.fill("searchable");
 	await page.getByRole("button", { name: "Search", exact: true }).click();
 	await expect(page.getByRole("button", { name: "Field notes" })).toBeVisible();
+	const closeDrawer = page.getByRole("button", {
+		name: "Close conversations",
+		exact: true,
+	});
+	if (await closeDrawer.isVisible()) {
+		await closeDrawer.click();
+	}
 	await page.getByRole("button", { name: "Edit prompt" }).click();
 	await page
 		.getByRole("textbox", { name: "Message" })
@@ -512,4 +529,100 @@ test("PDF excerpts can be redacted before the browser submits the approval", asy
 			},
 		});
 	expect(JSON.stringify(submitted)).not.toContain("123456789");
+});
+
+test("Chat streams live turns over SSE and supports keyboard submit", async ({
+	page,
+	relayUrl,
+}) => {
+	const chat: ChatConversation = {
+		id: crypto.randomUUID(),
+		title: "Streaming test",
+		updatedAt: Date.now(),
+		temporary: false,
+		messages: [],
+	};
+	let turnId = "";
+	let sseRequests = 0;
+	let fallbackPolls = 0;
+
+	await page.route(
+		(url) => url.pathname.startsWith("/api/chat"),
+		async (route) => {
+			const request = route.request();
+			const url = new URL(request.url());
+			if (url.pathname === "/api/chat") {
+				return route.fulfill({
+					json: {
+						enabled: true,
+						searchEnabled: false,
+						conversations: [
+							{
+								id: chat.id,
+								title: chat.title,
+								updatedAt: chat.updatedAt,
+							},
+						],
+					},
+				});
+			}
+			if (
+				url.pathname.endsWith("/turns/stream") &&
+				request.method() === "GET"
+			) {
+				sseRequests++;
+				const completed: ChatConversation = {
+					...chat,
+					messages: [
+						{ role: "user", text: "Hello via keyboard" },
+						{ role: "assistant", text: "Streamed reply complete." },
+					],
+				};
+				delete completed.turn;
+				chat.messages = completed.messages;
+				delete chat.turn;
+				const sseBody = [
+					`id: 1\nevent: snapshot\ndata: ${JSON.stringify({ turn: { id: turnId, status: "running", reply: "Streamed " } })}`,
+					`id: 2\nevent: delta\ndata: ${JSON.stringify({ id: turnId, offset: 9, delta: "reply " })}`,
+					`id: 3\nevent: delta\ndata: ${JSON.stringify({ id: turnId, offset: 15, delta: "complete." })}`,
+					`id: 4\nevent: done\ndata: ${JSON.stringify({ chat: completed })}`,
+					"",
+				].join("\n\n");
+				return route.fulfill({
+					status: 200,
+					headers: {
+						"Content-Type": "text/event-stream; charset=utf-8",
+						"Cache-Control": "no-cache, no-store, no-transform",
+					},
+					body: sseBody,
+				});
+			}
+			if (url.pathname.endsWith("/turns") && request.method() === "GET") {
+				fallbackPolls++;
+				return route.fulfill({ json: { running: null } });
+			}
+			if (url.pathname.endsWith("/turns") && request.method() === "POST") {
+				const body = request.postDataJSON();
+				turnId = body.requestId;
+				chat.receipts = [turnId];
+				chat.turn = {
+					id: turnId,
+					prompt: { role: "user", text: body.text },
+					status: "running",
+					reply: "",
+				};
+				return route.fulfill({ status: 202, json: chat });
+			}
+			return route.fulfill({ json: chat });
+		},
+	);
+
+	await page.goto(new URL(`/chat?c=${chat.id}`, relayUrl).href);
+	const composer = page.getByRole("textbox", { name: "Message", exact: true });
+	await composer.fill("Hello via keyboard");
+	// Control+Enter submits across both desktop and mobile viewports
+	await composer.press("Control+Enter");
+	await expect(page.getByText("Streamed reply complete.")).toBeVisible();
+	expect(sseRequests).toBe(1);
+	expect(fallbackPolls).toBe(0);
 });

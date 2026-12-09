@@ -2,11 +2,22 @@
 	import { onDestroy } from "svelte";
 	import type { ChatConversation } from "../../../chat/types.js";
 
-	let { chat, requestId, disabled, onActivity, onTranscript, onInterrupt }: {
+	let {
+		chat,
+		requestId,
+		disabled,
+		renderIdleTrigger = true,
+		onActivity,
+		onStatus,
+		onTranscript,
+		onInterrupt,
+	}: {
 		chat: ChatConversation;
 		requestId: string | null;
 		disabled: boolean;
+		renderIdleTrigger?: boolean;
 		onActivity: (active: boolean) => void;
+		onStatus?: (status: "idle" | "connecting" | "listening") => void;
 		onTranscript: (text: string) => Promise<void>;
 		onInterrupt: (requestId: string, played: number) => Promise<void>;
 	} = $props();
@@ -324,7 +335,11 @@
 		}
 	}
 
-	async function start() {
+	$effect(() => {
+		onStatus?.(status);
+	});
+
+	export async function start() {
 		if (status !== "idle" || disabled) return;
 		const run = ++epoch;
 		status = "connecting";
@@ -424,18 +439,28 @@
 <svelte:window onpagehide={() => stop()} />
 
 {#if status === "idle"}
-	<button type="button" class="text-text-muted underline" {disabled} onclick={start}>Talk to Chat</button>
-{:else}
-	<button type="button" class="text-error underline" onclick={() => stop()}>End voice</button>
-	{#if status === "listening"}
-		<button type="button" class="text-text-muted underline" aria-pressed={muted} onclick={toggleMute}>{muted ? "Unmute mic" : "Mute mic"}</button>
-		<button type="button" class="text-text-muted underline" aria-pressed={headphones} onclick={() => { headphones = !headphones; syncMicrophone(); }}>{headphones ? "Headphones mode" : "Speaker mode"}</button>
-		{#if speakerPlaying || (requestId && chat.turn?.id === requestId && chat.turn.status === "running")}
-			<button type="button" class="text-accent underline" onclick={() => void interrupt().catch(() => { note = "Could not interrupt the reply."; })}>Interrupt</button>
-		{/if}
-		<button type="button" class="text-text-muted underline" aria-pressed={hold} onclick={toggleHold}>{hold ? "Let Chat respond" : "Let me finish"}</button>
+	{#if renderIdleTrigger}
+		<button type="button" class="text-text-muted underline" {disabled} onclick={start}>Talk to Chat</button>
 	{/if}
-	<span role="status" class="text-text-muted">{status === "connecting" ? "Connecting to local audio…" : muted ? "Mic muted" : !headphones && speakerPlaying ? "Speaking · mic paused" : transcribing ? "Transcribing…" : hold ? "Listening until you’re ready" : "Mic on"}</span>
+	{#if transcript || note}
+		<div class="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-border bg-bg-surface px-3 py-2 text-xs text-text-muted">
+			{#if transcript}<span class="break-words">Heard you say “{transcript}”</span>{/if}
+			{#if note}<span role="status">{note}</span>{/if}
+		</div>
+	{/if}
+{:else}
+	<div class="flex flex-wrap items-center gap-2 rounded-2xl border border-accent/40 bg-bg-surface px-3 py-2 text-xs">
+		<button type="button" class="min-h-[44px] sm:min-h-[32px] rounded-lg border border-error/40 px-2.5 py-1 font-medium text-error hover:bg-bg-alt" onclick={() => stop()}>End voice</button>
+		{#if status === "listening"}
+			<button type="button" class="min-h-[44px] sm:min-h-[32px] rounded-lg border border-border px-2.5 py-1 text-text-muted hover:bg-bg-alt hover:text-text" aria-pressed={muted} onclick={toggleMute}>{muted ? "Unmute mic" : "Mute mic"}</button>
+			<button type="button" class="min-h-[44px] sm:min-h-[32px] rounded-lg border border-border px-2.5 py-1 text-text-muted hover:bg-bg-alt hover:text-text" aria-pressed={headphones} onclick={() => { headphones = !headphones; syncMicrophone(); }}>{headphones ? "Headphones mode" : "Speaker mode"}</button>
+			{#if speakerPlaying || (requestId && chat.turn?.id === requestId && chat.turn.status === "running")}
+				<button type="button" class="min-h-[44px] sm:min-h-[32px] rounded-lg border border-accent px-2.5 py-1 font-medium text-accent hover:bg-bg-alt" onclick={() => void interrupt().catch(() => { note = "Could not interrupt the reply."; })}>Interrupt</button>
+			{/if}
+			<button type="button" class="min-h-[44px] sm:min-h-[32px] rounded-lg border border-border px-2.5 py-1 text-text-muted hover:bg-bg-alt hover:text-text" aria-pressed={hold} onclick={toggleHold}>{hold ? "Let Chat respond" : "Let me finish"}</button>
+		{/if}
+		<span role="status" class="text-text-muted">{status === "connecting" ? "Connecting to local audio…" : muted ? "Mic muted" : !headphones && speakerPlaying ? "Speaking · mic paused" : transcribing ? "Transcribing…" : hold ? "Listening until you’re ready" : "Mic on"}</span>
+		{#if transcript}<span class="basis-full break-words text-text-muted">Heard you say “{transcript}”</span>{/if}
+		{#if note}<span role="status" class="basis-full text-text-muted">{note}</span>{/if}
+	</div>
 {/if}
-{#if transcript}<span class="basis-full break-words text-text-muted">Heard you say “{transcript}”</span>{/if}
-{#if note}<span role="status" class="basis-full text-text-muted">{note}</span>{/if}

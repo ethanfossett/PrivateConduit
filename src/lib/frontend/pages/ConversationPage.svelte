@@ -1,17 +1,34 @@
 <script lang="ts">
-	import AlertsButton from "../components/shared/AlertsButton.svelte";
 	import { onMount, tick } from "svelte";
-	import ChatFilesPanel from "../components/chat/ChatFilesPanel.svelte";
-	import { type DraftPdf, pdfSelections } from "../utils/chat-file-drafts.js";
-	import ChatLiveVoice from "../components/chat/ChatLiveVoice.svelte";
-	import ChatDictation from "../components/chat/ChatDictation.svelte";
-	import { createChatSpeech } from "../utils/chat-speech.svelte.js";
-	import type { ChatAttachment, ChatContextChange, ChatContextEntry, ChatReasoning, ChatModel, ChatDocumentCitation, ChatDocumentReview, ChatConversation, ChatSearchResult, ChatSummary, ChatTurnRequest } from "../../chat/types.js";
-	import { clearAcceptedDraft, draftKey, loadDraft, saveDraft } from "../utils/drafts.js";
-	import { renderMarkdown } from "../utils/markdown.js";
-	import { stageChatHandoff } from "../stores/chat-handoff.svelte.js";
+	import type {
+		ChatAttachment,
+		ChatContextChange,
+		ChatContextEntry,
+		ChatConversation,
+		ChatDocumentCitation,
+		ChatDocumentReview,
+		ChatModel,
+		ChatReasoning,
+		ChatSearchResult,
+		ChatSummary,
+		ChatTurnRequest,
+	} from "../../chat/types.js";
 	import type { ProjectsListResponse } from "../../shared-types.js";
+	import ChatComposer from "../components/chat/ChatComposer.svelte";
+	import ChatFilesPanel from "../components/chat/ChatFilesPanel.svelte";
+	import ChatHeaderBar from "../components/chat/ChatHeaderBar.svelte";
+	import ChatInboxDrawer from "../components/chat/ChatInboxDrawer.svelte";
+	import { stageChatHandoff } from "../stores/chat-handoff.svelte.js";
 	import { navigate } from "../stores/router.svelte.js";
+	import { type DraftPdf, pdfSelections } from "../utils/chat-file-drafts.js";
+	import { createChatSpeech } from "../utils/chat-speech.svelte.js";
+	import {
+		clearAcceptedDraft,
+		draftKey,
+		loadDraft,
+		saveDraft,
+	} from "../utils/drafts.js";
+	import { renderMarkdown } from "../utils/markdown.js";
 
 	class ChatApiError extends Error {
 		readonly status: number;
@@ -20,24 +37,33 @@
 			this.status = status;
 		}
 	}
+
 	let contextEnabled = $state(false);
 	let showContext = $state(false);
-	let contextPreview = $state<{ draft: string; entries: ChatContextEntry[] } | null>(null);
+	let contextPreview = $state<{
+		draft: string;
+		entries: ChatContextEntry[];
+	} | null>(null);
 	let liveEnabled = $state(false);
 	let liveActive = $state(false);
 	let liveRequest = $state<string | null>(null);
 	let models = $state<ChatModel[]>([]);
 	let selectedModel = $state("");
-	let liveVoice = $state<{ interrupt: () => Promise<void> }>();
-	const modelChoice = $derived(selectedModel ? models.find(({ id }) => id === selectedModel) : models[0]);
+	let liveVoice = $state<
+		{ interrupt: () => Promise<void>; start: () => Promise<void> } | undefined
+	>(undefined);
+	const modelChoice = $derived(
+		selectedModel ? models.find(({ id }) => id === selectedModel) : models[0],
+	);
 	let reasoningEnabled = $state(false);
-	const supportsReasoning = $derived(modelChoice?.reasoning ?? reasoningEnabled);
+	const supportsReasoning = $derived(
+		modelChoice?.reasoning ?? reasoningEnabled,
+	);
 	let reasoning = $state<ChatReasoning | "">("");
+	let drawerOpen = $state(false);
 	let inboxQuery = $state("");
 	let appliedInboxQuery = $state("");
 	let showArchived = $state(false);
-	let showManage = $state(false);
-	let titleDraft = $state("");
 	let editFrom = $state<number | null>(null);
 	let previousDraft: {
 		text: string;
@@ -72,38 +98,105 @@
 	let showHandoff = $state(false);
 	let searchEnabled = $state(false);
 	let showSearch = $state(false);
-	let researchExit = $state<"checking" | "verified" | "unavailable">("checking");
+	let researchExit = $state<"checking" | "verified" | "unavailable">(
+		"checking",
+	);
+	let documentHidden = $state(
+		typeof document !== "undefined" ? document.hidden : false,
+	);
+	let sseFallback = $state(false);
+	let sseFailures = 0;
+	let sseReconnectTick = $state(0);
+	let activeEventSource: EventSource | null = null;
+
 	$effect(() => {
 		if (!showSearch) return;
 		let current = true;
 		researchExit = "checking";
 		void api<{ mullvad: boolean }>("/research/status").then(
-			(result) => { if (current) researchExit = result.mullvad ? "verified" : "unavailable"; },
-			() => { if (current) researchExit = "unavailable"; },
+			(result) => {
+				if (current) researchExit = result.mullvad ? "verified" : "unavailable";
+			},
+			() => {
+				if (current) researchExit = "unavailable";
+			},
 		);
-		return () => { current = false; };
+		return () => {
+			current = false;
+		};
 	});
+
 	let searchQuery = $state("");
 	let searchResult = $state<ChatSearchResult | null>(null);
 	let includeSources = $state(false);
 	let loading = $state(true);
 	let busy = $state(false);
 	let error = $state("");
-	let scroll: HTMLElement;
-	let confirmDelete = $state(false);
+	let scroll: HTMLElement | undefined = $state();
+
 	const chatMarkdown = {
-		ALLOWED_TAGS: ["p", "h1", "h2", "h3", "h4", "blockquote", "br", "pre", "code", "strong", "em", "del", "ol", "ul", "li", "table", "thead", "tbody", "tr", "td", "th", "div", "hr"],
+		ALLOWED_TAGS: [
+			"p",
+			"h1",
+			"h2",
+			"h3",
+			"h4",
+			"blockquote",
+			"br",
+			"pre",
+			"code",
+			"strong",
+			"em",
+			"del",
+			"ol",
+			"ul",
+			"li",
+			"table",
+			"thead",
+			"tbody",
+			"tr",
+			"td",
+			"th",
+			"div",
+			"hr",
+		],
 		ALLOWED_ATTR: ["start"],
 		ALLOW_DATA_ATTR: false,
 		ALLOW_ARIA_ATTR: false,
 	};
+
 	const sending = $derived(chat?.turn?.status === "running");
-	const lastPrompt = $derived(chat?.messages.map(({ role }) => role).lastIndexOf("user") ?? -1);
-	const visibleMessages = $derived(sending && chat?.turn?.replaceFrom !== undefined
-		? chat.messages.slice(0, chat.turn.replaceFrom) : chat?.messages ?? []);
-	const visibleInbox = $derived(conversations.filter((item) =>
-		appliedInboxQuery || !!item.archived === showArchived));
-	const storageKey = $derived(chat && !chat.temporary ? draftKey("conversation", chat.id) : null);
+	const activeStreamKey = $derived(
+		chat?.turn?.status === "running" ? `${chat.id}:${chat.turn.id}` : null,
+	);
+	const lastPrompt = $derived(
+		chat?.messages.map(({ role }) => role).lastIndexOf("user") ?? -1,
+	);
+	const visibleMessages = $derived(
+		sending && chat?.turn?.replaceFrom !== undefined
+			? chat.messages.slice(0, chat.turn.replaceFrom)
+			: (chat?.messages ?? []),
+	);
+	const visibleInbox = $derived(
+		conversations.filter(
+			(item) => appliedInboxQuery || !!item.archived === showArchived,
+		),
+	);
+	const storageKey = $derived(
+		chat && !chat.temporary ? draftKey("conversation", chat.id) : null,
+	);
+
+	function closeActiveStream() {
+		activeEventSource?.close();
+		activeEventSource = null;
+	}
+
+	function isFollowingTranscript() {
+		return (
+			!scroll ||
+			scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 120
+		);
+	}
 
 	async function api<T>(path = "", method = "GET", data?: unknown): Promise<T> {
 		const response = await fetch(`/api/chat${path}`, {
@@ -112,18 +205,37 @@
 			...(data !== undefined && { body: JSON.stringify(data) }),
 		});
 		if (response.status === 401) {
-			navigate(`/auth?${new URLSearchParams({ next: window.location.pathname + window.location.search })}`);
+			navigate(
+				`/auth?${new URLSearchParams({ next: window.location.pathname + window.location.search })}`,
+			);
 			throw new ChatApiError(401, "Sign in again to open Chat.");
 		}
 		const result = await response.json().catch(() => {
-			throw new ChatApiError(response.status, "Chat returned an unreadable response.");
+			throw new ChatApiError(
+				response.status,
+				"Chat returned an unreadable response.",
+			);
 		});
-		if (!response.ok) throw new ChatApiError(response.status, result.message ?? "Chat is unavailable.");
+		if (!response.ok)
+			throw new ChatApiError(
+				response.status,
+				result.message ?? "Chat is unavailable.",
+			);
 		return result as T;
 	}
 
 	async function refresh(query = appliedInboxQuery) {
-		const result = await api<{enabled: boolean; searchEnabled: boolean; filesEnabled?: boolean; ocrEnabled?: boolean; contextEnabled?: boolean; reasoningEnabled?: boolean; voiceEnabled?: boolean; models?: ChatModel[]; conversations: ChatSummary[]}>(query ? `?q=${encodeURIComponent(query)}` : "");
+		const result = await api<{
+			enabled: boolean;
+			searchEnabled: boolean;
+			filesEnabled?: boolean;
+			ocrEnabled?: boolean;
+			contextEnabled?: boolean;
+			reasoningEnabled?: boolean;
+			voiceEnabled?: boolean;
+			models?: ChatModel[];
+			conversations: ChatSummary[];
+		}>(query ? `?q=${encodeURIComponent(query)}` : "");
 		enabled = result.enabled;
 		searchEnabled = result.searchEnabled;
 		contextEnabled = result.contextEnabled ?? false;
@@ -140,7 +252,11 @@
 		const current = chat;
 		if (!current || busy || sending) return;
 		void run(async () => {
-			chat = await api<ChatConversation>(`/${current.id}/context`, "POST", { index, change, revision: current.updatedAt });
+			chat = await api<ChatConversation>(`/${current.id}/context`, "POST", {
+				index,
+				change,
+				revision: current.updatedAt,
+			});
 			contextPreview = null;
 		});
 	}
@@ -150,9 +266,15 @@
 		if (!id || !text.trim()) return;
 		const draft = text.trim();
 		void run(async () => {
-			const entries = await api<ChatContextEntry[]>(`/${id}/context/preview`, "POST", {
-				draft, ...(editFrom !== null && { editFrom }), ...(liveActive && { voice: true }),
-			});
+			const entries = await api<ChatContextEntry[]>(
+				`/${id}/context/preview`,
+				"POST",
+				{
+					draft,
+					...(editFrom !== null && { editFrom }),
+					...(liveActive && { voice: true }),
+				},
+			);
 			if (chat?.id === id) contextPreview = { draft, entries };
 		});
 	}
@@ -173,13 +295,28 @@
 		void run(() => refresh(""));
 	}
 
-	function updateMetadata(changes: { title?: string; pinned?: boolean; archived?: boolean }) {
+	function updateMetadata(changes: {
+		title?: string;
+		pinned?: boolean;
+		archived?: boolean;
+	}) {
 		const id = chat?.id;
 		if (!id || sending) return;
 		void run(async () => {
 			chat = await api<ChatConversation>(`/${id}/metadata`, "POST", changes);
-			titleDraft = chat.title;
 			if (changes.archived !== undefined) showArchived = changes.archived;
+			await refresh();
+		});
+	}
+
+	function deleteCurrentChat() {
+		void run(async () => {
+			if (!chat) return;
+			const target = chat;
+			await api(`/${target.id}`, "DELETE");
+			if (storageKey) saveDraft(storageKey, "");
+			if (!target.temporary) saveDraft(pdfKey(target.id), "");
+			display(null);
 			await refresh();
 		});
 	}
@@ -188,7 +325,9 @@
 		const id = chat?.id;
 		if (!id || sending) return;
 		void run(async () => {
-			display(await api<ChatConversation>("", "POST", { branch: { id, through } }));
+			display(
+				await api<ChatConversation>("", "POST", { branch: { id, through } }),
+			);
 			inboxQuery = "";
 			showArchived = false;
 			await refresh("");
@@ -198,7 +337,11 @@
 	function exportChat() {
 		if (!chat) return;
 		const { title, messages } = chat;
-		const url = URL.createObjectURL(new Blob([JSON.stringify({ title, messages }, null, 2)], { type: "application/json" }));
+		const url = URL.createObjectURL(
+			new Blob([JSON.stringify({ title, messages }, null, 2)], {
+				type: "application/json",
+			}),
+		);
 		const link = document.createElement("a");
 		link.href = url;
 		link.download = `${title.replace(/[^\p{L}\p{N} ._-]/gu, "_").slice(0, 80) || "chat"}.json`;
@@ -208,9 +351,9 @@
 		setTimeout(() => URL.revokeObjectURL(url), 500);
 	}
 
-	async function copy(text: string) {
+	async function copy(value: string) {
 		try {
-			await navigator.clipboard.writeText(text);
+			await navigator.clipboard.writeText(value);
 			feedback = "Copied";
 		} catch {
 			feedback = "Could not copy this text.";
@@ -226,7 +369,9 @@
 		try {
 			const value = JSON.parse(loadDraft(pdfKey(conversation.id)) || "[]");
 			return Array.isArray(value) ? value : [];
-		} catch { return []; }
+		} catch {
+			return [];
+		}
 	}
 
 	function setPdfDraft(value: DraftPdf[]) {
@@ -246,23 +391,30 @@
 		const id = chat?.id;
 		if (!id || !text.trim()) return;
 		void run(async () => {
-			pdfReview = await api<ChatDocumentReview>(
-				`/${id}/file-review`, "POST", { prompt: text, files: pdfSelections(pdfDraft) },
-			);
+			pdfReview = await api<ChatDocumentReview>(`/${id}/file-review`, "POST", {
+				prompt: text,
+				files: pdfSelections(pdfDraft),
+			});
 		});
 	}
 
 	function removeReviewedPage(id: string, page: number) {
 		if (!pdfReview) return;
 		pdfReview.documents = pdfReview.documents
-			.map((document) => document.id === id
-				? { ...document, pages: document.pages.filter((excerpt) => excerpt.page !== page) }
-				: document)
+			.map((document) =>
+				document.id === id
+					? {
+							...document,
+							pages: document.pages.filter((excerpt) => excerpt.page !== page),
+						}
+					: document,
+			)
 			.filter((document) => document.pages.length);
 	}
 
 	function redactSelection(id: string, page: number) {
-		const excerpt = pdfReview?.documents.find((item) => item.id === id)
+		const excerpt = pdfReview?.documents
+			.find((item) => item.id === id)
 			?.pages.find((item) => item.page === page);
 		const editor = document.getElementById(`pdf-excerpt-${id}-${page}`);
 		if (!excerpt || !(editor instanceof HTMLTextAreaElement)) return;
@@ -279,7 +431,14 @@
 		return `${draftKey("conversation", id)}:submitted`;
 	}
 
-	function readPending(conversation: ChatConversation): { requestId: string; text: string; pdfSnapshot?: string; reasoning?: ChatReasoning; model?: string; voice?: true } | null {
+	function readPending(conversation: ChatConversation): {
+		requestId: string;
+		text: string;
+		pdfSnapshot?: string;
+		reasoning?: ChatReasoning;
+		model?: string;
+		voice?: true;
+	} | null {
 		if (conversation.temporary) return null;
 		try {
 			return JSON.parse(loadDraft(pendingKey(conversation.id)) || "null");
@@ -293,21 +452,31 @@
 		if (!pending || !conversation.receipts?.includes(pending.requestId)) return;
 		const key = draftKey("conversation", conversation.id);
 		clearAcceptedDraft(key, pending.text);
-		if (pending.pdfSnapshot !== undefined && loadDraft(pdfKey(conversation.id)) === pending.pdfSnapshot) setPdfDraft([]);
+		if (
+			pending.pdfSnapshot !== undefined &&
+			loadDraft(pdfKey(conversation.id)) === pending.pdfSnapshot
+		) {
+			setPdfDraft([]);
+		}
 		saveDraft(pendingKey(conversation.id), "");
 		if (editFrom === null && text === pending.text) text = "";
 	}
 
-	async function reconcile(id: string, incremental = false) {
-		if (refreshingId || busy || chat?.id !== id) return;
+	async function reconcile(
+		id: string,
+		incremental = false,
+	): Promise<"ok" | "auth" | "missing" | "error" | "skipped"> {
+		if (refreshingId || busy || chat?.id !== id) return "skipped";
 		refreshingId = id;
 		const original = chat;
 		try {
-			const following = !scroll || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 120;
+			const following = isFollowingTranscript();
 			const wasRunning = original.turn?.status === "running";
 			if (incremental && original.turn) {
-				const { running } = await api<{ running: { id: string; reply?: string } | null }>(`/${id}/turns`);
-				if (chat !== original) return;
+				const { running } = await api<{
+					running: { id: string; reply?: string } | null;
+				}>(`/${id}/turns`);
+				if (chat !== original) return "skipped";
 				if (running && running.id === original.turn.id) {
 					if (running.reply !== original.turn.reply) {
 						if (running.reply) original.turn.reply = running.reply;
@@ -315,49 +484,239 @@
 					}
 					offline = false;
 					refreshError = "";
-					return;
+					return "ok";
 				}
 			}
 			const updated = await api<ChatConversation>(`/${id}`);
-			if (chat !== original) return;
+			if (chat !== original) return "skipped";
 			acknowledge(updated);
 			chat = updated;
 			offline = false;
 			refreshError = "";
-			if (following && (wasRunning || updated.turn?.status === "running")) await scrollToLatest();
-			if (wasRunning && updated.turn?.status !== "running" && !updated.temporary) await refresh();
+			if (following && (wasRunning || updated.turn?.status === "running")) {
+				await scrollToLatest();
+			}
+			if (
+				wasRunning &&
+				updated.turn?.status !== "running" &&
+				!updated.temporary
+			) {
+				await refresh();
+			}
+			return "ok";
 		} catch (err) {
+			if (err instanceof ChatApiError && err.status === 401) return "auth";
+			if (err instanceof ChatApiError && err.status === 404) return "missing";
 			if (chat?.id === id) {
 				offline = err instanceof TypeError;
-				if (!offline && !(err instanceof ChatApiError && err.status === 401)) {
-					refreshError = err instanceof ChatApiError ? err.message : "Could not refresh Chat.";
+				if (!offline) {
+					refreshError =
+						err instanceof ChatApiError
+							? err.message
+							: "Could not refresh Chat.";
 				}
 			}
+			return "error";
 		} finally {
 			refreshingId = null;
 		}
 	}
 
+	// Turn-scoped SSE stream with automatic reconciliation and fallback polling
 	$effect(() => {
-		const id = chat?.turn?.status === "running" ? chat.id : undefined;
-		if (!id) return;
-		const timer = setInterval(() => {
-			if (!document.hidden) void reconcile(id, true);
-		}, liveActive ? 175 : 500);
-		return () => clearInterval(timer);
+		const key = activeStreamKey;
+		const hidden = documentHidden;
+		const fallback = sseFallback;
+		const _reconnect = sseReconnectTick;
+		if (!key || hidden) {
+			closeActiveStream();
+			return;
+		}
+		const [id, turnId] = key.split(":");
+		if (!id || !turnId) {
+			closeActiveStream();
+			return;
+		}
+		if (fallback) {
+			closeActiveStream();
+			const timer = setInterval(
+				() => {
+					if (!document.hidden) void reconcile(id, true);
+				},
+				liveActive ? 175 : 500,
+			);
+			return () => clearInterval(timer);
+		}
+		if (typeof EventSource === "undefined") {
+			sseFallback = true;
+			return;
+		}
+
+		const es = new EventSource(`/api/chat/${id}/turns/stream`);
+		activeEventSource = es;
+		let closed = false;
+		let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+
+		const handleSnapshot = (event: Event) => {
+			if (closed || !(event instanceof MessageEvent)) return;
+			try {
+				const payload = JSON.parse(String(event.data)) as {
+					turn?: { id?: string; status?: string; reply?: string };
+				};
+				if (
+					chat?.id !== id ||
+					chat.turn?.id !== payload.turn?.id ||
+					chat.turn?.status !== "running"
+				) {
+					return;
+				}
+				sseFailures = 0;
+				offline = false;
+				refreshError = "";
+				const nextReply = payload.turn?.reply ?? "";
+				if (nextReply !== (chat.turn.reply ?? "")) {
+					const following = isFollowingTranscript();
+					chat.turn.reply = nextReply;
+					if (following) void scrollToLatest();
+				}
+			} catch {
+				closed = true;
+				es.close();
+				if (activeEventSource === es) activeEventSource = null;
+				void reconcile(id);
+			}
+		};
+
+		const handleDelta = (event: Event) => {
+			if (closed || !(event instanceof MessageEvent)) return;
+			try {
+				const payload = JSON.parse(String(event.data)) as {
+					id?: string;
+					offset?: number;
+					delta?: string;
+				};
+				if (
+					chat?.id !== id ||
+					chat.turn?.id !== payload.id ||
+					chat.turn?.status !== "running" ||
+					typeof payload.delta !== "string" ||
+					typeof payload.offset !== "number"
+				) {
+					return;
+				}
+				sseFailures = 0;
+				offline = false;
+				refreshError = "";
+				const currentReply = chat.turn.reply ?? "";
+				if (currentReply.length !== payload.offset) {
+					closed = true;
+					es.close();
+					if (activeEventSource === es) activeEventSource = null;
+					void reconcile(id);
+					return;
+				}
+				const following = isFollowingTranscript();
+				chat.turn.reply = currentReply + payload.delta;
+				if (following) void scrollToLatest();
+			} catch {
+				closed = true;
+				es.close();
+				if (activeEventSource === es) activeEventSource = null;
+				void reconcile(id);
+			}
+		};
+
+		const handleTerminal = (event: Event) => {
+			if (closed || !(event instanceof MessageEvent)) return;
+			closed = true;
+			es.close();
+			if (activeEventSource === es) activeEventSource = null;
+			try {
+				const payload = JSON.parse(String(event.data)) as {
+					chat?: ChatConversation;
+				};
+				if (!payload.chat || chat?.id !== id) return;
+				const following = isFollowingTranscript();
+				acknowledge(payload.chat);
+				chat = payload.chat;
+				offline = false;
+				refreshError = "";
+				sseFallback = false;
+				sseFailures = 0;
+				if (following) void scrollToLatest();
+				if (!payload.chat.temporary) void refresh();
+			} catch {
+				void reconcile(id);
+			}
+		};
+
+		es.addEventListener("snapshot", handleSnapshot);
+		es.addEventListener("delta", handleDelta);
+		es.addEventListener("done", handleTerminal);
+		es.addEventListener("stopped", handleTerminal);
+		es.addEventListener("failed", handleTerminal);
+
+		es.onerror = () => {
+			if (closed) return;
+			closed = true;
+			es.close();
+			if (activeEventSource === es) activeEventSource = null;
+			void reconcile(id).then((outcome) => {
+				if (outcome === "auth" || outcome === "missing") return;
+				if (
+					chat?.id !== id ||
+					chat.turn?.status !== "running" ||
+					document.hidden
+				) {
+					return;
+				}
+				const nextFailures = sseFailures + 1;
+				sseFailures = nextFailures;
+				if (nextFailures >= 2 || navigator.onLine === false) {
+					sseFallback = true;
+					return;
+				}
+				reconnectTimer = setTimeout(() => {
+					if (
+						!document.hidden &&
+						chat?.id === id &&
+						chat.turn?.status === "running"
+					) {
+						sseReconnectTick++;
+					}
+				}, 500 * nextFailures);
+			});
+		};
+
+		return () => {
+			closed = true;
+			clearTimeout(reconnectTimer);
+			es.removeEventListener("snapshot", handleSnapshot);
+			es.removeEventListener("delta", handleDelta);
+			es.removeEventListener("done", handleTerminal);
+			es.removeEventListener("stopped", handleTerminal);
+			es.removeEventListener("failed", handleTerminal);
+			es.close();
+			if (activeEventSource === es) activeEventSource = null;
+		};
 	});
 
 	function display(conversation: ChatConversation | null) {
+		closeActiveStream();
+		sseFallback = false;
+		sseFailures = 0;
 		speech.stop();
 		chat = conversation;
-		selectedModel = conversation?.turn?.prompt.model ??
-			[...(conversation?.messages ?? [])].reverse().find(({ role, model }) => role === "user" && model)?.model ?? "";
+		selectedModel =
+			conversation?.turn?.prompt.model ??
+			[...(conversation?.messages ?? [])]
+				.reverse()
+				.find(({ role, model }) => role === "user" && model)?.model ??
+			"";
 		liveRequest = null;
-		showManage = false;
 		showContext = false;
 		contextPreview = null;
 		reasoning = "";
-		titleDraft = conversation?.title ?? "";
 		editFrom = null;
 		previousDraft = null;
 		pdfDraft = readPdfDraft(conversation);
@@ -367,14 +726,17 @@
 		offline = false;
 		refreshError = "";
 		feedback = "";
-		text = conversation && !conversation.temporary ? loadDraft(draftKey("conversation", conversation.id)) : "";
+		text =
+			conversation && !conversation.temporary
+				? loadDraft(draftKey("conversation", conversation.id))
+				: "";
 		if (conversation) acknowledge(conversation);
 		attachments = [];
-		confirmDelete = false;
 		resetSearch();
 		closeHandoff();
 		const url = new URL(window.location.href);
-		if (conversation && !conversation.temporary) url.searchParams.set("c", conversation.id);
+		if (conversation && !conversation.temporary)
+			url.searchParams.set("c", conversation.id);
 		else url.searchParams.delete("c");
 		window.history.replaceState(null, "", url);
 		void scrollToLatest();
@@ -404,22 +766,45 @@
 			try {
 				await refresh();
 				const id = new URL(location.href).searchParams.get("c");
-				if (id && conversations.some((item) => item.id === id)) display(await api<ChatConversation>(`/${id}`));
+				if (id && conversations.some((item) => item.id === id)) {
+					display(await api<ChatConversation>(`/${id}`));
+				}
 			} finally {
 				loading = false;
 			}
 		});
+		const onVisibility = () => {
+			documentHidden = document.hidden;
+			if (document.hidden) {
+				closeActiveStream();
+			} else if (chat) {
+				sseFailures = 0;
+				sseFallback = false;
+				void reconcile(chat.id);
+			}
+		};
+		const onPageHide = () => {
+			closeActiveStream();
+		};
 		const recover = () => {
-			if (chat && !document.hidden) void reconcile(chat.id);
+			documentHidden = document.hidden;
+			if (chat && !document.hidden) {
+				sseFailures = 0;
+				sseFallback = false;
+				void reconcile(chat.id);
+			}
 		};
 		window.addEventListener("online", recover);
 		window.addEventListener("pageshow", recover);
-		document.addEventListener("visibilitychange", recover);
+		window.addEventListener("pagehide", onPageHide);
+		document.addEventListener("visibilitychange", onVisibility);
 		return () => {
+			closeActiveStream();
 			unmountSpeech();
 			window.removeEventListener("online", recover);
 			window.removeEventListener("pageshow", recover);
-			document.removeEventListener("visibilitychange", recover);
+			window.removeEventListener("pagehide", onPageHide);
+			document.removeEventListener("visibilitychange", onVisibility);
 		};
 	});
 
@@ -441,11 +826,21 @@
 		const files = [...(input.files ?? [])];
 		input.value = "";
 		await run(async () => {
-			if (files.length + attachments.length > 4 || files.some((file) => file.size > 16_000)) {
+			if (
+				files.length + attachments.length > 4 ||
+				files.some((file) => file.size > 16_000)
+			) {
 				throw new Error("Attach up to four text files of 16 KB each.");
 			}
-			const selected = await Promise.all(files.map(async (file) => ({ name: file.name, text: await file.text() })));
-			if (selected.some((file) => file.text.includes("\0"))) throw new Error("Choose plain-text attachments.");
+			const selected = await Promise.all(
+				files.map(async (file) => ({
+					name: file.name,
+					text: await file.text(),
+				})),
+			);
+			if (selected.some((file) => file.text.includes("\0"))) {
+				throw new Error("Choose plain-text attachments.");
+			}
 			attachments = [...attachments, ...selected];
 		});
 	}
@@ -465,7 +860,11 @@
 		void run(async () => {
 			includeSources = false;
 			searchResult = null;
-			searchResult = await api<ChatSearchResult>(`/${conversation.id}/search`, "POST", { query });
+			searchResult = await api<ChatSearchResult>(
+				`/${conversation.id}/search`,
+				"POST",
+				{ query },
+			);
 		});
 	}
 
@@ -474,10 +873,14 @@
 		const result = searchResult;
 		if (!conversation || !result) return;
 		void run(async () => {
-			searchResult = await api<ChatSearchResult>(`/${conversation.id}/search/read`, "POST", {
-				searchId: result.id,
-				index,
-			});
+			searchResult = await api<ChatSearchResult>(
+				`/${conversation.id}/search/read`,
+				"POST",
+				{
+					searchId: result.id,
+					index,
+				},
+			);
 			includeSources = false;
 		});
 	}
@@ -486,11 +889,12 @@
 		void run(async () => {
 			const response = await fetch("/api/projects");
 			if (!response.ok) throw new Error("Could not load Code projects.");
-			const { projects } = await response.json() as ProjectsListResponse;
+			const { projects } = (await response.json()) as ProjectsListResponse;
 			handoffProjects = projects
 				.filter(({ status }) => status === "ready")
 				.map(({ slug, title }) => ({ slug, title }));
-			handoffProject = handoffProjects.length === 1 ? handoffProjects[0]?.slug ?? "" : "";
+			handoffProject =
+				handoffProjects.length === 1 ? (handoffProjects[0]?.slug ?? "") : "";
 			handoffText = excerpt.slice(0, 12_000);
 			showHandoff = true;
 		});
@@ -506,7 +910,11 @@
 	function openCode(event: SubmitEvent) {
 		event.preventDefault();
 		const reviewed = handoffText.trim();
-		if (!reviewed || !handoffProjects.some(({ slug }) => slug === handoffProject)) return;
+		if (
+			!reviewed ||
+			!handoffProjects.some(({ slug }) => slug === handoffProject)
+		)
+			return;
 		stageChatHandoff(handoffProject, reviewed);
 		navigate(`/p/${encodeURIComponent(handoffProject)}/`);
 	}
@@ -514,7 +922,15 @@
 	function beginEdit(index: number) {
 		const message = chat?.messages[index];
 		if (!message || index !== lastPrompt || sending) return;
-		previousDraft = { text, attachments, pdfs: pdfDraft, showSearch, searchQuery, searchResult, includeSources };
+		previousDraft = {
+			text,
+			attachments,
+			pdfs: pdfDraft,
+			showSearch,
+			searchQuery,
+			searchResult,
+			includeSources,
+		};
 		editFrom = index;
 		text = message.text;
 		pdfDraft = [];
@@ -527,28 +943,71 @@
 	function endEdit() {
 		if (editFrom === null || !previousDraft) return;
 		editFrom = null;
-		({ text, attachments, pdfs: pdfDraft, showSearch, searchQuery, searchResult, includeSources } = previousDraft);
+		({
+			text,
+			attachments,
+			pdfs: pdfDraft,
+			showSearch,
+			searchQuery,
+			searchResult,
+			includeSources,
+		} = previousDraft);
 		pdfReview = null;
 		previousDraft = null;
 	}
 
-	function runTurn(request: Omit<ChatTurnRequest, "requestId">, submitted?: string) {
+	function runTurn(
+		request: Omit<ChatTurnRequest, "requestId">,
+		submitted?: string,
+	) {
 		const conversation = chat;
 		if (!conversation || sending || dictationActive || busy) return;
 		speech.stop();
+		sseFallback = false;
+		sseFailures = 0;
 		const pending = readPending(conversation);
-		const pdfSnapshot = conversation.temporary ? "" : loadDraft(pdfKey(conversation.id));
-		const requestId = submitted !== undefined && pending?.text === submitted && pending.reasoning === request.reasoning && pending.model === request.model && pending.voice === request.voice && (pending.pdfSnapshot ?? "") === pdfSnapshot
-			? pending.requestId : crypto.randomUUID();
+		const pdfSnapshot = conversation.temporary
+			? ""
+			: loadDraft(pdfKey(conversation.id));
+		const requestId =
+			submitted !== undefined &&
+			pending?.text === submitted &&
+			pending.reasoning === request.reasoning &&
+			pending.model === request.model &&
+			pending.voice === request.voice &&
+			(pending.pdfSnapshot ?? "") === pdfSnapshot
+				? pending.requestId
+				: crypto.randomUUID();
 		if (request.voice) liveRequest = requestId;
+		let accepted = false;
 		return run(async () => {
 			if (submitted !== undefined && !conversation.temporary) {
-				saveDraft(pendingKey(conversation.id), JSON.stringify({ requestId, text: submitted, pdfSnapshot, reasoning: request.reasoning, model: request.model, voice: request.voice }));
+				saveDraft(
+					pendingKey(conversation.id),
+					JSON.stringify({
+						requestId,
+						text: submitted,
+						pdfSnapshot,
+						reasoning: request.reasoning,
+						model: request.model,
+						voice: request.voice,
+					}),
+				);
 			}
 			try {
-				chat = await api<ChatConversation>(`/${conversation.id}/turns`, "POST", { requestId, ...request });
+				chat = await api<ChatConversation>(`/${conversation.id}/turns`, "POST", {
+					requestId,
+					...request,
+				});
+				accepted = true;
 			} catch (err) {
-				if (err instanceof ChatApiError && err.status < 500 && err.status !== 409 && submitted !== undefined && !conversation.temporary) {
+				if (
+					err instanceof ChatApiError &&
+					err.status < 500 &&
+					err.status !== 409 &&
+					submitted !== undefined &&
+					!conversation.temporary
+				) {
 					saveDraft(pendingKey(conversation.id), "");
 				}
 				throw err;
@@ -566,7 +1025,9 @@
 			await scrollToLatest();
 			if (!chat.turn && !chat.temporary) await refresh();
 		}).finally(() => {
-			if (chat?.id === conversation.id) void reconcile(conversation.id);
+			if (!accepted && chat?.id === conversation.id) {
+				void reconcile(conversation.id);
+			}
 		});
 	}
 
@@ -592,7 +1053,11 @@
 	async function interruptSpoken(requestId: string, played: number) {
 		const id = chat?.id;
 		if (!id || requestId !== liveRequest) return;
-		const result = await api<ChatConversation>(`/${id}/voice/interrupt`, "POST", { requestId, played });
+		const result = await api<ChatConversation>(
+			`/${id}/voice/interrupt`,
+			"POST",
+			{ requestId, played },
+		);
 		if (chat?.id === id && liveRequest === requestId) chat = result;
 	}
 
@@ -600,11 +1065,15 @@
 		const current = chat;
 		if (!current?.turn || !sending) return;
 		if (liveActive && current.turn.id === liveRequest) {
-			void liveVoice?.interrupt().catch(() => { error = "Could not stop the voice reply."; });
+			void liveVoice?.interrupt().catch(() => {
+				error = "Could not stop the voice reply.";
+			});
 			return;
 		}
 		void run(async () => {
-			chat = await api<ChatConversation>(`/${current.id}/turns/stop`, "POST", { requestId: current.turn?.id });
+			chat = await api<ChatConversation>(`/${current.id}/turns/stop`, "POST", {
+				requestId: current.turn?.id,
+			});
 			if (!chat.temporary) await refresh();
 		});
 	}
@@ -624,19 +1093,34 @@
 		event.preventDefault();
 		const conversation = chat;
 		const prompt = text.trim();
-		if (!conversation || !prompt || busy || (sending && !liveActive) || showHandoff || dictationActive || filesBusy) return;
+		if (
+			!conversation ||
+			!prompt ||
+			busy ||
+			(sending && !liveActive) ||
+			showHandoff ||
+			dictationActive ||
+			filesBusy
+		) {
+			return;
+		}
 		let documentApproval: ChatTurnRequest["documentApproval"];
 		if (pdfDraft.length) {
 			if (!pdfReview) {
 				error = "Review the PDF excerpts before sending.";
 				return;
 			}
-			const documents = pdfReview.documents.map(({ id, pages }) => ({
-				id,
-				pages: pages.filter(({ excerpt }) => excerpt.trim()).map(({ page, excerpt }) => ({ page, excerpt })),
-			})).filter(({ pages }) => pages.length);
+			const documents = pdfReview.documents
+				.map(({ id, pages }) => ({
+					id,
+					pages: pages
+						.filter(({ excerpt }) => excerpt.trim())
+						.map(({ page, excerpt }) => ({ page, excerpt })),
+				}))
+				.filter(({ pages }) => pages.length);
 			if (!documents.length) {
-				error = "Keep an excerpt in the review or detach the PDFs before sending.";
+				error =
+					"Keep an excerpt in the review or detach the PDFs before sending.";
 				return;
 			}
 			documentApproval = { reviewId: pdfReview.reviewId, documents };
@@ -648,124 +1132,106 @@
 			...(includeSources && searchResult && { searchId: searchResult.id }),
 		};
 		if (liveActive) {
-			try { await liveVoice?.interrupt(); }
-			catch { error = "Could not clear the previous voice reply."; return; }
+			try {
+				await liveVoice?.interrupt();
+			} catch {
+				error = "Could not clear the previous voice reply.";
+				return;
+			}
 			if (chat?.id !== conversation.id) return;
 		}
-		void runTurn({
-			...submission,
-			...modelOptions(),
-			...(liveActive && { voice: true as const }),
-			...(editFrom !== null && { editFrom }),
-		}, editFrom === null ? text : undefined);
+		void runTurn(
+			{
+				...submission,
+				...modelOptions(),
+				...(liveActive && { voice: true as const }),
+				...(editFrom !== null && { editFrom }),
+			},
+			editFrom === null ? text : undefined,
+		);
 	}
-
 </script>
 
 <div class="flex h-dvh min-h-0 flex-col bg-bg text-text">
-	<header class="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
-		<nav aria-label="Conduit modes" class="flex items-center gap-4 text-sm">
-			<span aria-current="page" class="font-semibold">Chat</span>
-			<a href="/" class="text-text-muted hover:text-text">Code</a>
-		</nav>
-		<div class="flex items-center gap-3">
-			<AlertsButton />
-			{#if filesEnabled && !chat?.temporary}
-				<button type="button" class="rounded border border-border px-3 py-1 text-sm" disabled={busy || sending} onclick={() => openFiles()}>Files</button>
-			{/if}
-			{#if models.length > 1 || (selectedModel && !modelChoice)}
-				<label class="sr-only" for="chat-model">Chat model</label>
-				<select id="chat-model" value={selectedModel || modelChoice?.id} onchange={(event) => {
-					selectedModel = event.currentTarget.value;
-					reasoning = "";
-				}} class="max-w-44 rounded border border-border bg-bg-surface px-2 py-1 text-sm">
-					{#if selectedModel && !modelChoice}<option value={selectedModel} disabled>Model unavailable</option>{/if}
-					{#each models as model (model.id)}<option value={model.id}>{model.label}</option>{/each}
-				</select>
-			{:else if enabled}<span class="text-xs text-text-muted">{modelChoice?.label ?? "NodeCode · Cyber v1"}</span>{/if}
-		</div>
-	</header>
+	<ChatHeaderBar
+		{enabled}
+		{chat}
+		{busy}
+		{sending}
+		{drawerOpen}
+		{contextEnabled}
+		{showContext}
+		{filesEnabled}
+		onToggleDrawer={() => (drawerOpen = !drawerOpen)}
+		onToggleContext={() => (showContext = !showContext)}
+		onOpenFiles={() => openFiles()}
+		onUpdateMetadata={updateMetadata}
+		onExport={exportChat}
+		onDelete={deleteCurrentChat}
+	/>
+
 	{#if loading}
 		<p class="m-6 text-text-muted">Opening Chat…</p>
 	{:else if !enabled}
 		<main class="m-6 max-w-xl">
 			<h1 class="mb-2 text-xl font-semibold">Chat</h1>
-			<p class="text-text-muted">{error || "Chat is not configured. Configure a Chat model backend in the server environment."}</p>
+			<p class="text-text-muted">
+				{error ||
+					"Chat is not configured. Configure a Chat model backend in the server environment."}
+			</p>
 		</main>
 	{:else}
-		<div class="flex min-h-0 flex-1 flex-col md:flex-row">
-			<aside class="flex max-h-40 flex-col gap-3 overflow-auto border-b border-border p-3 md:max-h-none md:w-64 md:border-r md:border-b-0">
-				<div class="flex flex-wrap gap-3 text-sm">
-					<button type="button" class="rounded-lg bg-accent px-3 py-2 text-bg disabled:opacity-50" disabled={busy} onclick={() => create(false)}>New chat</button>
-					<button type="button" class="rounded-lg border border-border px-3 py-2 disabled:opacity-50" disabled={busy} onclick={() => create(true)}>Temporary chat</button>
-				</div>
-				<form class="flex gap-1" aria-label="Search saved chats" onsubmit={searchInbox}>
-					<input type="search" aria-label="Search chat history" placeholder="Search chats" maxlength="240" bind:value={inboxQuery} class="min-w-0 flex-1 rounded border border-border bg-bg-surface px-2 py-1 text-base" />
-					<button type="submit" class="rounded border border-border px-2 text-xs" disabled={busy}>Search</button>
-				</form>
-				{#if appliedInboxQuery}
-					<button type="button" class="self-start text-xs underline" disabled={busy} onclick={clearInboxSearch}>Clear search</button>
-				{:else}
-					<button type="button" class="self-start text-xs underline" onclick={() => (showArchived = !showArchived)}>{showArchived ? "Show inbox" : "Show archive"}</button>
-				{/if}
-				<ul class="space-y-1" aria-label="Conversations">
-					{#if appliedInboxQuery && visibleInbox.length === 0}<li class="text-xs text-text-muted">No matching conversations.</li>{/if}
-					{#each visibleInbox as summary (summary.id)}
-						<li><button type="button" class="w-full truncate rounded-md px-2 py-1 text-left text-sm hover:bg-bg-alt" class:bg-bg-alt={chat?.id === summary.id} disabled={busy} onclick={() => select(summary.id)}>{summary.pinned ? "📌 " : ""}{summary.title}</button></li>
-					{/each}
-				</ul>
-			</aside>
+		<div class="flex min-h-0 flex-1 overflow-hidden">
+			<ChatInboxDrawer
+				open={drawerOpen}
+				{busy}
+				activeId={chat?.id}
+				conversations={visibleInbox}
+				bind:inboxQuery
+				{appliedInboxQuery}
+				{showArchived}
+				onClose={() => (drawerOpen = false)}
+				onCreate={create}
+				onSelect={select}
+				onSearch={searchInbox}
+				onClearSearch={clearInboxSearch}
+				onToggleArchived={() => (showArchived = !showArchived)}
+			/>
+
 			<main class="flex min-h-0 min-w-0 flex-1 flex-col">
 				{#if chat}
-					<div class="flex flex-wrap justify-between gap-2 border-b border-border px-4 py-2 text-xs text-text-muted">
-						<span>{chat.temporary ? "Temporary · erased on relay restart or after 1 hour idle" : chat.title}</span>
-						{#if contextEnabled}
-							<button type="button" class="underline" aria-expanded={showContext} onclick={() => (showContext = !showContext)}>Context</button>
-						{/if}
-						{#if !chat.temporary}
-							<button type="button" class="underline" disabled={busy || sending} aria-expanded={showManage} onclick={() => {
-								titleDraft = chat?.title ?? "";
-								showManage = !showManage;
-							}}>Manage chat</button>
-						{/if}
-						{#if confirmDelete}
-							<button type="button" class="text-error underline" disabled={busy} onclick={() => void run(async () => {
-								if (!chat) return;
-								await api(`/${chat.id}`, "DELETE");
-								if (storageKey) saveDraft(storageKey, "");
-								if (!chat.temporary) saveDraft(pdfKey(chat.id), "");
-								display(null);
-								await refresh();
-							})}>Confirm delete</button>
-							<button type="button" class="underline" onclick={() => (confirmDelete = false)}>Cancel</button>
-						{:else}
-							<button type="button" class="underline" disabled={busy || sending} onclick={() => (confirmDelete = true)}>Delete chat</button>
-						{/if}
-					</div>
-					{#if showManage && !chat.temporary}
-						<div class="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2 text-xs">
-							<form class="flex flex-1 gap-2" onsubmit={(event) => {
-								event.preventDefault();
-								updateMetadata({ title: titleDraft });
-							}}>
-								<input aria-label="Conversation title" class="min-w-0 flex-1 rounded border border-border bg-bg-surface px-2 py-1 text-base" maxlength="120" bind:value={titleDraft} disabled={busy || sending} />
-								<button type="submit" class="underline" disabled={busy || sending || !titleDraft.trim()}>Rename</button>
-							</form>
-							<button type="button" class="underline" disabled={busy || sending} onclick={() => updateMetadata({ pinned: !chat?.pinned })}>{chat.pinned ? "Unpin" : "Pin"}</button>
-							<button type="button" class="underline" disabled={busy || sending} onclick={() => updateMetadata({ archived: !chat?.archived })}>{chat.archived ? "Restore" : "Archive"}</button>
-							<button type="button" class="underline" onclick={exportChat}>Export JSON</button>
-						</div>
-					{/if}
 					{#if showContext && contextEnabled}
-						<section aria-label="Conversation context" class="max-h-[30dvh] space-y-3 overflow-auto border-b border-border px-4 py-3 text-xs">
-							<p class="text-text-muted">Conduit recalls relevant messages in this chat. Pin a message to carry it forward, or exclude it from future replies. Excluding a prompt also omits its immediate reply.</p>
-							<button type="button" class="underline disabled:opacity-50" disabled={busy || sending || !text.trim()} onclick={previewContext}>Preview context for draft</button>
+						<section
+							aria-label="Conversation context"
+							class="max-h-[30dvh] space-y-3 overflow-auto border-b border-border bg-bg-surface px-4 py-3 text-xs"
+						>
+							<p class="text-text-muted">
+								Conduit recalls relevant messages in this chat. Pin a message to carry it forward, or exclude it from future replies. Excluding a prompt also omits its immediate reply.
+							</p>
+							<button
+								type="button"
+								class="underline disabled:opacity-50"
+								disabled={busy || sending || !text.trim()}
+								onclick={previewContext}
+							>
+								Preview context for draft
+							</button>
 							{#if contextPreview?.draft === text.trim()}
-								<p class="text-text-muted">This previews conversation history. Approved attachments may change how much history fits.</p>
+								<p class="text-text-muted">
+									This previews conversation history. Approved attachments may change how much history fits.
+								</p>
 								{#if contextPreview.entries.length}
 									<ul class="space-y-1">
 										{#each contextPreview.entries as entry (entry.index)}
-											<li><button type="button" class="text-left underline" onclick={() => jumpToMessage(entry.index)}>{entry.kind} · {entry.text.slice(0, 180)}</button></li>
+											<li>
+												<button
+													type="button"
+													class="text-left underline"
+													onclick={() => jumpToMessage(entry.index)}
+												>
+													{entry.kind} · {entry.text.slice(0, 180)}
+												</button>
+											</li>
 										{/each}
 									</ul>
 								{:else}
@@ -776,7 +1242,15 @@
 								<h2 class="font-medium">Pinned for future replies</h2>
 								<ul class="space-y-1">
 									{#each chat.pinnedContext as index (index)}
-										<li><button type="button" class="underline" onclick={() => jumpToMessage(index)}>{chat.messages[index]?.text.slice(0, 100)}</button></li>
+										<li>
+											<button
+												type="button"
+												class="underline"
+												onclick={() => jumpToMessage(index)}
+											>
+												{chat.messages[index]?.text.slice(0, 100)}
+											</button>
+										</li>
 									{/each}
 								</ul>
 							{/if}
@@ -784,138 +1258,416 @@
 								<h2 class="font-medium">Used for the last reply</h2>
 								<ul class="space-y-1">
 									{#each chat.lastContext.entries as { index, kind } (index)}
-										<li><button type="button" class="text-left underline" onclick={() => jumpToMessage(index)}>{kind} · {chat.messages[index]?.text.slice(0, 100)}</button></li>
+										<li>
+											<button
+												type="button"
+												class="text-left underline"
+												onclick={() => jumpToMessage(index)}
+											>
+												{kind} · {chat.messages[index]?.text.slice(0, 100)}
+											</button>
+										</li>
 									{/each}
 								</ul>
 							{:else}
-								<p class="text-text-muted">No earlier messages were used for the last reply.</p>
+								<p class="text-text-muted">
+									No earlier messages were used for the last reply.
+								</p>
 							{/if}
 							{#if chat.excludedContext?.length}
 								<h2 class="font-medium">Excluded from future replies</h2>
 								<ul class="space-y-1">
 									{#each chat.excludedContext as index (index)}
 										<li class="flex flex-wrap gap-2">
-											<button type="button" class="underline" onclick={() => jumpToMessage(index)}>{chat.messages[index]?.text.slice(0, 100)}</button>
-											<button type="button" class="underline" disabled={busy || sending} onclick={() => changeContext(index, "restore")}>Restore to context</button>
+											<button
+												type="button"
+												class="underline"
+												onclick={() => jumpToMessage(index)}
+											>
+												{chat.messages[index]?.text.slice(0, 100)}
+											</button>
+											<button
+												type="button"
+												class="underline"
+												disabled={busy || sending}
+												onclick={() => changeContext(index, "restore")}
+											>
+												Restore to context
+											</button>
 										</li>
 									{/each}
 								</ul>
 							{/if}
 						</section>
 					{/if}
-					<div bind:this={scroll} class="min-h-0 flex-1 overflow-auto px-4 py-5" role="log" aria-label="Messages">
+
+					<div
+						bind:this={scroll}
+						class="min-h-0 flex-1 overflow-auto px-4 py-5"
+						role="log"
+						aria-label="Messages"
+					>
 						<div class="mx-auto max-w-2xl space-y-5">
 							{#each visibleMessages as message, index}
-								<div id={`chat-source-${index}`} tabindex="-1" class="break-words rounded-xl px-4 py-3 text-sm" class:bg-bg-alt={message.role === "user"}>
-									<span class="mb-1 block text-xs font-medium text-text-muted">{message.role === "user" ? "You" : models.find(({ id }) => id === message.model)?.label ?? message.model ?? "Cyber v1"}</span>
+								<div
+									id={`chat-source-${index}`}
+									tabindex="-1"
+									class="break-words rounded-2xl px-4 py-3 text-sm"
+									class:bg-bg-alt={message.role === "user"}
+								>
+									<span class="mb-1 block text-xs font-medium text-text-muted">
+										{message.role === "user"
+											? "You"
+											: (models.find(({ id }) => id === message.model)?.label ??
+												message.model ??
+												"Cyber v1")}
+									</span>
 									{#if message.role === "assistant"}
-										<div class="md-content overflow-x-auto text-sm leading-relaxed">{@html renderMarkdown(message.text, chatMarkdown)}</div>
+										<div class="md-content overflow-x-auto text-sm leading-relaxed">
+											{@html renderMarkdown(message.text, chatMarkdown)}
+										</div>
 									{:else}
 										<p class="whitespace-pre-wrap">{message.text}</p>
 									{/if}
-									{#if message.interrupted}<span class="mt-1 block text-xs text-text-muted">Interrupted during playback</span>{/if}
+									{#if message.interrupted}
+										<span class="mt-1 block text-xs text-text-muted">
+											Interrupted during playback
+										</span>
+									{/if}
 									{#each message.attachments ?? [] as file}
-										<span class="mt-1 block text-xs text-text-muted">Attachment · {file.name}</span>
+										<span class="mt-1 block text-xs text-text-muted">
+											Attachment · {file.name}
+										</span>
 									{/each}
 									{#if filesEnabled}
 										{#each message.documents ?? [] as file}
-											<button type="button" class="mt-2 me-2 rounded border border-border px-2 py-1 text-xs underline" onclick={() =>
-												openFiles({ id: file.id, name: file.name, page: file.pages[0]?.page ?? 1, excerpt: "" })}>{file.name}</button>
+											<button
+												type="button"
+												class="mt-2 me-2 rounded-lg border border-border px-2 py-1 text-xs underline"
+												onclick={() =>
+													openFiles({
+														id: file.id,
+														name: file.name,
+														page: file.pages[0]?.page ?? 1,
+														excerpt: "",
+													})}
+											>
+												{file.name}
+											</button>
 										{/each}
 										{#each message.fileCitations ?? [] as citation}
-											<button type="button" class="mt-2 me-2 rounded border border-border px-2 py-1 text-xs underline" onclick={() =>
-												openFiles(citation)}>{citation.name} · p. {citation.page}</button>
+											<button
+												type="button"
+												class="mt-2 me-2 rounded-lg border border-border px-2 py-1 text-xs underline"
+												onclick={() => openFiles(citation)}
+											>
+												{citation.name} · p. {citation.page}
+											</button>
 										{/each}
 									{/if}
 									{#if message.sourceContext}
-										<ol class="mt-2 space-y-1 text-xs text-text-muted" aria-label="Web sources">
-											{#each message.sourceContext.sources as source, index}
-												<li>[{index + 1}] <a class="underline" href={source.url} target="_blank" rel="noreferrer noopener" title="Opens in your regular browser">{source.title || new URL(source.url).hostname}</a></li>
+										<ol
+											class="mt-2 space-y-1 text-xs text-text-muted"
+											aria-label="Web sources"
+										>
+											{#each message.sourceContext.sources as source, sourceIndex}
+												<li>
+													[{sourceIndex + 1}]
+													<a
+														class="underline"
+														href={source.url}
+														target="_blank"
+														rel="noreferrer noopener"
+														title="Opens in your regular browser"
+													>
+														{source.title || new URL(source.url).hostname}
+													</a>
+												</li>
 											{/each}
 										</ol>
 									{/if}
 									<div class="mt-2 flex flex-wrap gap-3 text-xs text-text-muted">
-										<button type="button" class="underline" onclick={() => copy(message.text)}>Copy</button>
+										<button
+											type="button"
+											class="underline hover:text-text"
+											onclick={() => copy(message.text)}
+										>
+											Copy
+										</button>
 										{#if contextEnabled && showContext && index >= (chat.contextStart ?? 0) && !message.documents?.length && !message.attachments?.length && !message.sourceContext && !message.fileCitations?.length && !(message.role === "assistant" && (chat.messages[index - 1]?.documents?.length || chat.messages[index - 1]?.attachments?.length || chat.messages[index - 1]?.sourceContext))}
 											{#if chat.excludedContext?.includes(index)}
-												<button type="button" class="underline" disabled={busy || sending} onclick={() => changeContext(index, "restore")}>Restore to context</button>
+												<button
+													type="button"
+													class="underline hover:text-text"
+													disabled={busy || sending}
+													onclick={() => changeContext(index, "restore")}
+												>
+													Restore to context
+												</button>
 											{:else}
-												<button type="button" class="underline" disabled={busy || sending} onclick={() => changeContext(index, chat?.pinnedContext?.includes(index) ? "unpin" : "pin")}>{chat.pinnedContext?.includes(index) ? "Unpin from context" : "Pin to context"}</button>
-												<button type="button" class="underline" disabled={busy || sending} onclick={() => changeContext(index, "exclude")}>Exclude from context</button>
+												<button
+													type="button"
+													class="underline hover:text-text"
+													disabled={busy || sending}
+													onclick={() =>
+														changeContext(
+															index,
+															chat?.pinnedContext?.includes(index)
+																? "unpin"
+																: "pin",
+														)}
+												>
+													{chat.pinnedContext?.includes(index)
+														? "Unpin from context"
+														: "Pin to context"}
+												</button>
+												<button
+													type="button"
+													class="underline hover:text-text"
+													disabled={busy || sending}
+													onclick={() => changeContext(index, "exclude")}
+												>
+													Exclude from context
+												</button>
 											{/if}
 										{/if}
-										<button type="button" class="underline" disabled={busy || sending} onclick={() => prepareHandoff(message.text)}>Continue in Code</button>
+										<button
+											type="button"
+											class="underline hover:text-text"
+											disabled={busy || sending}
+											onclick={() => prepareHandoff(message.text)}
+										>
+											Continue in Code
+										</button>
 										{#if index === lastPrompt && message.role === "user"}
-											<button type="button" class="underline" disabled={busy || sending || editFrom !== null || dictationActive} onclick={() => beginEdit(index)}>Edit prompt</button>
+											<button
+												type="button"
+												class="underline hover:text-text"
+												disabled={busy ||
+													sending ||
+													editFrom !== null ||
+													dictationActive}
+												onclick={() => beginEdit(index)}
+											>
+												Edit prompt
+											</button>
 										{/if}
 										{#if message.role === "assistant" && speech.state.available}
 											{#if speech.state.index === index}
-												<button type="button" class="underline" onclick={speech.togglePause}>{speech.state.paused ? "Resume playback" : "Pause playback"}</button>
-												<button type="button" class="underline" onclick={speech.stop}>Stop playback</button>
+												<button
+													type="button"
+													class="underline hover:text-text"
+													onclick={speech.togglePause}
+												>
+													{speech.state.paused
+														? "Resume playback"
+														: "Pause playback"}
+												</button>
+												<button
+													type="button"
+													class="underline hover:text-text"
+													onclick={speech.stop}
+												>
+													Stop playback
+												</button>
 											{:else}
-												<button type="button" class="underline" disabled={dictationActive || liveActive} onclick={() =>
-													speech.play(index, renderMarkdown(message.text, chatMarkdown))}>Read aloud</button>
+												<button
+													type="button"
+													class="underline hover:text-text"
+													disabled={dictationActive || liveActive}
+													onclick={() =>
+														speech.play(
+															index,
+															renderMarkdown(message.text, chatMarkdown),
+														)}
+												>
+													Read aloud
+												</button>
 											{/if}
 										{/if}
 										{#if message.role === "assistant"}
 											{#if index === visibleMessages.length - 1 && lastPrompt >= (chat.contextStart ?? 0)}
-												<button type="button" class="underline" disabled={busy || sending || editFrom !== null || dictationActive} onclick={() => runTurn({ regenerate: true })}>Regenerate</button>
+												<button
+													type="button"
+													class="underline hover:text-text"
+													disabled={busy ||
+														sending ||
+														editFrom !== null ||
+														dictationActive}
+													onclick={() => runTurn({ regenerate: true })}
+												>
+													Regenerate
+												</button>
 											{/if}
 											{#if !chat.temporary}
-												<button type="button" class="underline" disabled={busy || sending} onclick={() => branch(index + 1)}>Branch from reply</button>
+												<button
+													type="button"
+													class="underline hover:text-text"
+													disabled={busy || sending}
+													onclick={() => branch(index + 1)}
+												>
+													Branch from reply
+												</button>
 											{/if}
 										{/if}
 									</div>
 								</div>
 							{/each}
+
 							{#if chat.turn}
-								<div class="rounded-xl bg-bg-alt px-4 py-3 text-sm">
-									<span class="mb-1 block text-xs font-medium text-text-muted">{chat.turn.replaceFrom === undefined ? "You" : "Revised turn"}</span>
-									<p class="whitespace-pre-wrap break-words">{chat.turn.prompt.text}</p>
+								<div class="rounded-2xl bg-bg-alt px-4 py-3 text-sm">
+									<span class="mb-1 block text-xs font-medium text-text-muted">
+										{chat.turn.replaceFrom === undefined
+											? "You"
+											: "Revised turn"}
+									</span>
+									<p class="whitespace-pre-wrap break-words">
+										{chat.turn.prompt.text}
+									</p>
 								</div>
 								<div class="space-y-2 px-4 py-3 text-sm">
-									{#if chat.turn.reply}<div class="md-content overflow-x-auto leading-relaxed">{@html renderMarkdown(chat.turn.reply, chatMarkdown)}</div>{/if}
+									{#if chat.turn.reply}
+										<div class="md-content overflow-x-auto leading-relaxed">
+											{@html renderMarkdown(chat.turn.reply, chatMarkdown)}
+										</div>
+									{/if}
 									{#if sending}
-										<span class="text-text-muted">{offline ? "Reconnecting…" : !chat.turn.reply ? chat.turn.prompt.reasoning === "high" ? "Thinking…" : "Waiting for the model…" : "Receiving reply…"}</span>
-										<button type="button" class="ms-2 underline" disabled={busy} onclick={stop}>Stop</button>
+										<span class="text-text-muted">
+											{offline
+												? "Reconnecting…"
+												: !chat.turn.reply
+													? chat.turn.prompt.reasoning === "high"
+														? "Thinking…"
+														: "Waiting for the model…"
+													: "Receiving reply…"}
+										</span>
+										{#if liveActive}
+											<button
+												type="button"
+												class="ms-2 underline"
+												disabled={busy}
+												onclick={stop}
+											>
+												Stop
+											</button>
+										{/if}
 									{:else}
 										<span>{chat.turn.error ?? "Reply stopped."}</span>
-										<button type="button" class="ms-2 underline" disabled={busy || editFrom !== null} onclick={() => runTurn({ retry: true })}>Retry reply</button>
+										<button
+											type="button"
+											class="ms-2 underline"
+											disabled={busy || editFrom !== null}
+											onclick={() => runTurn({ retry: true })}
+										>
+											Retry reply
+										</button>
 									{/if}
 								</div>
-							{:else if busy}<p class="text-sm text-text-muted">Working…</p>{/if}
+							{:else if busy}
+								<p class="text-sm text-text-muted">Working…</p>
+							{/if}
 						</div>
 					</div>
+
 					{#if showHandoff}
-						<form class="mx-auto max-h-[40dvh] w-full max-w-2xl space-y-2 overflow-auto border-t border-border p-4 text-sm" aria-label="Continue in Code" onsubmit={openCode}>
-							<label class="block font-medium" for="handoff-excerpt">Review text for Code</label>
-							<p class="text-xs text-text-muted">Only the text below becomes a saved Code draft. You decide when to send it.</p>
-							<textarea id="handoff-excerpt" rows="3" maxlength="12000" bind:value={handoffText} class="w-full rounded border border-border bg-bg-surface p-2 text-base"></textarea>
+						<form
+							class="mx-auto max-h-[40dvh] w-full max-w-[760px] space-y-2 overflow-auto border-t border-border bg-bg-surface p-4 text-sm"
+							aria-label="Continue in Code"
+							onsubmit={openCode}
+						>
+							<label class="block font-medium" for="handoff-excerpt">
+								Review text for Code
+							</label>
+							<p class="text-xs text-text-muted">
+								Only the text below becomes a saved Code draft. You decide when to send it.
+							</p>
+							<textarea
+								id="handoff-excerpt"
+								rows="3"
+								maxlength="12000"
+								bind:value={handoffText}
+								class="w-full rounded-xl border border-border bg-bg p-2.5 text-[16px] md:text-[14px] leading-[1.45]"
+							></textarea>
 							<div class="flex flex-wrap items-center gap-2">
 								<label for="handoff-project" class="sr-only">Code project</label>
-								<select id="handoff-project" bind:value={handoffProject} class="min-w-0 rounded border border-border bg-bg-surface p-2 text-base">
-									<option value="">{handoffProjects.length ? "Choose Code project" : "No ready Code projects"}</option>
+								<select
+									id="handoff-project"
+									bind:value={handoffProject}
+									class="min-h-[40px] min-w-0 rounded-xl border border-border bg-bg px-2.5 py-2 text-[16px] md:text-[14px]"
+								>
+									<option value="">
+										{handoffProjects.length
+											? "Choose Code project"
+											: "No ready Code projects"}
+									</option>
 									{#each handoffProjects as project (project.slug)}
-										<option value={project.slug}>{project.title || project.slug}</option>
+										<option value={project.slug}>
+											{project.title || project.slug}
+										</option>
 									{/each}
 								</select>
-								<button type="submit" class="rounded bg-accent px-3 py-2 text-bg disabled:opacity-50" disabled={!handoffText.trim() || !handoffProject}>Open Code project</button>
-								<button type="button" class="underline" onclick={closeHandoff}>Cancel</button>
+								<button
+									type="submit"
+									class="min-h-[40px] rounded-xl bg-accent px-3 py-2 font-medium text-bg disabled:opacity-50"
+									disabled={!handoffText.trim() || !handoffProject}
+								>
+									Open Code project
+								</button>
+								<button
+									type="button"
+									class="underline text-text-muted hover:text-text"
+									onclick={closeHandoff}
+								>
+									Cancel
+								</button>
 							</div>
 						</form>
 					{:else if showSearch}
-						<section class="mx-auto max-h-[35dvh] w-full max-w-2xl space-y-3 overflow-auto border-t border-border p-4 text-sm" aria-label="Private web search">
-							<p role="status" class="text-xs text-text-muted">{researchExit === "verified" ? "Mullvad exit verified" : researchExit === "checking" ? "Checking Mullvad…" : "Mullvad unavailable. Search will only run if the tunnel verifies."}</p>
+						<section
+							class="mx-auto max-h-[35dvh] w-full max-w-[760px] space-y-3 overflow-auto border-t border-border bg-bg-surface p-4 text-sm"
+							aria-label="Private web search"
+						>
+							<p role="status" class="text-xs text-text-muted">
+								{researchExit === "verified"
+									? "Mullvad exit verified"
+									: researchExit === "checking"
+										? "Checking Mullvad…"
+										: "Mullvad unavailable. Search will only run if the tunnel verifies."}
+							</p>
 							<form class="space-y-2" onsubmit={search}>
-								<label class="block font-medium" for="search-query">Review your web query</label>
-								<p class="text-xs text-text-muted">The search provider receives this query through Mullvad. Search starts when you select Run search.</p>
+								<label class="block font-medium" for="search-query">
+									Review your web query
+								</label>
+								<p class="text-xs text-text-muted">
+									The search provider receives this query through Mullvad. Search starts when you select Run search.
+								</p>
 								<div class="flex flex-wrap gap-2">
-									<input id="search-query" class="min-w-0 flex-1 rounded border border-border bg-bg-surface p-2 text-base" bind:value={searchQuery} maxlength="400" disabled={busy} oninput={() => {
-										searchResult = null;
-										includeSources = false;
-									}} />
-									<button type="submit" class="rounded bg-accent px-3 py-2 text-bg disabled:opacity-50" disabled={busy || !searchQuery.trim()}>Run search</button>
-									<button type="button" disabled={busy} class="underline" onclick={resetSearch}>Close</button>
+									<input
+										id="search-query"
+										class="min-w-0 flex-1 rounded-xl border border-border bg-bg p-2.5 text-[16px] md:text-[14px]"
+										bind:value={searchQuery}
+										maxlength="400"
+										disabled={busy}
+										oninput={() => {
+											searchResult = null;
+											includeSources = false;
+										}}
+									/>
+									<button
+										type="submit"
+										class="min-h-[40px] rounded-xl bg-accent px-3 py-2 font-medium text-bg disabled:opacity-50"
+										disabled={busy || !searchQuery.trim()}
+									>
+										Run search
+									</button>
+									<button
+										type="button"
+										disabled={busy}
+										class="underline text-text-muted hover:text-text"
+										onclick={resetSearch}
+									>
+										Close
+									</button>
 								</div>
 							</form>
 							{#if searchResult}
@@ -923,137 +1675,162 @@
 									<p class="text-text-muted">No sources found for this query.</p>
 								{:else}
 									<ol class="space-y-3">
-										{#each searchResult.sources as source, index}
+										{#each searchResult.sources as source, sourceIndex}
 											<li>
-												<p class="font-medium">[{index + 1}] {source.title || new URL(source.url).hostname}</p>
-												<p class="text-xs text-text-muted">{new URL(source.url).hostname}</p>
+												<p class="font-medium">
+													[{sourceIndex + 1}]
+													{source.title || new URL(source.url).hostname}
+												</p>
+												<p class="text-xs text-text-muted">
+													{new URL(source.url).hostname}
+												</p>
 												<p class="break-words">{source.snippet}</p>
 												{#if source.excerpt}
-													<details><summary class="cursor-pointer underline">Page excerpt</summary><p class="break-words">{source.excerpt}</p></details>
+													<details>
+														<summary class="cursor-pointer underline">
+															Page excerpt
+														</summary>
+														<p class="break-words">{source.excerpt}</p>
+													</details>
 												{:else}
-													<button type="button" class="text-xs underline" disabled={busy} onclick={() => readSource(index)}>Read excerpt through Mullvad</button>
+													<button
+														type="button"
+														class="text-xs underline"
+														disabled={busy}
+														onclick={() => readSource(sourceIndex)}
+													>
+														Read excerpt through Mullvad
+													</button>
 												{/if}
 											</li>
 										{/each}
 									</ol>
 									<label class="flex items-start gap-2">
-										<input type="checkbox" bind:checked={includeSources} disabled={busy} />
-										<span>Send these sources and excerpts to NodeCode with my next message</span>
+										<input
+											type="checkbox"
+											bind:checked={includeSources}
+											disabled={busy}
+										/>
+										<span>
+											Send these sources and excerpts to NodeCode with my next message
+										</span>
 									</label>
 								{/if}
 							{/if}
 						</section>
 					{/if}
-					<form class="mx-auto w-full max-w-2xl space-y-2 p-4" onsubmit={send}>
-						{#if editFrom !== null}
-							<p class="flex justify-between text-xs text-text-muted">Editing the latest prompt{#if chat.messages[editFrom]?.documents?.length} · Add and review a PDF to include it again{/if} <button type="button" class="underline" disabled={dictationActive} onclick={endEdit}>Cancel edit</button></p>
-						{/if}
-						<label class="sr-only" for="chat-message">Message</label>
-						<textarea id="chat-message" placeholder={`Message ${modelChoice?.label ?? "Cyber v1"}`} maxlength="24000" rows="3" disabled={busy || (sending && !liveActive)} bind:value={text} oninput={(event) => {
+
+					<ChatComposer
+						{chat}
+						bind:text
+						{attachments}
+						{pdfDraft}
+						{pdfReview}
+						{models}
+						bind:selectedModel
+						{modelChoice}
+						{supportsReasoning}
+						bind:reasoning
+						{filesEnabled}
+						{searchEnabled}
+						{showSearch}
+						{liveEnabled}
+						bind:liveActive
+						{liveRequest}
+						bind:liveVoice
+						bind:dictationActive
+						{editFrom}
+						{busy}
+						{sending}
+						{showHandoff}
+						{filesBusy}
+						onInputChange={(value) => {
 							pdfReview = null;
-							if (storageKey && editFrom === null) saveDraft(storageKey, event.currentTarget.value);
-						}} class="w-full resize-y rounded-xl border border-border bg-bg-surface p-3 text-base"></textarea>
-						{#if attachments.length}
-							<ul class="flex flex-wrap gap-2 text-xs" aria-label="Attachments">
-								{#each attachments as file, index}
-									<li class="rounded bg-bg-alt px-2 py-1">{file.name} <button type="button" class="underline" disabled={busy} onclick={() => (attachments = attachments.filter((_, i) => i !== index))}>Remove</button></li>
-								{/each}
-							</ul>
-						{/if}
-						{#if pdfDraft.length}
-							<div class="max-h-36 space-y-2 overflow-auto text-xs" aria-label="PDF attachments">
-								{#each pdfDraft as item (item.file.id)}
-									<div class="flex flex-wrap items-center gap-2 rounded bg-bg-alt p-2">
-										<button type="button" class="min-w-0 flex-1 break-words text-left underline" onclick={() =>
-											openFiles({ id: item.file.id, name: item.file.name, page: 1, excerpt: "" })}>{item.file.name}</button>
-										<input aria-label={`Pages for ${item.file.name}`} placeholder="Auto pages" maxlength="64" disabled={busy || sending}
-											class="w-28 rounded border border-border bg-bg p-1 text-sm" value={item.pageInput} oninput={(event) => {
-												setPdfDraft(pdfDraft.map((entry) => entry.file.id === item.file.id ? { ...entry, pageInput: event.currentTarget.value } : entry));
-											}} />
-										<button type="button" class="underline" disabled={busy || sending} onclick={() =>
-											setPdfDraft(pdfDraft.filter((entry) => entry.file.id !== item.file.id))}>Detach</button>
-									</div>
-								{/each}
-								<button type="button" class="underline" disabled={busy || sending || !text.trim()} onclick={reviewPdfs}>Review PDF excerpts</button>
-							</div>
-						{/if}
-						{#if pdfReview}
-							<section class="max-h-[32dvh] space-y-3 overflow-auto rounded border border-border bg-bg-surface p-3 text-sm" aria-label="PDF excerpts for NodeCode">
-								<div class="flex justify-between gap-3">
-									<h2 class="font-medium">PDF excerpts for NodeCode</h2>
-									<button type="button" class="underline" disabled={busy || sending} onclick={() => (pdfReview = null)}>Close review</button>
-								</div>
-								<p class="text-xs text-text-muted">Sending includes the text shown below and its page numbers. Trim an excerpt or select text and tap Redact selection.</p>
-								{#each pdfReview.documents as file (file.id)}
-									{#each file.pages as excerpt (excerpt.page)}
-										<div class="space-y-1 border-t border-border pt-2">
-											<label for={`pdf-excerpt-${file.id}-${excerpt.page}`} class="block font-medium">{file.name} · Page {excerpt.page}</label>
-											<textarea id={`pdf-excerpt-${file.id}-${excerpt.page}`} rows="4" maxlength="2400" spellcheck={false} autocomplete="off" autocapitalize="off" disabled={busy || sending}
-												bind:value={excerpt.excerpt} class="w-full rounded border border-border bg-bg p-2 text-base"></textarea>
-											<div class="flex flex-wrap gap-3 text-xs">
-												<button type="button" class="underline" disabled={busy || sending} onclick={() => redactSelection(file.id, excerpt.page)}>Redact selection</button>
-												<button type="button" class="underline" disabled={busy || sending} onclick={() => removeReviewedPage(file.id, excerpt.page)}>Remove page</button>
-											</div>
-										</div>
-									{/each}
-								{:else}
-									<p>All pages were removed. Review again or detach the PDFs.</p>
-								{/each}
-							</section>
-						{/if}
-						<div class="flex flex-wrap items-center justify-between gap-2 text-sm">
-							{#if filesEnabled}
-								<button type="button" class="rounded border border-border px-2 py-1" disabled={busy || sending} onclick={() => openFiles()}>+ PDF</button>
-							{/if}
-							<label class="cursor-pointer text-text-muted underline">Attach text files<input type="file" accept="text/*,.md,.json,.csv,.log" multiple disabled={busy} onchange={attach} class="sr-only" /></label>
-							{#each [chat.id] as dictationChatId (dictationChatId)}
-								<ChatDictation disabled={busy || sending || showHandoff || liveActive}
-									onCapture={speech.stop}
-									onActivity={(active) => (dictationActive = active)}
-									onTranscript={(transcript) => appendDictation(dictationChatId, transcript)} />
-							{/each}
-							{#if searchEnabled}
-								<button type="button" class="text-text-muted underline" disabled={busy} aria-expanded={showSearch} onclick={() => {
-									if (showSearch) resetSearch();
-									else showSearch = true;
-								}}>{showSearch ? "Close private research" : "Private research"}</button>
-							{/if}
-							{#if liveEnabled}
-								{#key chat.id}
-									<ChatLiveVoice bind:this={liveVoice} {chat} requestId={liveRequest} disabled={busy || sending || dictationActive}
-										onActivity={(active) => { liveActive = active; if (active) speech.stop(); }}
-										onTranscript={sendSpoken} onInterrupt={interruptSpoken} />
-								{/key}
-							{/if}
-							{#if supportsReasoning}
-								<label class="sr-only" for="chat-reasoning">Reasoning effort</label>
-								<select id="chat-reasoning" bind:value={reasoning} disabled={busy || sending} class="rounded border border-border bg-bg-surface px-2 py-1 text-sm">
-									<option value="">Default</option>
-									<option value="low">Fast</option>
-									<option value="high">Think deeper</option>
-								</select>
-							{/if}
-							<button type="submit" disabled={busy || (sending && !liveActive) || showHandoff || dictationActive || filesBusy || !text.trim()} class="rounded-lg bg-accent px-4 py-2 text-bg disabled:opacity-50">{pdfDraft.length ? "Send with excerpts" : editFrom === null ? "Send" : "Send edit"}</button>
-						</div>
-						{#if liveEnabled && !modelChoice?.local}<p class="text-xs text-text-muted">Talk to Chat sends finalized speech text to {modelChoice?.label ?? "NodeCode"}. Audio stays on your devices.</p>{/if}
-						<p class="text-xs text-text-muted">{pdfDraft.length ? "PDFs are stored on Conduit. Sending includes text excerpts from the selected pages." : modelChoice?.local ? "This model runs on your desktop." : "The selected provider receives the message, selected context, and any text you attach."}</p>
-					</form>
+							if (storageKey && editFrom === null) saveDraft(storageKey, value);
+						}}
+						onSend={send}
+						onStop={stop}
+						onEndEdit={endEdit}
+						onAttach={attach}
+						onRemoveAttachment={(index) =>
+							(attachments = attachments.filter((_, i) => i !== index))}
+						onOpenFiles={openFiles}
+						onUpdatePdfDraft={setPdfDraft}
+						onReviewPdfs={reviewPdfs}
+						onClosePdfReview={() => (pdfReview = null)}
+						onRedactSelection={redactSelection}
+						onRemoveReviewedPage={removeReviewedPage}
+						onToggleSearch={() => {
+							if (showSearch) resetSearch();
+							else showSearch = true;
+						}}
+						onSpeechStop={speech.stop}
+						onDictationTranscript={appendDictation}
+						onSpokenTranscript={sendSpoken}
+						onSpokenInterrupt={interruptSpoken}
+					/>
 				{:else}
 					<div class="grid flex-1 place-content-center p-6 text-center">
 						<h1 class="text-xl font-semibold">What can I help with?</h1>
-						<p class="mt-2 text-sm text-text-muted">Start a conversation or pick one from your inbox.</p>
+						<p class="mt-2 text-sm text-text-muted">
+							Start a conversation or pick one from your inbox.
+						</p>
+						<div class="mt-5 flex flex-col gap-2.5 md:hidden">
+							<button
+								type="button"
+								class="min-h-[44px] rounded-xl bg-accent px-4 py-2.5 text-sm font-medium text-bg disabled:opacity-50"
+								disabled={busy}
+								onclick={() => create(false)}
+							>
+								New chat
+							</button>
+							<button
+								type="button"
+								class="min-h-[44px] rounded-xl border border-border bg-bg-surface px-4 py-2.5 text-sm text-text disabled:opacity-50"
+								disabled={busy}
+								onclick={() => create(true)}
+							>
+								Temporary chat
+							</button>
+							<button
+								type="button"
+								class="min-h-[44px] rounded-xl px-4 py-2.5 text-sm text-text-muted underline"
+								onclick={() => (drawerOpen = true)}
+							>
+								Browse conversations
+							</button>
+						</div>
 					</div>
 				{/if}
+
 				<span class="sr-only" role="status">{feedback}</span>
-				{#if speech.state.error}<p class="px-4 pb-3 text-sm text-error" role="alert">{speech.state.error}</p>{/if}
-				{#if error || refreshError}<p class="px-4 pb-3 text-sm text-error" role="alert">{error || refreshError}</p>{/if}
+				{#if speech.state.error}
+					<p class="px-4 pb-3 text-sm text-error" role="alert">
+						{speech.state.error}
+					</p>
+				{/if}
+				{#if error || refreshError}
+					<p class="px-4 pb-3 text-sm text-error" role="alert">
+						{error || refreshError}
+					</p>
+				{/if}
 			</main>
 		</div>
 	{/if}
 </div>
 
 {#if filesOpen}
-	<ChatFilesPanel chatId={chat?.id} temporary={chat?.temporary ?? false} {ocrEnabled} selected={pdfDraft} initialPage={pdfPreview}
-		onChange={setPdfDraft} onClose={() => (filesOpen = false)} onBusy={(active) => (filesBusy = active)}
-		onDeleted={() => { if (chat) void reconcile(chat.id); }} />
+	<ChatFilesPanel
+		chatId={chat?.id}
+		temporary={chat?.temporary ?? false}
+		{ocrEnabled}
+		selected={pdfDraft}
+		initialPage={pdfPreview}
+		onChange={setPdfDraft}
+		onClose={() => (filesOpen = false)}
+		onBusy={(active) => (filesBusy = active)}
+		onDeleted={() => {
+			if (chat) void reconcile(chat.id);
+		}}
+	/>
 {/if}
