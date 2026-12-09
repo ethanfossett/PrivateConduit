@@ -22,7 +22,10 @@ export async function registerPushSubscription(
 ): Promise<boolean> {
 	const response = await fetch("/api/push/subscribe", {
 		method: "POST",
-		headers: { "Content-Type": "application/json" },
+		headers: {
+			"Content-Type": "application/json",
+			"X-Conduit-Request": "1",
+		},
 		body: JSON.stringify({ subscription: subscription.toJSON(), showDetails }),
 	});
 	return response.ok;

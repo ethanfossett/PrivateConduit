@@ -211,8 +211,8 @@ describe("Ticket 2.1 — HTTP Server PBT", () => {
 		});
 	});
 
-	describe("P5: CORS headers are set (AC6)", () => {
-		it("property: OPTIONS returns 204 with CORS headers", async () => {
+	describe("P5: CORS headers are omitted and cross-origin preflights rejected", () => {
+		it("property: OPTIONS returns 204 without Access-Control-Allow-Origin", async () => {
 			const port = getPort();
 			server = new RelayServer({ port, host: "127.0.0.1" });
 			await server.start();
@@ -221,7 +221,8 @@ describe("Ticket 2.1 — HTTP Server PBT", () => {
 				method: "OPTIONS",
 			});
 			expect(res.status).toBe(204);
-			expect(res.headers.get("access-control-allow-origin")).toBe("*");
+			expect(res.headers.get("access-control-allow-origin")).toBeNull();
+			expect(res.headers.get("access-control-allow-methods")).toBeNull();
 		});
 	});
 
@@ -690,17 +691,15 @@ describe("HTTPS Server Mode (8.5)", () => {
 			expect(res.status).toBe(200);
 		});
 
-		it("has CORS headers", async () => {
+		it("does not expose wildcard CORS headers", async () => {
 			const port = getPort();
 			server = new RelayServer({ port, host: "127.0.0.1" });
 			await server.start();
 
 			const res = await fetch(`http://127.0.0.1:${port}/info`);
-			expect(res.headers.get("access-control-allow-origin")).toBe("*");
-			expect(res.headers.get("access-control-allow-methods")).toContain("GET");
-			expect(res.headers.get("access-control-allow-headers")).toContain(
-				"Content-Type",
-			);
+			expect(res.headers.get("access-control-allow-origin")).toBeNull();
+			expect(res.headers.get("access-control-allow-methods")).toBeNull();
+			expect(res.headers.get("access-control-allow-headers")).toBeNull();
 		});
 	});
 

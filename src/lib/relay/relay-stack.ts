@@ -14,7 +14,7 @@ import { ServiceRegistry } from "../daemon/service-registry.js";
 import { formatErrorDetail } from "../errors.js";
 import { OpenCodeClient } from "../instance/opencode-client.js";
 import { createLogger, type Logger } from "../logger.js";
-import { getClientIp, parseCookies } from "../server/http-utils.js";
+import { isAllowedWsOrigin } from "../server/origin.js";
 import type { PushNotificationManager } from "../server/push.js";
 import { RelayServer } from "../server/server.js";
 import { WebSocketHandler } from "../server/ws-handler.js";
@@ -651,24 +651,17 @@ export async function createRelayStack(
 	// standalone WS connections bypassed PIN auth).
 
 	httpServer.on("upgrade", (req, socket, head) => {
-		// Auth check (mirrors server.ts private checkAuth)
+		// Origin check (CSWSH prevention — enforced in both Tailnet-only and PIN modes)
+		if (!isAllowedWsOrigin(req, server.isTls())) {
+			socket.destroy();
+			return;
+		}
+
+		// Auth check (delegates to RequestRouter so testing/production cookie names match)
 		const auth = server.getAuth();
-		if (auth.hasPin()) {
-			const cookies = parseCookies(req.headers.cookie ?? "");
-			const sessionCookie = cookies["relay_session"];
-			const cookieOk = sessionCookie
-				? auth.validateCookie(sessionCookie)
-				: false;
-			if (!cookieOk) {
-				const pinHeader = req.headers["x-relay-pin"];
-				const pinOk =
-					typeof pinHeader === "string" &&
-					auth.authenticate(pinHeader, getClientIp(req)).ok;
-				if (!pinOk) {
-					socket.destroy();
-					return;
-				}
-			}
+		if (auth.hasPin() && !server.getRouter().checkAuth(req)) {
+			socket.destroy();
+			return;
 		}
 
 		// Route /p/{slug}/ws → project relay

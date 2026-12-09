@@ -38,6 +38,7 @@ import {
 } from "../logger.js";
 import type { ProjectRelay } from "../relay/relay-stack.js";
 import { RequestRouter } from "../server/http-router.js";
+import { isAllowedWsOrigin } from "../server/origin.js";
 import type { PushNotificationManager } from "../server/push.js";
 import type { OpenCodeInstance, StoredProject } from "../types.js";
 import { generateSlug } from "../utils.js";
@@ -750,6 +751,14 @@ export class Daemon {
 		const wsServer = this.upgradeServer ?? this.httpServer;
 		// biome-ignore lint/style/noNonNullAssertion: safe — initialized by startHttpServer above
 		wsServer!.on("upgrade", async (req, socket, head) => {
+			if (!isAllowedWsOrigin(req, this.tlsEnabled)) {
+				this.log.warn(
+					{ origin: req.headers.origin, url: req.url },
+					"WS upgrade rejected: invalid origin",
+				);
+				socket.destroy();
+				return;
+			}
 			const match = req.url?.match(/^\/p\/([^/]+)\/ws(?:\?|$)/);
 			if (!match) {
 				this.log.debug(

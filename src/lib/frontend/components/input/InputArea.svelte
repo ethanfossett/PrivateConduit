@@ -506,7 +506,10 @@
 				try {
 					const response = await fetch("/api/stt", {
 						method: "POST",
-						headers: { "Content-Type": blob.type },
+						headers: {
+							"Content-Type": blob.type,
+							"X-Conduit-Local-Dictation": "1",
+						},
 						body: blob,
 					});
 					if (!response.ok)

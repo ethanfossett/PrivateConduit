@@ -266,7 +266,10 @@
 			}
 			const response = await fetch("/api/push/test", {
 				method: "POST",
-				headers: { "Content-Type": "application/json" },
+				headers: {
+					"Content-Type": "application/json",
+					"X-Conduit-Request": "1",
+				},
 				body: JSON.stringify({ endpoint: subscription.endpoint }),
 			});
 			pushTestStatus = response.ok
@@ -311,7 +314,14 @@
 					if (sub) {
 						const endpoint = sub.endpoint;
 						await sub.unsubscribe();
-						await fetch("/api/push/unsubscribe", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ endpoint }) });
+						await fetch("/api/push/unsubscribe", {
+							method: "POST",
+							headers: {
+								"Content-Type": "application/json",
+								"X-Conduit-Request": "1",
+							},
+							body: JSON.stringify({ endpoint }),
+						});
 					}
 				}
 			}

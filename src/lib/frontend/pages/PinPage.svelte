@@ -44,7 +44,10 @@
 		try {
 			const res = await fetch("/auth", {
 				method: "POST",
-				headers: { "Content-Type": "application/json" },
+				headers: {
+					"Content-Type": "application/json",
+					"X-Conduit-Request": "1",
+				},
 				body: JSON.stringify({ pin }),
 			});
 			const data = await res.json();

@@ -22,7 +22,9 @@ export class TestWsClient {
 	private openPromise: Promise<void>;
 
 	constructor(url: string) {
-		this.ws = new WebSocket(url);
+		const parsed = new URL(url);
+		const origin = `${parsed.protocol === "wss:" ? "https:" : "http:"}//${parsed.host}`;
+		this.ws = new WebSocket(url, { origin });
 
 		this.openPromise = new Promise<void>((resolve, reject) => {
 			this.ws.once("open", () => resolve());

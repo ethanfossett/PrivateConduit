@@ -22,7 +22,9 @@ describe("Integration: Error Handling", () => {
 
 	it("sending invalid JSON does not crash the server", async () => {
 		// Use a raw WebSocket to send non-JSON data
-		const rawWs = new WebSocket(`ws://127.0.0.1:${harness.relayPort}/ws`);
+		const rawWs = new WebSocket(`ws://127.0.0.1:${harness.relayPort}/ws`, {
+			origin: `http://127.0.0.1:${harness.relayPort}`,
+		});
 		await new Promise<void>((resolve, reject) => {
 			rawWs.once("open", resolve);
 			rawWs.once("error", reject);

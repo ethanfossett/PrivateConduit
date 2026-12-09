@@ -9,7 +9,7 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { createServer, type Server } from "node:http";
+import { createServer, request as httpRequest, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -60,6 +60,9 @@ function createTestServer(overrides: Partial<RequestRouterDeps> = {}): {
 		...(overrides.chat && { chat: overrides.chat }),
 		staticDir,
 		getProjects: overrides.getProjects ?? (() => projects),
+		...(overrides.removeProject != null && {
+			removeProject: overrides.removeProject,
+		}),
 		port,
 		isTls: overrides.isTls ?? false,
 		...(overrides.pushManager != null && {
@@ -154,54 +157,216 @@ describe("RequestRouter", () => {
 		}
 	});
 
-	// ─── CORS ────────────────────────────────────────────────────────────
+	// ─── CORS & Cross-Origin Boundary ───────────────────────────────────
 
-	describe("CORS headers", () => {
-		it("OPTIONS returns 204 with CORS headers", async () => {
+	describe("CORS and cross-origin boundary", () => {
+		it("OPTIONS returns 204 without CORS headers and rejects cross-origin preflights", async () => {
 			testServer = createTestServer();
 			await testServer.start();
 
-			const res = await fetch(testServer.url("/health"), {
+			const plain = await fetch(testServer.url("/health"), {
 				method: "OPTIONS",
 			});
-			expect(res.status).toBe(204);
-			expect(res.headers.get("access-control-allow-origin")).toBe("*");
-			expect(res.headers.get("access-control-allow-methods")).toContain("GET");
-			expect(res.headers.get("access-control-allow-headers")).toContain(
-				"X-Relay-Pin",
-			);
+			expect(plain.status).toBe(204);
+			expect(plain.headers.get("access-control-allow-origin")).toBeNull();
+			expect(plain.headers.get("access-control-allow-methods")).toBeNull();
+			expect(plain.headers.get("access-control-allow-headers")).toBeNull();
+			expect(plain.headers.get("vary")).toBe("Origin");
+
+			const cross = await fetch(testServer.url("/api/projects"), {
+				method: "OPTIONS",
+				headers: { Origin: "https://evil.example" },
+			});
+			expect(cross.status).toBe(403);
+			expect(cross.headers.get("access-control-allow-origin")).toBeNull();
 		});
 
-		it("all responses include CORS headers", async () => {
+		it("omits Access-Control-Allow-* headers on normal responses", async () => {
 			testServer = createTestServer();
 			await testServer.start();
 
 			const res = await fetch(testServer.url("/health"));
-			expect(res.headers.get("access-control-allow-origin")).toBe("*");
-			expect(res.headers.get("access-control-allow-methods")).toContain("GET");
+			expect(res.headers.get("access-control-allow-origin")).toBeNull();
+			expect(res.headers.get("access-control-allow-methods")).toBeNull();
+			expect(res.headers.get("vary")).toBe("Origin");
+		});
+
+		it("blocks cross-origin and cross-port API reads and mutations in Tailnet-only mode", async () => {
+			const removed: string[] = [];
+			testServer = createTestServer({
+				staticDir: sharedStaticDir,
+				getProjects: () => [
+					{ slug: "app", directory: "/tmp/app", title: "App" },
+				],
+				removeProject: async (slug) => {
+					removed.push(slug);
+				},
+			});
+			await testServer.start();
+
+			// Cross-origin GET blocked
+			expect(
+				(
+					await fetch(testServer.url("/api/projects"), {
+						headers: { Origin: "https://evil.example" },
+					})
+				).status,
+			).toBe(403);
+
+			// Null origin blocked
+			expect(
+				(
+					await fetch(testServer.url("/api/projects"), {
+						headers: { Origin: "null" },
+					})
+				).status,
+			).toBe(403);
+
+			// Same-site different port blocked
+			expect(
+				(
+					await fetch(testServer.url("/api/projects"), {
+						headers: {
+							Origin: "http://127.0.0.1:9999",
+							"Sec-Fetch-Site": "same-site",
+						},
+					})
+				).status,
+			).toBe(403);
+
+			// Cross-site Sec-Fetch-Site API read blocked even without Origin
+			expect(
+				(
+					await fetch(testServer.url("/api/projects"), {
+						headers: {
+							"Sec-Fetch-Site": "cross-site",
+							"Sec-Fetch-Mode": "cors",
+						},
+					})
+				).status,
+			).toBe(403);
+
+			// Cross-site top-level GET navigation to SPA page is allowed
+			// (use node:http so undici fetch does not overwrite Sec-Fetch-Mode to "cors")
+			const navStatus = await new Promise<number>((resolve, reject) => {
+				const req = httpRequest(
+					testServer.url("/setup"),
+					{
+						method: "GET",
+						headers: {
+							"Sec-Fetch-Site": "cross-site",
+							"Sec-Fetch-Mode": "navigate",
+						},
+					},
+					(res) => {
+						res.resume();
+						resolve(res.statusCode ?? 0);
+					},
+				);
+				req.on("error", reject);
+				req.end();
+			});
+			expect(navStatus).toBe(200);
+
+			// Browser mutation on same origin WITHOUT X-Conduit-Request header is blocked
+			const missingHeader = await fetch(testServer.url("/api/projects/app"), {
+				method: "DELETE",
+				headers: {
+					Origin: testServer.url(""),
+					"Sec-Fetch-Site": "same-origin",
+				},
+			});
+			expect(missingHeader.status).toBe(403);
+			expect(removed).toEqual([]);
+
+			// Browser mutation on same origin WITH X-Conduit-Request: 1 succeeds
+			const allowed = await fetch(testServer.url("/api/projects/app"), {
+				method: "DELETE",
+				headers: {
+					Origin: testServer.url(""),
+					"Sec-Fetch-Site": "same-origin",
+					"X-Conduit-Request": "1",
+				},
+			});
+			expect(allowed.status).toBe(200);
+			expect(removed).toEqual(["app"]);
+		});
+
+		it("supports Tailscale Serve forwarded HTTPS origins and sets Secure cookie flag", async () => {
+			const auth = new AuthManager({
+				statePath: join(sharedStaticDir, "auth-tailnet-test.json"),
+			});
+			auth.setPin("123456");
+			testServer = createTestServer({ auth, isTls: false });
+			await testServer.start();
+
+			// Plain HTTP does not set Secure flag
+			const plainAuth = await fetch(testServer.url("/auth"), {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ pin: "123456" }),
+			});
+			expect(plainAuth.status).toBe(200);
+			expect(plainAuth.headers.get("set-cookie")).not.toContain("; Secure");
+
+			// Behind Tailscale Serve loopback proxy (X-Forwarded-Proto: https + X-Forwarded-Host)
+			const proxiedAuth = await fetch(testServer.url("/auth"), {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					Origin: "https://desktop.example.ts.net:8457",
+					"Sec-Fetch-Site": "same-origin",
+					"X-Forwarded-Proto": "https",
+					"X-Forwarded-Host": "desktop.example.ts.net:8457",
+					"X-Conduit-Request": "1",
+				},
+				body: JSON.stringify({ pin: "123456" }),
+			});
+			expect(proxiedAuth.status).toBe(200);
+			expect(proxiedAuth.headers.get("set-cookie")).toContain("; Secure");
+
+			// Mismatched origin against X-Forwarded-Host is rejected
+			const wrongProxied = await fetch(testServer.url("/api/auth/status"), {
+				headers: {
+					Origin: "https://other.example.ts.net:8457",
+					"X-Forwarded-Proto": "https",
+					"X-Forwarded-Host": "desktop.example.ts.net:8457",
+				},
+			});
+			expect(wrongProxied.status).toBe(403);
+		});
+
+		it("sets Secure cookie flag when router isTls is true", async () => {
+			const auth = new AuthManager({
+				statePath: join(sharedStaticDir, "auth-tls-test.json"),
+			});
+			auth.setPin("123456");
+			testServer = createTestServer({ auth, isTls: true });
+			await testServer.start();
+
+			const res = await fetch(testServer.url("/auth"), {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ pin: "123456" }),
+			});
+			expect(res.status).toBe(200);
+			expect(res.headers.get("set-cookie")).toContain("; Secure");
 		});
 	});
 
 	// ─── Info endpoint ───────────────────────────────────────────────────
 
 	describe("/info endpoint", () => {
-		it("returns version JSON", async () => {
+		it("returns version JSON without wildcard CORS headers", async () => {
 			testServer = createTestServer();
 			await testServer.start();
 
 			const res = await fetch(testServer.url("/info"));
 			expect(res.status).toBe(200);
+			expect(res.headers.get("access-control-allow-origin")).toBeNull();
 			const body = (await res.json()) as { version: string };
 			expect(body.version).toBeDefined();
 			expect(typeof body.version).toBe("string");
-		});
-
-		it("has CORS headers", async () => {
-			testServer = createTestServer();
-			await testServer.start();
-
-			const res = await fetch(testServer.url("/info"));
-			expect(res.headers.get("access-control-allow-origin")).toBe("*");
 		});
 	});
 
@@ -764,12 +929,12 @@ describe("RequestRouter", () => {
 			expect(body.bundled["claude"]!.variant).toBe("dark");
 		});
 
-		it("includes CORS headers", async () => {
+		it("does not expose wildcard CORS headers", async () => {
 			testServer = createTestServer();
 			await testServer.start();
 
 			const res = await fetch(testServer.url("/api/themes"));
-			expect(res.headers.get("access-control-allow-origin")).toBe("*");
+			expect(res.headers.get("access-control-allow-origin")).toBeNull();
 		});
 	});
 
@@ -1277,7 +1442,7 @@ describe("durable Chat turns and inbox", () => {
 	});
 });
 
-it("keeps Chat dictation on loopback even when the configured endpoint redirects", async () => {
+it("unconditionally enforces loopback, redirect block, no-store, and sanitized errors on /api/stt", async () => {
 	let forwarded = 0;
 	const upstream = createServer((req, res) => {
 		if (req.url === "/redirect") {
@@ -1296,12 +1461,12 @@ it("keeps Chat dictation on loopback even when the configured endpoint redirects
 	const app = createTestServer();
 	await app.start();
 	try {
+		// Deliberately omit X-Conduit-Local-Dictation header to prove protections are unconditional
 		const transcribe = () =>
 			fetch(app.url("/api/stt"), {
 				method: "POST",
 				headers: {
 					"Content-Type": "audio/mp4",
-					"X-Conduit-Local-Dictation": "1",
 				},
 				body: "test audio",
 			});
@@ -1310,9 +1475,27 @@ it("keeps Chat dictation on loopback even when the configured endpoint redirects
 		expect(denied.status).toBe(503);
 		expect(denied.headers.get("Cache-Control")).toBe("no-store");
 		expect(denied.headers.get("Access-Control-Allow-Origin")).toBeNull();
+		expect(await denied.json()).toEqual({
+			error: {
+				code: "STT_UNAVAILABLE",
+				message: "Local dictation is unavailable.",
+			},
+		});
 
 		vi.stubEnv("CONDUIT_STT_URL", `http://127.0.0.1:${address.port}/redirect`);
-		expect((await transcribe()).status).toBe(503);
+		const redirected = await transcribe();
+		expect(redirected.status).toBe(503);
+		expect(redirected.headers.get("Cache-Control")).toBe("no-store");
+		expect(forwarded).toBe(0);
+
+		// Oversized audio (> 8 MiB) rejected unconditionally
+		vi.stubEnv("CONDUIT_STT_URL", `http://127.0.0.1:${address.port}/inference`);
+		const oversized = await fetch(app.url("/api/stt"), {
+			method: "POST",
+			headers: { "Content-Type": "audio/webm" },
+			body: Buffer.alloc(8 * 1024 * 1024 + 16, 1),
+		}).catch(() => undefined);
+		if (oversized) expect(oversized.status).toBe(503);
 		expect(forwarded).toBe(0);
 	} finally {
 		vi.unstubAllEnvs();

@@ -2,6 +2,7 @@
 // Pure helper functions used by both RelayServer (server.ts) and Daemon (daemon.ts).
 
 import type { IncomingMessage } from "node:http";
+import { firstHeaderValue, isLoopbackAddress } from "./origin.js";
 
 /** Read the full body of an incoming HTTP request as a UTF-8 string. */
 export function readBody(req: IncomingMessage): Promise<string> {
@@ -35,12 +36,14 @@ export function readRawBody(
 	});
 }
 
-/** Extract client IP from X-Forwarded-For header or socket address. */
+/** Extract client IP, trusting X-Forwarded-For only from a loopback reverse proxy. */
 export function getClientIp(req: IncomingMessage): string {
-	const forwarded = req.headers["x-forwarded-for"];
-	if (typeof forwarded === "string")
-		return (forwarded.split(",")[0] ?? "").trim();
-	return req.socket.remoteAddress ?? "unknown";
+	const remote = req.socket?.remoteAddress;
+	if (isLoopbackAddress(remote)) {
+		const forwarded = firstHeaderValue(req.headers["x-forwarded-for"]);
+		if (forwarded) return forwarded;
+	}
+	return remote ?? "unknown";
 }
 
 /** Parse a Cookie header string into key-value pairs. */

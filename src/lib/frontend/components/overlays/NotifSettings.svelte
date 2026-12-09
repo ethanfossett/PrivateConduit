@@ -123,7 +123,10 @@
 						await sub.unsubscribe();
 						await fetch("/api/push/unsubscribe", {
 							method: "POST",
-							headers: { "Content-Type": "application/json" },
+							headers: {
+								"Content-Type": "application/json",
+								"X-Conduit-Request": "1",
+							},
 							body: JSON.stringify({ endpoint }),
 						});
 					}

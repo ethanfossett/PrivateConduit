@@ -85,7 +85,7 @@
 		try {
 			const res = await fetch(
 				`/api/projects/${encodeURIComponent(slug)}`,
-				{ method: "DELETE" },
+				{ method: "DELETE", headers: { "X-Conduit-Request": "1" } },
 			);
 			if (res.ok) {
 				await fetchProjects();

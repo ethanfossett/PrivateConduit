@@ -22,7 +22,9 @@ export async function switchModelViaWs(
 	providerId: string,
 ): Promise<void> {
 	return new Promise<void>((resolve, reject) => {
-		const ws = new WebSocket(`ws://127.0.0.1:${relayPort}/ws`);
+		const ws = new WebSocket(`ws://127.0.0.1:${relayPort}/ws`, {
+			origin: `http://127.0.0.1:${relayPort}`,
+		});
 		const timer = setTimeout(() => {
 			ws.close();
 			reject(new Error("Timeout switching model"));

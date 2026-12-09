@@ -31,6 +31,11 @@ import {
 	readBody,
 	readRawBody,
 } from "./http-utils.js";
+import {
+	firstHeaderValue,
+	isHttpsRequest,
+	isSameOriginHeader,
+} from "./origin.js";
 import type { PushNotificationManager } from "./push.js";
 import { serveStaticFile, tryServeStatic } from "./static-files.js";
 
@@ -173,27 +178,105 @@ export class RequestRouter {
 		const pathname = url.pathname;
 		const isChatApi =
 			pathname === "/api/chat" || pathname.startsWith("/api/chat/");
-		const isChatDictation =
-			pathname === "/api/stt" &&
-			req.headers["x-conduit-local-dictation"] === "1";
+		const isProjectApiRoute = /^\/p\/[^/]+\/api\//.test(pathname);
+		const isApiRoute = pathname.startsWith("/api/") || isProjectApiRoute;
 
 		try {
-			// Chat and Chat dictation are same-origin.
-			if (!isChatApi && !isChatDictation)
-				res.setHeader("Access-Control-Allow-Origin", "*");
-			res.setHeader(
-				"Access-Control-Allow-Methods",
-				"GET, POST, PATCH, DELETE, OPTIONS",
-			);
-			res.setHeader(
-				"Access-Control-Allow-Headers",
-				"Content-Type, Authorization, X-Relay-Pin",
-			);
+			res.setHeader("Vary", "Origin");
 
 			if (req.method === "OPTIONS") {
+				if (
+					req.headers.origin !== undefined &&
+					!isSameOriginHeader(req, this.isTls)
+				) {
+					res.writeHead(403, { "Content-Type": "application/json" });
+					res.end(
+						JSON.stringify({
+							error: {
+								code: "FORBIDDEN",
+								message: "Cross-origin request rejected",
+							},
+						} satisfies ApiError),
+					);
+					return;
+				}
 				res.writeHead(204);
 				res.end();
 				return;
+			}
+
+			// ─── Cross-origin / Fetch-Metadata / CSRF boundary ───────────
+			const hasOrigin = req.headers.origin !== undefined;
+			const secFetchSite = firstHeaderValue(
+				req.headers["sec-fetch-site"],
+			)?.toLowerCase();
+			const secFetchMode = firstHeaderValue(
+				req.headers["sec-fetch-mode"],
+			)?.toLowerCase();
+			const isSafeMethod = req.method === "GET" || req.method === "HEAD";
+
+			// Rule A: Reject any request carrying a non-same-origin Origin header.
+			if (hasOrigin && !isSameOriginHeader(req, this.isTls)) {
+				res.writeHead(403, { "Content-Type": "application/json" });
+				res.end(
+					JSON.stringify({
+						error: {
+							code: "FORBIDDEN",
+							message: "Cross-origin request rejected",
+						},
+					} satisfies ApiError),
+				);
+				return;
+			}
+
+			// Rule B: Enforce Sec-Fetch-Site when present (reject cross-site and
+			// same-site cross-port requests; allow only safe top-level navigations
+			// to non-API pages).
+			if (
+				secFetchSite !== undefined &&
+				secFetchSite !== "same-origin" &&
+				secFetchSite !== "none"
+			) {
+				const allowCrossOriginNavigation =
+					isSafeMethod && secFetchMode === "navigate" && !isApiRoute;
+				if (!allowCrossOriginNavigation) {
+					res.writeHead(403, { "Content-Type": "application/json" });
+					res.end(
+						JSON.stringify({
+							error: {
+								code: "FORBIDDEN",
+								message: "Cross-origin request rejected",
+							},
+						} satisfies ApiError),
+					);
+					return;
+				}
+			}
+
+			// Rule C: Require an explicit custom header on browser state-changing
+			// requests as CSRF defense-in-depth (works in both Tailnet-only and PIN
+			// modes without breaking non-browser CLI / smoke-check requests).
+			if (!isSafeMethod && (hasOrigin || secFetchSite !== undefined)) {
+				const hasRequiredHeader = isChatApi
+					? req.headers["x-conduit-chat"] === "1"
+					: /^\/api\/code\/[^/]+\/worktree$/.test(pathname)
+						? req.headers["x-conduit-workstation"] === "1"
+						: pathname === "/api/stt"
+							? req.headers["x-conduit-local-dictation"] === "1" ||
+								req.headers["x-conduit-request"] === "1"
+							: req.headers["x-conduit-request"] === "1";
+				if (!hasRequiredHeader) {
+					res.writeHead(403, { "Content-Type": "application/json" });
+					res.end(
+						JSON.stringify({
+							error: {
+								code: "FORBIDDEN",
+								message: "Same-origin request header required",
+							},
+						} satisfies ApiError),
+					);
+					return;
+				}
 			}
 
 			// ─── Auth endpoint (always accessible) ──────────────────────
@@ -222,7 +305,6 @@ export class RequestRouter {
 				if (!authed) {
 					const isExempt = this.authExemptPaths.includes(pathname);
 					if (!isExempt) {
-						const isProjectApiRoute = /^\/p\/[^/]+\/api\//.test(pathname);
 						const isBrowserRoute =
 							!isProjectApiRoute &&
 							(pathname === "/" ||
@@ -231,8 +313,6 @@ export class RequestRouter {
 								pathname === "/chat" ||
 								pathname === "/chat/" ||
 								pathname.startsWith("/p/"));
-						const isApiRoute =
-							pathname.startsWith("/api/") || isProjectApiRoute;
 						const hasPinHeader = req.headers["x-relay-pin"] !== undefined;
 
 						if (isApiRoute || hasPinHeader) {
@@ -611,9 +691,10 @@ export class RequestRouter {
 		// shape, inconsistent with the standard { error: { code, message } } used elsewhere.
 		// Unifying requires a breaking API change. Track in a future API versioning pass.
 		if (result.ok) {
+			const secureAttr = isHttpsRequest(req, this.isTls) ? "; Secure" : "";
 			res.writeHead(200, {
 				"Content-Type": "application/json",
-				"Set-Cookie": `${this.sessionCookieName}=${result.cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400`,
+				"Set-Cookie": `${this.sessionCookieName}=${result.cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400${secureAttr}`,
 			});
 			res.end(JSON.stringify({ ok: true } satisfies AuthResponse));
 		} else if (result.locked) {
@@ -645,28 +726,22 @@ export class RequestRouter {
 	): Promise<boolean> {
 		if (pathname !== "/api/stt" || req.method !== "POST") return false;
 
-		const localOnly = req.headers["x-conduit-local-dictation"] === "1";
 		const sttUrl =
 			process.env["CONDUIT_STT_URL"] ?? "http://127.0.0.1:8178/inference";
-		if (localOnly) res.setHeader("Cache-Control", "no-store");
+		res.setHeader("Cache-Control", "no-store");
 		try {
 			const endpoint = new URL(sttUrl);
-			if (localOnly) {
-				// A Chat recording must stay on this host, including redirects.
-				if (endpoint.hostname === "localhost") endpoint.hostname = "127.0.0.1";
-				if (
-					!["127.0.0.1", "[::1]"].includes(endpoint.hostname) ||
-					!["http:", "https:"].includes(endpoint.protocol) ||
-					endpoint.username ||
-					endpoint.password
-				) {
-					throw new Error("Local dictation is unavailable.");
-				}
+			// Dictation recordings must stay on this host, including redirects.
+			if (endpoint.hostname === "localhost") endpoint.hostname = "127.0.0.1";
+			if (
+				!["127.0.0.1", "[::1]"].includes(endpoint.hostname) ||
+				!["http:", "https:"].includes(endpoint.protocol) ||
+				endpoint.username ||
+				endpoint.password
+			) {
+				throw new Error("Local dictation is unavailable.");
 			}
-			const audio = await readRawBody(
-				req,
-				localOnly ? 8 * 1024 * 1024 : undefined,
-			);
+			const audio = await readRawBody(req, 8 * 1024 * 1024);
 			if (audio.length === 0) {
 				res.writeHead(400, { "Content-Type": "application/json" });
 				res.end(
@@ -702,36 +777,32 @@ export class RequestRouter {
 			const controller = new AbortController();
 			const timer = setTimeout(() => controller.abort(), 120_000);
 			const onClose = () => controller.abort();
-			if (localOnly) res.once("close", onClose);
+			res.once("close", onClose);
 			let payload: { text?: string };
 			try {
 				const upstream = await fetch(endpoint, {
 					method: "POST",
 					body: form,
 					signal: controller.signal,
-					...(localOnly && { redirect: "error" }),
+					redirect: "error",
 				});
 				if (!upstream.ok)
 					throw new Error(`stt server responded ${upstream.status}`);
 				payload = (await upstream.json()) as { text?: string };
 			} finally {
 				clearTimeout(timer);
-				if (localOnly) res.off("close", onClose);
+				res.off("close", onClose);
 			}
 			res.writeHead(200, { "Content-Type": "application/json" });
 			res.end(JSON.stringify({ text: (payload.text ?? "").trim() }));
-		} catch (error) {
+		} catch {
 			if (res.destroyed) return true;
 			res.writeHead(503, { "Content-Type": "application/json" });
 			res.end(
 				JSON.stringify({
 					error: {
 						code: "STT_UNAVAILABLE",
-						message: localOnly
-							? "Local dictation is unavailable."
-							: error instanceof Error
-								? error.message
-								: "Speech-to-text failed",
+						message: "Local dictation is unavailable.",
 					},
 				} satisfies ApiError),
 			);

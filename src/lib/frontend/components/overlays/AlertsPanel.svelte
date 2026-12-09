@@ -63,7 +63,10 @@
 		clearing = true;
 		historyError = "";
 		try {
-			const response = await fetch("/api/push/history", { method: "DELETE" });
+			const response = await fetch("/api/push/history", {
+				method: "DELETE",
+				headers: { "X-Conduit-Request": "1" },
+			});
 			if (!response.ok) throw new Error("Could not clear alerts");
 			entries = [];
 			confirmClear = false;
