@@ -5,10 +5,12 @@ import {
 	readFile,
 	rename,
 	rm,
+	stat,
 	writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
 import { ChatError } from "./errors.js";
+import { AsyncMutex, KeyedLock } from "./locks.js";
 import {
 	extractPdf,
 	pdfAvailable,
@@ -31,19 +33,108 @@ interface DocumentRecord extends ChatFile {
 	ocrPages?: number[];
 }
 
+interface FileFingerprint {
+	ino: bigint;
+	mtimeNs: bigint;
+	size: bigint;
+}
+
+interface FileIndexEntry {
+	fingerprint: FileFingerprint;
+	record: DocumentRecord;
+	nameLower: string;
+	pagesLower: string[];
+}
+
+export interface ChatFilesOptions {
+	warn?: (message: string, detail?: unknown) => void;
+}
+
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 256 * 1024 * 1024;
 const MAX_TEMP_BYTES = 32 * 1024 * 1024;
 const MAX_FILES = 100;
+const RECONCILE_BATCH_SIZE = 16;
+const FILE_ID_PATTERN = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const FILE_DIR_PATTERN = /^[a-f0-9-]{36}$/;
+
+function sameFingerprint(a: FileFingerprint, b: FileFingerprint): boolean {
+	return a.ino === b.ino && a.mtimeNs === b.mtimeNs && a.size === b.size;
+}
+
+function toFingerprint(st: {
+	ino: bigint;
+	mtimeNs: bigint;
+	size: bigint;
+}): FileFingerprint {
+	return { ino: st.ino, mtimeNs: st.mtimeNs, size: st.size };
+}
+
+function cloneRecord(record: DocumentRecord): DocumentRecord {
+	return {
+		...record,
+		text: [...record.text],
+		...(record.ocrPages && { ocrPages: [...record.ocrPages] }),
+	};
+}
+
+function buildFileIndexEntry(
+	record: DocumentRecord,
+	fingerprint: FileFingerprint,
+): FileIndexEntry {
+	return {
+		fingerprint,
+		record: cloneRecord(record),
+		nameLower: record.name.toLowerCase(),
+		pagesLower: record.text.map((page) => page.toLowerCase()),
+	};
+}
+
+function isValidDocumentRecord(value: unknown): value is DocumentRecord {
+	if (value === null || typeof value !== "object" || Array.isArray(value)) {
+		return false;
+	}
+	const record = value as Record<string, unknown>;
+	return (
+		typeof record["id"] === "string" &&
+		FILE_ID_PATTERN.test(record["id"]) &&
+		typeof record["owner"] === "string" &&
+		typeof record["name"] === "string" &&
+		typeof record["size"] === "number" &&
+		Number.isFinite(record["size"]) &&
+		typeof record["pages"] === "number" &&
+		Number.isInteger(record["pages"]) &&
+		typeof record["textPages"] === "number" &&
+		Number.isInteger(record["textPages"]) &&
+		typeof record["saved"] === "boolean" &&
+		typeof record["temporary"] === "boolean" &&
+		Array.isArray(record["text"])
+	);
+}
 
 export class ChatFiles {
 	private readonly temporary = new Map<
 		string,
 		{ record: DocumentRecord; bytes: Buffer }
 	>();
-	private writing = false;
+	private readonly fileLocks = new KeyedLock<string>();
+	private readonly quotaLock = new AsyncMutex();
+	private readonly fileIndex = new Map<string, FileIndexEntry>();
+	private readonly corrupt = new Map<string, FileFingerprint>();
+	private readonly mutationEpoch = new Map<string, number>();
+	private reconcilePromise: Promise<void> | null = null;
+	private readonly warn: (message: string, detail?: unknown) => void;
 
-	constructor(private readonly directory: string) {}
+	constructor(
+		private readonly directory: string,
+		options?: ChatFilesOptions,
+	) {
+		this.warn =
+			options?.warn ??
+			((message, detail) => {
+				console.warn(message, detail);
+			});
+	}
 
 	get enabled() {
 		return pdfAvailable();
@@ -53,53 +144,211 @@ export class ChatFiles {
 		return pdfOcrAvailable();
 	}
 
+	private bumpEpoch(id: string): number {
+		const next = (this.mutationEpoch.get(id) ?? 0) + 1;
+		this.mutationEpoch.set(id, next);
+		return next;
+	}
+
+	private evict(id: string): void {
+		this.fileIndex.delete(id);
+		this.corrupt.delete(id);
+	}
+
 	private async writeMetadata(record: DocumentRecord) {
 		const folder = this.path(record.id);
+		const target = join(folder, "metadata.json");
 		const staging = join(folder, `.metadata-${randomUUID()}`);
+		const serialized = JSON.stringify(record);
 		try {
-			await writeFile(staging, JSON.stringify(record), { mode: 0o600 });
-			await rename(staging, join(folder, "metadata.json"));
+			await writeFile(staging, serialized, { mode: 0o600 });
+			await rename(staging, target);
 		} finally {
 			await rm(staging, { force: true });
+		}
+		this.bumpEpoch(record.id);
+		try {
+			const st = await stat(target, { bigint: true });
+			this.corrupt.delete(record.id);
+			this.fileIndex.set(
+				record.id,
+				buildFileIndexEntry(record, toFingerprint(st)),
+			);
+		} catch {
+			this.evict(record.id);
 		}
 	}
 
 	private path(id: string) {
-		if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id))
-			throw new ChatError(404, "PDF not found.");
+		if (!FILE_ID_PATTERN.test(id)) throw new ChatError(404, "PDF not found.");
 		return join(this.directory, id);
 	}
 
 	private async record(id: string): Promise<DocumentRecord> {
 		const temporary = this.temporary.get(id);
-		if (temporary) return temporary.record;
+		if (temporary) return cloneRecord(temporary.record);
+		const metadataPath = join(this.path(id), "metadata.json");
+		let st: { ino: bigint; mtimeNs: bigint; size: bigint };
 		try {
-			return JSON.parse(
-				await readFile(join(this.path(id), "metadata.json"), "utf8"),
-			) as DocumentRecord;
+			st = await stat(metadataPath, { bigint: true });
 		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === "ENOENT")
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+				this.evict(id);
 				throw new ChatError(404, "PDF not found.");
+			}
 			throw error;
 		}
+		const fingerprint = toFingerprint(st);
+		const cached = this.fileIndex.get(id);
+		if (cached && sameFingerprint(cached.fingerprint, fingerprint)) {
+			return cloneRecord(cached.record);
+		}
+
+		let raw: string;
+		try {
+			raw = await readFile(metadataPath, "utf8");
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+				this.evict(id);
+				throw new ChatError(404, "PDF not found.");
+			}
+			throw error;
+		}
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(raw);
+		} catch {
+			throw new ChatError(500, "PDF metadata is unreadable.");
+		}
+		if (!isValidDocumentRecord(parsed)) {
+			throw new ChatError(500, "PDF metadata is unreadable.");
+		}
+		this.corrupt.delete(id);
+		this.fileIndex.set(id, buildFileIndexEntry(parsed, fingerprint));
+		return cloneRecord(parsed);
 	}
 
-	private async records() {
+	private async reconcileIndex(): Promise<void> {
+		if (this.reconcilePromise) {
+			return this.reconcilePromise;
+		}
+		const run = this.doReconcileIndex().finally(() => {
+			if (this.reconcilePromise === run) {
+				this.reconcilePromise = null;
+			}
+		});
+		this.reconcilePromise = run;
+		return run;
+	}
+
+	private async doReconcileIndex(): Promise<void> {
 		const names = await readdir(this.directory).catch(
 			(error: NodeJS.ErrnoException) => {
-				if (error.code === "ENOENT") return [];
+				if (error.code === "ENOENT") return null;
 				throw error;
 			},
 		);
-		const records: DocumentRecord[] = [];
-		for (const id of names.filter((name) => /^[a-f0-9-]{36}$/.test(name))) {
-			try {
-				records.push(await this.record(id));
-			} catch (error) {
-				if (!(error instanceof ChatError && error.status === 404)) throw error;
+		if (names === null) {
+			this.fileIndex.clear();
+			this.corrupt.clear();
+			return;
+		}
+
+		const presentIds = new Set<string>();
+		const ids: string[] = [];
+		for (const name of names) {
+			if (!FILE_DIR_PATTERN.test(name)) continue;
+			presentIds.add(name);
+			ids.push(name);
+		}
+
+		for (const id of [...this.fileIndex.keys()]) {
+			if (!presentIds.has(id)) {
+				this.fileIndex.delete(id);
 			}
 		}
-		return records;
+		for (const id of [...this.corrupt.keys()]) {
+			if (!presentIds.has(id)) {
+				this.corrupt.delete(id);
+			}
+		}
+
+		for (let offset = 0; offset < ids.length; offset += RECONCILE_BATCH_SIZE) {
+			const batch = ids.slice(offset, offset + RECONCILE_BATCH_SIZE);
+			await Promise.all(batch.map((id) => this.reconcileEntry(id)));
+		}
+	}
+
+	private async reconcileEntry(id: string): Promise<void> {
+		const epochBefore = this.mutationEpoch.get(id) ?? 0;
+		const metadataPath = join(this.directory, id, "metadata.json");
+		let st: { ino: bigint; mtimeNs: bigint; size: bigint };
+		try {
+			st = await stat(metadataPath, { bigint: true });
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+				if ((this.mutationEpoch.get(id) ?? 0) === epochBefore) {
+					this.evict(id);
+				}
+				return;
+			}
+			throw error;
+		}
+		const fingerprint = toFingerprint(st);
+		const existing = this.fileIndex.get(id);
+		if (existing && sameFingerprint(existing.fingerprint, fingerprint)) {
+			return;
+		}
+		const knownCorrupt = this.corrupt.get(id);
+		if (knownCorrupt && sameFingerprint(knownCorrupt, fingerprint)) {
+			return;
+		}
+
+		let raw: string;
+		try {
+			raw = await readFile(metadataPath, "utf8");
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+				if ((this.mutationEpoch.get(id) ?? 0) === epochBefore) {
+					this.evict(id);
+				}
+				return;
+			}
+			throw error;
+		}
+
+		if ((this.mutationEpoch.get(id) ?? 0) !== epochBefore) {
+			return;
+		}
+
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(raw);
+		} catch (error) {
+			this.fileIndex.delete(id);
+			this.corrupt.set(id, fingerprint);
+			this.warn(
+				`Skipping corrupt PDF metadata file ${id}/metadata.json`,
+				error,
+			);
+			return;
+		}
+		if (!isValidDocumentRecord(parsed)) {
+			this.fileIndex.delete(id);
+			this.corrupt.set(id, fingerprint);
+			this.warn(
+				`Skipping invalid PDF metadata file ${id}/metadata.json`,
+				"Schema validation failed",
+			);
+			return;
+		}
+
+		if ((this.mutationEpoch.get(id) ?? 0) !== epochBefore) {
+			return;
+		}
+
+		this.corrupt.delete(id);
+		this.fileIndex.set(id, buildFileIndexEntry(parsed, fingerprint));
 	}
 
 	private summary({
@@ -124,6 +373,22 @@ export class ChatFiles {
 		};
 	}
 
+	private checkQuota(temporary: boolean, incomingSize: number): void {
+		const records = temporary
+			? [...this.temporary.values()].map(({ record }) => record)
+			: [...this.fileIndex.values()].map(({ record }) => record);
+		const used = records.reduce((bytes, file) => bytes + file.size, 0);
+		if (
+			records.length >= MAX_FILES ||
+			used + incomingSize > (temporary ? MAX_TEMP_BYTES : MAX_TOTAL_BYTES)
+		) {
+			throw new ChatError(
+				429,
+				"File storage is full. Delete files before uploading more.",
+			);
+		}
+	}
+
 	async upload(
 		owner: string,
 		name: string,
@@ -134,26 +399,22 @@ export class ChatFiles {
 			throw new ChatError(503, "PDF tools are unavailable on this server.");
 		if (!data.length || data.length > MAX_FILE_BYTES)
 			throw new ChatError(413, "Choose a PDF of up to 10 MB.");
-		if (this.writing)
-			throw new ChatError(
-				429,
-				"Another PDF is being uploaded. Try again shortly.",
-			);
-		this.writing = true;
-		try {
-			const records = temporary
-				? [...this.temporary.values()].map(({ record }) => record)
-				: await this.records();
-			const used = records.reduce((bytes, file) => bytes + file.size, 0);
-			if (
-				records.length >= MAX_FILES ||
-				used + data.length > (temporary ? MAX_TEMP_BYTES : MAX_TOTAL_BYTES)
-			)
-				throw new ChatError(
-					429,
-					"File storage is full. Delete files before uploading more.",
-				);
-			const text = await extractPdf(data);
+
+		// Fast-path quota pre-check before spending CPU on PDF text extraction
+		if (!temporary) {
+			await this.reconcileIndex();
+		}
+		this.checkQuota(temporary, data.length);
+
+		// Run PDF extraction unlocked so concurrent reads/uploads are not blocked
+		const text = await extractPdf(data);
+
+		return this.quotaLock.withLock(async () => {
+			if (!temporary) {
+				await this.reconcileIndex();
+			}
+			this.checkQuota(temporary, data.length);
+
 			const record: DocumentRecord = {
 				id: randomUUID(),
 				owner,
@@ -171,6 +432,7 @@ export class ChatFiles {
 			} else {
 				await mkdir(this.directory, { recursive: true, mode: 0o700 });
 				const staging = join(this.directory, `.upload-${record.id}`);
+				const targetDir = this.path(record.id);
 				await mkdir(staging, { mode: 0o700 });
 				try {
 					await writeFile(join(staging, "original.pdf"), data, { mode: 0o600 });
@@ -179,30 +441,42 @@ export class ChatFiles {
 						JSON.stringify(record),
 						{ mode: 0o600 },
 					);
-					await rename(staging, this.path(record.id));
+					await rename(staging, targetDir);
 				} finally {
 					await rm(staging, { recursive: true, force: true });
 				}
+				this.bumpEpoch(record.id);
+				try {
+					const st = await stat(join(targetDir, "metadata.json"), {
+						bigint: true,
+					});
+					this.corrupt.delete(record.id);
+					this.fileIndex.set(
+						record.id,
+						buildFileIndexEntry(record, toFingerprint(st)),
+					);
+				} catch {
+					this.evict(record.id);
+				}
 			}
 			return this.summary(record);
-		} finally {
-			this.writing = false;
-		}
+		});
 	}
 
 	async list(query: string, owner?: string, all = false) {
 		const test = query.toLowerCase().trim();
-		const records = await this.records();
-		return records
-			.filter((record) => all || record.saved || record.owner === owner)
+		await this.reconcileIndex();
+		const entries = [...this.fileIndex.values()];
+		return entries
+			.filter(({ record }) => all || record.saved || record.owner === owner)
 			.filter(
-				(record) =>
+				({ nameLower, pagesLower }) =>
 					!test ||
-					record.name.toLowerCase().includes(test) ||
-					record.text.some((page) => page.toLowerCase().includes(test)),
+					nameLower.includes(test) ||
+					pagesLower.some((page) => page.includes(test)),
 			)
-			.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
-			.map((record) => this.summary(record));
+			.sort((a, b) => (b.record.createdAt ?? 0) - (a.record.createdAt ?? 0))
+			.map(({ record }) => this.summary(record));
 	}
 
 	async retained(
@@ -228,36 +502,33 @@ export class ChatFiles {
 	}
 
 	async update(id: string, changes: { name?: string; saved?: boolean }) {
-		if (this.writing)
-			throw new ChatError(429, "File storage is busy. Try again shortly.");
-		this.writing = true;
-		try {
+		return this.fileLocks.withLock(id, async () => {
 			const file = await this.record(id);
 			if (file.temporary)
 				throw new ChatError(403, "Temporary files stay in this chat.");
-			const updated = {
+			const updated: DocumentRecord = {
 				...file,
 				...changes,
 				...(changes.name !== undefined && { name: cleanName(changes.name) }),
 			};
 			await this.writeMetadata(updated);
 			return this.summary(updated);
-		} finally {
-			this.writing = false;
-		}
+		});
 	}
 
 	async remove(id: string) {
-		if (this.writing)
-			throw new ChatError(429, "File storage is busy. Try again shortly.");
-		this.writing = true;
-		try {
-			const file = await this.record(id);
-			if (file.temporary) this.temporary.delete(id);
-			else await rm(this.path(id), { recursive: true, force: true });
-		} finally {
-			this.writing = false;
-		}
+		return this.fileLocks.withLock(id, () =>
+			this.quotaLock.withLock(async () => {
+				const file = await this.record(id);
+				if (file.temporary) {
+					this.temporary.delete(id);
+				} else {
+					await rm(this.path(id), { recursive: true, force: true });
+					this.bumpEpoch(id);
+					this.evict(id);
+				}
+			}),
+		);
 	}
 
 	dropTemporary(owner: string) {
@@ -286,10 +557,7 @@ export class ChatFiles {
 		page: number,
 		chatId?: string,
 	): Promise<ChatPageText> {
-		if (this.writing)
-			throw new ChatError(429, "File storage is busy. Try again shortly.");
-		this.writing = true;
-		try {
+		const prepared = await this.fileLocks.withLock(id, async () => {
 			const record = await this.record(id);
 			if (record.temporary && record.owner !== chatId)
 				throw new ChatError(
@@ -299,38 +567,76 @@ export class ChatFiles {
 			if (!Number.isInteger(page) || page < 1 || page > record.pages)
 				throw new ChatError(404, "Page not found.");
 			const existing = record.text[page - 1];
-			if (existing)
+			if (existing) {
 				return {
-					file: this.summary(record),
-					page,
-					text: existing,
-					source: record.ocrPages?.includes(page) ? "ocr" : "native",
+					done: true as const,
+					result: {
+						file: this.summary(record),
+						page,
+						text: existing,
+						source: (record.ocrPages?.includes(page) ? "ocr" : "native") as
+							| "ocr"
+							| "native",
+					},
 				};
+			}
 			const transient = this.temporary.get(id);
 			const bytes =
 				transient?.bytes ??
 				(await readFile(join(this.path(id), "original.pdf")));
-			const text = (await recognizePdfPage(bytes, page)).slice(
-				0,
-				pdfPageTextLimit(record.pages),
-			);
-			const pages = [...record.text];
+			return {
+				done: false as const,
+				transient,
+				bytes,
+				pageCount: record.pages,
+			};
+		});
+
+		if (prepared.done) {
+			return prepared.result;
+		}
+
+		// Run OCR unlocked so other files/reads are never stalled by 15s Tesseract runs
+		const text = (await recognizePdfPage(prepared.bytes, page)).slice(
+			0,
+			pdfPageTextLimit(prepared.pageCount),
+		);
+
+		return this.fileLocks.withLock(id, async () => {
+			if (prepared.transient) {
+				const currentTemp = this.temporary.get(id);
+				if (currentTemp !== prepared.transient) {
+					throw new ChatError(404, "Temporary PDF expired.");
+				}
+			}
+			const current = await this.record(id);
+			const existing = current.text[page - 1];
+			if (existing) {
+				return {
+					file: this.summary(current),
+					page,
+					text: existing,
+					source: current.ocrPages?.includes(page) ? "ocr" : "native",
+				};
+			}
+			const pages = [...current.text];
 			pages[page - 1] = text;
-			const updated = {
-				...record,
+			const ocrPages = current.ocrPages?.includes(page)
+				? [...current.ocrPages]
+				: [...(current.ocrPages ?? []), page];
+			const updated: DocumentRecord = {
+				...current,
 				text: pages,
 				textPages: pages.filter(Boolean).length,
-				ocrPages: [...(record.ocrPages ?? []), page],
+				ocrPages,
 			};
-			if (transient) {
-				if (this.temporary.get(id) !== transient)
-					throw new ChatError(404, "Temporary PDF expired.");
-				this.temporary.set(id, { record: updated, bytes });
-			} else await this.writeMetadata(updated);
+			if (prepared.transient) {
+				this.temporary.set(id, { record: updated, bytes: prepared.bytes });
+			} else {
+				await this.writeMetadata(updated);
+			}
 			return { file: this.summary(updated), page, text, source: "ocr" };
-		} finally {
-			this.writing = false;
-		}
+		});
 	}
 
 	async context(

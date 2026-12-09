@@ -111,7 +111,7 @@ export async function handleChatFiles(
 		)
 			throw new ChatError(400, "Invalid file details.");
 		respond(res, 200, {
-			file: await service.files.update(id, {
+			file: await service.updateFile(id, {
 				...(typeof name === "string" && { name }),
 				...(typeof saved === "boolean" && { saved }),
 			}),

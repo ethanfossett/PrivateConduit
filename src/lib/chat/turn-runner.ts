@@ -1,0 +1,544 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { ChatGenerateFn } from "./config.js";
+import type { DocumentReviews } from "./document-review.js";
+import { ChatError } from "./errors.js";
+import { type ChatFiles, documentCitations } from "./files.js";
+import type { KeyedLock, ReadWriteLock } from "./locks.js";
+import { ChatStreamError } from "./nodecode-stream.js";
+import {
+	MAX_INPUT,
+	MAX_REPLY,
+	MAX_TURNS,
+	type TurnPromptBuilder,
+} from "./prompt-builder.js";
+import type { ChatSearch } from "./search.js";
+import type { ChatTurnStreamBroker } from "./turn-stream.js";
+import type {
+	ChatConversation,
+	ChatMessage,
+	ChatModel,
+	ChatReasoning,
+	ChatTurn,
+	ChatTurnRequest,
+} from "./types.js";
+
+const MAX_ACTIVE_TURNS = 4;
+const MAX_RECEIPTS = 250;
+
+interface ActiveTurnEntry {
+	chat: ChatConversation;
+	controller: AbortController;
+	done: Promise<ChatConversation>;
+}
+
+export interface ChatTurnRunnerDeps {
+	generate: ChatGenerateFn;
+	promptBuilder: TurnPromptBuilder;
+	files: ChatFiles;
+	documentReviews: DocumentReviews;
+	searchWorker: ChatSearch | undefined;
+	turnStreams: ChatTurnStreamBroker;
+	models: readonly ChatModel[];
+	reasoningEnabled: boolean;
+	fileDeletionBarrier: ReadWriteLock;
+	chatLocks: KeyedLock<string>;
+	isSearchActive: (id: string) => boolean;
+	getChat: (id: string) => Promise<ChatConversation>;
+	saveChat: (chat: ChatConversation) => Promise<void>;
+	expireTemporary: () => void;
+	notifyTurn: ((id: string, failed: boolean) => void) | undefined;
+	now: () => number;
+}
+
+export class ChatTurnRunner {
+	private readonly activeTurns = new Map<string, ActiveTurnEntry>();
+
+	constructor(private readonly deps: ChatTurnRunnerDeps) {}
+
+	get activeCount(): number {
+		return this.activeTurns.size;
+	}
+
+	isActive(id: string): boolean {
+		return this.activeTurns.has(id);
+	}
+
+	getActiveChat(id: string): ChatConversation | undefined {
+		return this.activeTurns.get(id)?.chat;
+	}
+
+	activeChatsSnapshot(): ReadonlyMap<string, ChatConversation> {
+		const map = new Map<string, ChatConversation>();
+		for (const [id, entry] of this.activeTurns) {
+			map.set(id, entry.chat);
+		}
+		return map;
+	}
+
+	turnProgress(id: string) {
+		const turn = this.activeTurns.get(id)?.chat.turn;
+		return turn && { id: turn.id, ...(turn.reply && { reply: turn.reply }) };
+	}
+
+	async streamTurn(
+		id: string,
+		req: IncomingMessage,
+		res: ServerResponse,
+	): Promise<void> {
+		const chat = await this.deps.getChat(id);
+		this.deps.turnStreams.attach(chat, req, res);
+	}
+
+	streamSubscriberCount(id?: string): number {
+		return this.deps.turnStreams.subscriberCount(id);
+	}
+
+	close(): void {
+		for (const { controller } of this.activeTurns.values()) {
+			controller.abort();
+		}
+		this.deps.turnStreams.closeAll();
+	}
+
+	async startTurn(
+		id: string,
+		request: ChatTurnRequest,
+	): Promise<ChatConversation> {
+		const releaseBarrier = this.deps.fileDeletionBarrier.tryAcquireRead();
+		if (!releaseBarrier) {
+			throw new ChatError(409, "A PDF is being deleted. Try again shortly.");
+		}
+		try {
+			this.deps.expireTemporary();
+			const existingActive = this.activeTurns.get(id)?.chat;
+			if (existingActive) {
+				if (existingActive.receipts?.includes(request.requestId)) {
+					return existingActive;
+				}
+				throw new ChatError(409, "This chat already has an active request.");
+			}
+			if (this.deps.isSearchActive(id)) {
+				throw new ChatError(409, "This chat already has an active request.");
+			}
+			if (this.activeTurns.size >= MAX_ACTIVE_TURNS) {
+				throw new ChatError(429, "Chat is busy. Try again shortly.");
+			}
+
+			return await this.deps.chatLocks.withLock(id, async () => {
+				const currentActive = this.activeTurns.get(id)?.chat;
+				if (currentActive) {
+					if (currentActive.receipts?.includes(request.requestId)) {
+						return currentActive;
+					}
+					throw new ChatError(409, "This chat already has an active request.");
+				}
+				if (this.deps.isSearchActive(id)) {
+					throw new ChatError(409, "This chat already has an active request.");
+				}
+				if (this.activeTurns.size >= MAX_ACTIVE_TURNS) {
+					throw new ChatError(429, "Chat is busy. Try again shortly.");
+				}
+
+				const chat = await this.deps.getChat(id);
+				if (chat.receipts?.includes(request.requestId)) return chat;
+				const turn = await this.prepareTurn(chat, request);
+				const accepted: ChatConversation = {
+					...chat,
+					title:
+						chat.messages.length || chat.renamed
+							? chat.title
+							: turn.prompt.text.replace(/\s+/g, " ").slice(0, 60),
+					updatedAt: this.deps.now(),
+					turn,
+					receipts: [...(chat.receipts ?? []), request.requestId].slice(
+						-MAX_RECEIPTS,
+					),
+				};
+				await this.deps.saveChat(accepted);
+				if (request.documentApproval) this.deps.documentReviews.clear(id);
+				if (request.searchId) this.deps.searchWorker?.clear(id);
+				const controller = new AbortController();
+				const done = this.finishTurn(accepted, turn, controller.signal);
+				this.activeTurns.set(id, { chat: accepted, controller, done });
+				if (this.deps.notifyTurn && !accepted.temporary && !turn.prompt.voice) {
+					const notify = this.deps.notifyTurn;
+					void done
+						.then((result) => {
+							if (!controller.signal.aborted) notify(id, !!result.turn);
+						})
+						.catch(() => {
+							// The turn's own result remains available to the Chat client.
+						});
+				}
+				return accepted;
+			});
+		} finally {
+			releaseBarrier();
+			if (!this.activeTurns.has(id)) {
+				this.deps.expireTemporary();
+			}
+		}
+	}
+
+	async stopTurn(id: string, requestId: string): Promise<ChatConversation> {
+		const active = this.activeTurns.get(id);
+		if (active?.chat.turn?.id !== requestId) return this.deps.getChat(id);
+		active.controller.abort();
+		return active.done;
+	}
+
+	async interruptVoice(
+		id: string,
+		requestId: string,
+		played: number,
+	): Promise<ChatConversation> {
+		if (this.deps.fileDeletionBarrier.isWriteLocked) {
+			throw new ChatError(409, "A PDF is being deleted. Try again shortly.");
+		}
+		const active = this.activeTurns.get(id);
+		const turn = active?.chat.turn;
+		if (active && turn?.id === requestId && turn.prompt.voice) {
+			turn.played = Math.min(played, (turn.reply ?? "").length);
+			active.controller.abort();
+			await active.done;
+		}
+		const releaseBarrier = this.deps.fileDeletionBarrier.tryAcquireRead();
+		if (!releaseBarrier) {
+			throw new ChatError(409, "A PDF is being deleted. Try again shortly.");
+		}
+		try {
+			return await this.deps.chatLocks.withLock(id, async () => {
+				if (this.activeTurns.has(id) || this.deps.isSearchActive(id)) {
+					throw new ChatError(409, "Another turn has already started.");
+				}
+				const chat = await this.deps.getChat(id);
+				const reply = chat.messages.at(-1);
+				if (
+					reply?.voiceTurnId !== requestId ||
+					reply.interrupted ||
+					played >= reply.text.length
+				) {
+					return chat;
+				}
+				const updated: ChatConversation = {
+					...chat,
+					updatedAt: this.deps.now(),
+					messages: [
+						...chat.messages.slice(0, -1),
+						this.deps.promptBuilder.buildInterruptedReply(
+							requestId,
+							reply.text.slice(0, played).trimEnd(),
+							chat.messages.at(-2),
+						),
+					],
+				};
+				await this.deps.saveChat(updated);
+				return updated;
+			});
+		} finally {
+			releaseBarrier();
+		}
+	}
+
+	private async prepareTurn(
+		chat: ChatConversation,
+		request: ChatTurnRequest,
+	): Promise<ChatTurn> {
+		if (request.retry) {
+			const previous = chat.turn;
+			if (!previous || previous.status === "running") {
+				throw new ChatError(409, "There is no interrupted reply to retry.");
+			}
+			this.checkModel(previous.prompt.model, previous.prompt.reasoning);
+			await this.checkPreviouslyReviewed(previous.prompt);
+			return {
+				id: request.requestId,
+				status: "running",
+				prompt: previous.prompt,
+				...(previous.replaceFrom !== undefined && {
+					replaceFrom: previous.replaceFrom,
+				}),
+			};
+		}
+		const lastUser = chat.messages.map(({ role }) => role).lastIndexOf("user");
+		const replaceFrom = request.regenerate ? lastUser : request.editFrom;
+		if (
+			replaceFrom !== undefined &&
+			(replaceFrom < 0 || replaceFrom !== lastUser)
+		) {
+			throw new ChatError(
+				409,
+				"Only the latest prompt can be edited or regenerated.",
+			);
+		}
+		if (request.regenerate && lastUser < (chat.contextStart ?? 0)) {
+			throw new ChatError(
+				409,
+				"Send a new message after removing earlier model context.",
+			);
+		}
+		const previous =
+			replaceFrom === undefined ? undefined : chat.messages[replaceFrom];
+		const text = (request.regenerate ? previous?.text : request.text)?.trim();
+		if (!text || text.length > MAX_INPUT) {
+			throw new ChatError(400, "Enter a message of at most 24,000 characters.");
+		}
+		const history = chat.messages.slice(0, replaceFrom ?? chat.messages.length);
+		if (
+			history.length >= MAX_TURNS * 2 ||
+			JSON.stringify(history).length >= 500_000
+		) {
+			throw new ChatError(409, "This conversation is full. Start a new chat.");
+		}
+		const search = request.searchId
+			? this.deps.searchWorker?.get(chat.id, request.searchId)
+			: undefined;
+		if (request.searchId && !search) {
+			throw new ChatError(
+				409,
+				"These search results expired. Search again or remove them.",
+			);
+		}
+		if (request.files?.length) {
+			throw new ChatError(409, "Review the PDF excerpts before sending.");
+		}
+		if (request.regenerate && previous) {
+			await this.checkPreviouslyReviewed(previous);
+		}
+		const documents = request.documentApproval
+			? this.deps.documentReviews.approve(
+					chat.id,
+					text,
+					request.documentApproval,
+				)
+			: request.regenerate
+				? previous?.documents
+				: undefined;
+		if (
+			documents?.length &&
+			(await this.deps.files.retained(documents)).length !== documents.length
+		) {
+			throw new ChatError(
+				409,
+				"A reviewed PDF is no longer available. Review the files again.",
+			);
+		}
+		const {
+			documents: _oldDocuments,
+			documentsReviewed: _reviewed,
+			reasoning: previousReasoning,
+			model: previousModel,
+			voice: previousVoice,
+			...prior
+		} = previous ?? {};
+
+		const reasoning = request.regenerate
+			? previousReasoning
+			: request.reasoning;
+		const model =
+			(request.regenerate ? previousModel : request.model) ??
+			this.deps.models[0]?.id;
+		const voice = request.regenerate ? previousVoice : request.voice;
+		this.checkModel(model, reasoning);
+		const prompt: ChatMessage = {
+			...prior,
+			role: "user",
+			text,
+			...(reasoning && { reasoning }),
+			...(model && { model }),
+			...(voice && { voice }),
+			...(documents?.length && { documents, documentsReviewed: true }),
+			...(request.attachments?.length && { attachments: request.attachments }),
+			...(search && {
+				sourceContext: { query: search.query, sources: search.sources },
+			}),
+		};
+		return {
+			id: request.requestId,
+			status: "running",
+			prompt,
+			...(replaceFrom !== undefined && { replaceFrom }),
+		};
+	}
+
+	private checkModel(
+		model: string | undefined,
+		reasoning: ChatReasoning | undefined,
+	): void {
+		const selected = this.deps.models.find(({ id }) => id === model);
+		if (model && !selected) {
+			throw new ChatError(409, "The selected Chat model is unavailable.");
+		}
+		if (reasoning && !(selected?.reasoning ?? this.deps.reasoningEnabled)) {
+			throw new ChatError(
+				409,
+				"This Chat model does not offer reasoning controls.",
+			);
+		}
+	}
+
+	private async checkPreviouslyReviewed(message: ChatMessage): Promise<void> {
+		if (!message.documents?.length) return;
+		if (
+			!message.documentsReviewed ||
+			(await this.deps.files.retained(message.documents)).length !==
+				message.documents.length
+		) {
+			throw new ChatError(
+				409,
+				"Review the PDF again in a new message before sending it.",
+			);
+		}
+	}
+
+	private async finishTurn(
+		chat: ChatConversation,
+		turn: ChatTurn,
+		signal: AbortSignal,
+	): Promise<ChatConversation> {
+		const history = chat.messages.slice(
+			0,
+			turn.replaceFrom ?? chat.messages.length,
+		);
+		let updated: ChatConversation = chat;
+		let checkpoint: Promise<void> | undefined;
+		let lastCheckpoint = 0;
+		let settled = false;
+		try {
+			const built = this.deps.promptBuilder.buildTurnPrompt(
+				chat,
+				turn,
+				history.length,
+			);
+			const reply = await Promise.resolve().then(() =>
+				this.deps.generate(
+					built.input,
+					signal,
+					(text) => {
+						if (signal.aborted || settled) return;
+						turn.reply = text.slice(0, MAX_REPLY);
+						this.deps.turnStreams.publishProgress(chat.id, turn.id, turn.reply);
+						if (
+							!chat.temporary &&
+							!checkpoint &&
+							this.deps.now() - lastCheckpoint >= 1000
+						) {
+							lastCheckpoint = this.deps.now();
+							const snapshot: ChatConversation = {
+								...chat,
+								turn: { ...turn },
+							};
+							checkpoint = this.deps.chatLocks
+								.withLock(chat.id, async () => {
+									if (settled) return;
+									await this.deps.saveChat(snapshot);
+								})
+								.catch(() => undefined)
+								.finally(() => {
+									checkpoint = undefined;
+								});
+						}
+					},
+					built.reasoning,
+					built.model,
+					...built.structured,
+				),
+			);
+			settled = true;
+			await checkpoint;
+			if (signal.aborted) throw new Error("Stopped");
+			if (!reply.trim()) throw new Error("Empty reply");
+			const { turn: _turn, ...rest } = chat;
+			const answer = reply.slice(0, MAX_REPLY);
+			const citations = documentCitations(answer, built.documents);
+			updated = {
+				...rest,
+				updatedAt: this.deps.now(),
+				...(chat.contextStart !== undefined && {
+					contextStart: Math.min(chat.contextStart, history.length),
+				}),
+				...(chat.pinnedContext && {
+					pinnedContext: chat.pinnedContext.filter(
+						(index) => index < history.length,
+					),
+				}),
+				...(chat.excludedContext && {
+					excludedContext: chat.excludedContext.filter(
+						(index) => index < history.length,
+					),
+				}),
+				lastContext: {
+					index: history.length,
+					entries: built.selected.map(({ index, kind }) => ({ index, kind })),
+				},
+				messages: [
+					...history,
+					turn.prompt,
+					{
+						role: "assistant",
+						text: answer,
+						...(built.model && { model: built.model }),
+						...(built.voice && { voiceTurnId: turn.id }),
+						...(citations.length && { fileCitations: citations }),
+					},
+				],
+			};
+			await this.deps.chatLocks.withLock(chat.id, () =>
+				this.deps.saveChat(updated),
+			);
+		} catch (error) {
+			settled = true;
+			await checkpoint;
+			if (signal.aborted && turn.prompt.voice && turn.played !== undefined) {
+				const { turn: _turn, lastContext: _context, ...rest } = chat;
+				const heard = (turn.reply ?? "").slice(0, turn.played).trimEnd();
+				updated = {
+					...rest,
+					updatedAt: this.deps.now(),
+					...(chat.contextStart !== undefined && {
+						contextStart: Math.min(chat.contextStart, history.length),
+					}),
+					...(chat.pinnedContext && {
+						pinnedContext: chat.pinnedContext.filter(
+							(index) => index < history.length,
+						),
+					}),
+					...(chat.excludedContext && {
+						excludedContext: chat.excludedContext.filter(
+							(index) => index < history.length,
+						),
+					}),
+					messages: [
+						...history,
+						turn.prompt,
+						this.deps.promptBuilder.buildInterruptedReply(
+							turn.id,
+							heard,
+							turn.prompt,
+						),
+					],
+				};
+			} else {
+				const failed: ChatTurn = {
+					...turn,
+					status: signal.aborted ? "stopped" : "failed",
+					...(!signal.aborted && {
+						error:
+							error instanceof ChatStreamError
+								? error.message
+								: "The Chat model could not complete the reply.",
+					}),
+				};
+				updated = { ...chat, turn: failed, updatedAt: this.deps.now() };
+			}
+			await this.deps.chatLocks
+				.withLock(chat.id, () => this.deps.saveChat(updated))
+				.catch(() => undefined);
+		} finally {
+			this.activeTurns.delete(chat.id);
+			this.deps.turnStreams.publishTerminal(chat.id, turn.id, updated);
+			this.deps.expireTemporary();
+		}
+		return updated;
+	}
+}
