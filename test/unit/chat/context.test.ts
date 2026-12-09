@@ -73,9 +73,22 @@ it("persists context choices and remembers reasoning on regeneration without sen
 	const service = new ChatService(directory, generate, undefined, true);
 	try {
 		const { id } = await service.create(false);
-		await service.send(id, "Goal: preserve the original deployment decision");
-		await service.send(id, "Private example to exclude");
-		await service.send(id, "Use attached source", [
+		const sendTurn = async (
+			text: string,
+			attachments?: { name: string; text: string }[],
+		) => {
+			await service.startTurn(id, {
+				requestId: randomUUID(),
+				text,
+				...(attachments && { attachments }),
+			});
+			await vi.waitFor(async () =>
+				expect((await service.get(id)).turn).toBeUndefined(),
+			);
+		};
+		await sendTurn("Goal: preserve the original deployment decision");
+		await sendTurn("Private example to exclude");
+		await sendTurn("Use attached source", [
 			{ name: "secret.txt", text: "Sensitive attachment" },
 		]);
 		const current = await service.get(id);

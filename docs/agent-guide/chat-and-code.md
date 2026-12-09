@@ -133,24 +133,6 @@ Excluding a prompt also omits its immediate reply. Older turns with attachments,
 
 When the direct NodeCode stream key is set, the composer offers **Default**, **Fast** and **Think deeper**. Fast and Think deeper send the verified `low` and `high` capabilities on Chat Completions. Retry and regenerate reuse the original effort. Work-in-progress and the existing Stop button apply to all three choices. The stream only displays final-answer text.
 
-## Experimental local duplex voice
-
-The optional relay bridge connects to a vLLM-Omni PersonaPlex worker listening on desktop loopback. Install and benchmark the [quantized 16 GB recipe](https://github.com/vllm-project/vllm-omni/blob/main/recipes/NVIDIA/PersonaPlex-RTX5080-Laptop-16GB.md) separately and use the model id `nvidia/personaplex-7b-v1`. PersonaPlex checkpoint access requires accepting the model terms on Hugging Face. Run the upstream realtime probe with a synthetic recording and verify health, GPU memory, audio continuity and interruptions before setting `CONDUIT_CHAT_DUPLEX_PORT` to the worker's port in the Conduit relay environment. Restart the relay and use **Local voice** from a Chat conversation over authenticated HTTPS. Confirm the status in the installed iPhone PWA, including when the app goes into the background.
-
-The relay allows one voice session at a time and caps sessions at 230 seconds for the recipe's 240-second limit. WebSocket upgrade requires the same origin and an authenticated relay with a PIN. The browser and model stream audio concurrently. At setup, the local model receives a short set of eligible user context from that chat. Conduit does not send voice audio to NodeCode or retain a recording or transcript. The pilot does not save spoken turns to the chat. If the worker is absent, the settings remain disabled by default and text Chat continues to work. Keep the worker on loopback and avoid request logging for private audio.
-
-### CUDA 12 worker for 16 GiB desktop GPUs
-
-The relay can also use the loopback worker in `scripts/chat-personaplex-worker.mjs`. It runs the public [PersonaPlex Q4_K conversion](https://huggingface.co/Codes4Fun/personaplex-7b-v1-q4_k-GGUF) with the pinned [moshi.cpp v0.8.0-beta Linux release](https://github.com/Codes4Fun/moshi.cpp/releases/tag/v0.8.0-beta). Install the runtime in `CONDUIT_PERSONAPLEX_ROOT/moshi-bin-linux-x64-v0.8.0-beta` and preserve the `models/Codes4Fun/<repository>/<file>` layout. Use the pinned URLs and checksums in the release's model manifest. Only the Q4_K weights, config, NATF2 voice, Mimi codec and tokenizer are needed. Supply compatible NVIDIA CUDA 12 user-space libraries `libcudart.so.12`, `libcublas.so.12` and `libcublasLt.so.12` under `CONDUIT_PERSONAPLEX_ROOT/cuda12`. Build the audio adapter on Linux x86-64 with the SDL2 headers.
-
-```sh
-cc -std=gnu11 -O2 -Wall -Wextra -Werror -shared -fPIC -pthread \
-  $(pkg-config --cflags sdl2) scripts/chat-personaplex-audio.c \
-  -o "$CONDUIT_PERSONAPLEX_ROOT/pipe-audio.so" -ldl
-```
-
-Start the worker from the repo with `CONDUIT_PERSONAPLEX_ROOT`, `CONDUIT_PERSONAPLEX_PORT` and a private mode-0700 `RUNTIME_DIRECTORY` set. For systemd, use `RuntimeDirectory=conduit-local-duplex`, `RuntimeDirectoryMode=0700` and `LimitCORE=0`. The worker binds only to IPv4 loopback. It starts the model on demand inside a Bubblewrap network and filesystem sandbox. The prompt and mic travel over stdin. Playback uses a private Unix socket, and the worker discards the model's text stream and releases the native model process when the call ends. The native CUDA benchmark on the desktop 4070 Ti SUPER measured 17.6 frames/s, with 12.5 frames/s needed for continuous 80 ms audio. Its reported memory increase was 7,264 MiB. Use the existing relay port setting to connect Conduit after testing the worker.
-
 ## Talk to Chat over WebRTC
 
 **Talk to Chat** is a second voice control in the normal Chat composer. The model picker belongs to Chat and applies to typed and spoken turns. With both configured, **Cyber v1** uses NodeCode and **Qwen3 4B · Local** uses the desktop model. The selection is captured when a turn starts and written to the reply. Ordinary retry and regenerate keep that model. A provider failure stays with the selected model.

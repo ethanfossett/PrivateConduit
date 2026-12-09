@@ -1,6 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { readRawBody } from "../server/http-utils.js";
-import { configuredDuplexEndpoint } from "./duplex.js";
 import { handleChatFiles } from "./file-http.js";
 import { ChatError, type ChatService } from "./service.js";
 import type {
@@ -49,12 +48,10 @@ export async function handleChatApi(
 			respond(res, 200, {
 				enabled: !!service,
 				searchEnabled: service?.searchEnabled ?? false,
-				turnsEnabled: !!service,
 				filesEnabled: service?.files.enabled ?? false,
 				contextEnabled: !!service,
 				voiceEnabled: !!service && !!voiceWorkerPort(),
 				models: service?.models ?? [],
-				duplexEnabled: !!service && !!configuredDuplexEndpoint(),
 				reasoningEnabled: service?.reasoningEnabled ?? false,
 				ocrEnabled: service?.files.ocrEnabled ?? false,
 				conversations:
@@ -66,8 +63,7 @@ export async function handleChatApi(
 			});
 			return;
 		}
-		if (!service)
-			throw new ChatError(503, "Chat needs a dedicated OpenCode instance.");
+		if (!service) throw new ChatError(503, "Chat is not configured.");
 		if (req.method === "GET" && id && operation === "/turns") {
 			respond(res, 200, { running: service.turnProgress(id) ?? null });
 			return;
@@ -279,25 +275,7 @@ export async function handleChatApi(
 			respond(res, 201, await service.create(body["temporary"] === true));
 			return;
 		}
-		if (
-			Object.keys(body).some(
-				(key) => key !== "text" && key !== "attachments" && key !== "searchId",
-			) ||
-			typeof body["text"] !== "string" ||
-			(body["searchId"] !== undefined && typeof body["searchId"] !== "string")
-		) {
-			throw new ChatError(400, "Chat accepts a text message.");
-		}
-		respond(
-			res,
-			200,
-			await service.send(
-				id,
-				body["text"],
-				readAttachments(body["attachments"]),
-				body["searchId"],
-			),
-		);
+		throw new ChatError(404, "Unknown Chat operation.");
 	} catch (err) {
 		if (res.destroyed) return;
 		respond(res, err instanceof ChatError ? err.status : 500, {

@@ -1,6 +1,7 @@
 // ─── HTTP Router Tests ───────────────────────────────────────────────────────
 // Tests for the RequestRouter class extracted from server.ts and daemon.ts.
 
+import { randomUUID } from "node:crypto";
 import {
 	mkdtempSync,
 	readdirSync,
@@ -943,29 +944,51 @@ describe("projectless Chat", () => {
 			const persisted = await first.json();
 			const path = `/api/chat/${persisted.id}`;
 			expect(
-				(await request(path, post({ text: "No tools", tools: ["shell"] })))
-					.status,
+				(await request(path, post({ text: "Legacy sync route" }))).status,
+			).toBe(404);
+			expect(
+				(
+					await request(
+						`${path}/turns`,
+						post({
+							requestId: randomUUID(),
+							text: "No tools",
+							tools: ["shell"],
+						}),
+					)
+				).status,
 			).toBe(400);
 			expect(
 				(
 					await request(
-						path,
+						`${path}/turns`,
 						post({
+							requestId: randomUUID(),
 							text: "Use attachment",
 							attachments: [{ name: "note.txt", text: "test context" }],
 						}),
 					)
 				).status,
-			).toBe(200);
+			).toBe(202);
+			await vi.waitFor(async () =>
+				expect((await chat.get(persisted.id)).turn).toBeUndefined(),
+			);
 			expect(inputs).toHaveLength(1);
 			expect(inputs[0]).toContain("test context");
 			const temp = await (
 				await request("/api/chat", post({ temporary: true }))
 			).json();
 			expect(
-				(await request(`/api/chat/${temp.id}`, post({ text: "Transient" })))
-					.status,
-			).toBe(200);
+				(
+					await request(
+						`/api/chat/${temp.id}/turns`,
+						post({ requestId: randomUUID(), text: "Transient" }),
+					)
+				).status,
+			).toBe(202);
+			await vi.waitFor(async () =>
+				expect((await chat.get(temp.id)).turn).toBeUndefined(),
+			);
 
 			const restarted = new ChatService(chatDirectory, generate);
 			expect((await restarted.list()).map((summary) => summary.id)).toEqual([
@@ -1055,21 +1078,50 @@ describe("Chat private search", () => {
 			).toBe(200);
 			expect(read).toHaveBeenCalledExactlyOnceWith("https://example.org/");
 
-			expect((await post(current, { text: "ordinary question" })).status).toBe(
-				200,
+			const currentId = current.slice("/api/chat/".length);
+			const otherId = other.slice("/api/chat/".length);
+			expect(
+				(
+					await post(`${current}/turns`, {
+						requestId: randomUUID(),
+						text: "ordinary question",
+					})
+				).status,
+			).toBe(202);
+			await vi.waitFor(async () =>
+				expect((await chat.get(currentId)).turn).toBeUndefined(),
 			);
 			expect(generate.mock.calls[0]?.[0]).not.toContain("Indexed snippet");
 			expect(
-				(await post(other, { text: "cross-chat", searchId: result.id })).status,
+				(
+					await post(`${other}/turns`, {
+						requestId: randomUUID(),
+						text: "cross-chat",
+						searchId: result.id,
+					})
+				).status,
 			).toBe(409);
 			expect(
-				(await post(current, { text: "use sources", searchId: result.id }))
-					.status,
-			).toBe(200);
+				(
+					await post(`${current}/turns`, {
+						requestId: randomUUID(),
+						text: "use sources",
+						searchId: result.id,
+					})
+				).status,
+			).toBe(202);
+			await vi.waitFor(async () =>
+				expect((await chat.get(currentId)).turn).toBeUndefined(),
+			);
 			expect(generate.mock.calls[1]?.[0]).toContain("Page excerpt");
 			expect(
-				(await post(current, { text: "reuse sources", searchId: result.id }))
-					.status,
+				(
+					await post(`${current}/turns`, {
+						requestId: randomUUID(),
+						text: "reuse sources",
+						searchId: result.id,
+					})
+				).status,
 			).toBe(409);
 
 			lookup.mockRejectedValueOnce(new Error("test tunnel failure"));
@@ -1077,8 +1129,16 @@ describe("Chat private search", () => {
 				(await post(`${other}/search`, { query: "another query" })).status,
 			).toBe(503);
 			expect(
-				(await post(other, { text: "ordinary chat after outage" })).status,
-			).toBe(200);
+				(
+					await post(`${other}/turns`, {
+						requestId: randomUUID(),
+						text: "ordinary chat after outage",
+					})
+				).status,
+			).toBe(202);
+			await vi.waitFor(async () =>
+				expect((await chat.get(otherId)).turn).toBeUndefined(),
+			);
 		} finally {
 			await app.stop();
 			rmSync(directory, { recursive: true, force: true });
@@ -1162,7 +1222,13 @@ describe("durable Chat turns and inbox", () => {
 		try {
 			const parent = await chat.create(false);
 			const temporary = await chat.create(true);
-			await chat.send(parent.id, "Original prompt");
+			await chat.startTurn(parent.id, {
+				requestId: randomUUID(),
+				text: "Original prompt",
+			});
+			await vi.waitFor(async () =>
+				expect((await chat.get(parent.id)).turn).toBeUndefined(),
+			);
 			const pinned = await chat.editMetadata(parent.id, {
 				title: "Project notes",
 				pinned: true,

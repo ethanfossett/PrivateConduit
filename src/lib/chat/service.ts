@@ -22,7 +22,6 @@ import {
 } from "./nodecode-stream.js";
 import { type ChatSearch, createConfiguredSearch } from "./search.js";
 import type {
-	ChatAttachment,
 	ChatContextChange,
 	ChatConversation,
 	ChatFileSelection,
@@ -34,7 +33,7 @@ import type {
 	ChatTurnRequest,
 } from "./types.js";
 
-import { loopbackPort } from "./voice-worker.js";
+import { loopbackPort, voiceWorkerPort } from "./voice-worker.js";
 
 export { ChatError } from "./errors.js";
 
@@ -961,25 +960,6 @@ export class ChatService {
 		}
 	}
 
-	async send(
-		id: string,
-		text: string,
-		attachments: ChatAttachment[] = [],
-		searchId?: string,
-	): Promise<ChatConversation> {
-		const requestId = randomUUID();
-		const accepted = await this.startTurn(id, {
-			requestId,
-			text,
-			attachments,
-			...(searchId && { searchId }),
-		});
-		const result = await (this.active.get(id)?.done ?? accepted);
-		if (result.turn?.status === "failed")
-			throw new ChatError(502, result.turn.error ?? "Chat could not reply.");
-		return result;
-	}
-
 	private path(id: string): string {
 		if (!/^[0-9a-f-]{36}$/.test(id))
 			throw new ChatError(404, "Conversation not found.");
@@ -1051,41 +1031,97 @@ function withoutFile(message: ChatMessage, id: string): ChatMessage {
 	};
 }
 
+function parseChatOpenCodeUrl(configured: string): URL | undefined {
+	const endpoint = URL.parse(configured);
+	if (
+		endpoint?.protocol !== "http:" ||
+		endpoint.hostname !== "127.0.0.1" ||
+		endpoint.pathname !== "/" ||
+		endpoint.search ||
+		endpoint.hash ||
+		endpoint.username ||
+		endpoint.password ||
+		loopbackPort(endpoint.port) === undefined
+	)
+		return undefined;
+	return endpoint;
+}
+
 export function createConfiguredChat(
 	directory: string,
 	codePorts: () => number[],
 	notifyTurn?: (id: string, failed: boolean) => void,
 ): ChatService | undefined {
-	const password = process.env["CONDUIT_CHAT_OPENCODE_PASSWORD"];
-	if (!password) return undefined;
-	const endpoint = configuredChatEndpoint();
-	if (!endpoint) return undefined;
+	const streamKey =
+		process.env["CONDUIT_CHAT_NODECODE_API_KEY"]?.trim() || undefined;
 
-	// Dedicated loopback port and its own credentials are required. The relay
-	// never falls back to a Code instance for generation.
-	if (codePorts().includes(Number(endpoint.port))) {
-		throw new Error("Chat requires its own OpenCode loopback port.");
+	const rawUrl = process.env["CONDUIT_CHAT_OPENCODE_URL"]?.trim() || undefined;
+	const rawPassword =
+		process.env["CONDUIT_CHAT_OPENCODE_PASSWORD"] || undefined;
+	if ((rawUrl && !rawPassword) || (!rawUrl && rawPassword)) {
+		throw new Error(
+			"Chat OpenCode backend requires both CONDUIT_CHAT_OPENCODE_URL and CONDUIT_CHAT_OPENCODE_PASSWORD.",
+		);
 	}
-	const client = new OpenCodeClient({
-		baseUrl: endpoint.origin,
-		auth: { username: "opencode", password },
-		timeout: 60_000,
-		retries: 0,
-	});
-	const streamKey = process.env["CONDUIT_CHAT_NODECODE_API_KEY"]?.trim();
-	const models: ChatModel[] = [
-		{ id: NODECODE_MODEL_ID, label: "Cyber v1", reasoning: !!streamKey },
-	];
-	const localPort = loopbackPort(process.env["CONDUIT_CHAT_LOCAL_MODEL_PORT"]);
-	const localModel = process.env["CONDUIT_CHAT_LOCAL_MODEL_ID"];
-	if (
-		localPort &&
-		localModel &&
-		/^[A-Za-z0-9][A-Za-z0-9._/-]{0,95}$/.test(localModel) &&
-		localModel !== NODECODE_MODEL_ID &&
-		localPort !== Number(endpoint.port) &&
-		!codePorts().includes(localPort)
-	) {
+	let endpoint: URL | undefined;
+	if (rawUrl && rawPassword) {
+		endpoint = parseChatOpenCodeUrl(rawUrl);
+		if (!endpoint) {
+			throw new Error(
+				"CONDUIT_CHAT_OPENCODE_URL must be an http://127.0.0.1:<port> URL (port 1024-65535).",
+			);
+		}
+		// Dedicated loopback port and its own credentials are required. The relay
+		// never falls back to a Code instance for generation.
+		if (codePorts().includes(Number(endpoint.port))) {
+			throw new Error("Chat requires its own OpenCode loopback port.");
+		}
+	}
+
+	const rawLocalPort =
+		process.env["CONDUIT_CHAT_LOCAL_MODEL_PORT"]?.trim() || undefined;
+	const rawLocalModel =
+		process.env["CONDUIT_CHAT_LOCAL_MODEL_ID"]?.trim() || undefined;
+	if ((rawLocalPort && !rawLocalModel) || (!rawLocalPort && rawLocalModel)) {
+		throw new Error(
+			"Local Chat model requires both CONDUIT_CHAT_LOCAL_MODEL_PORT and CONDUIT_CHAT_LOCAL_MODEL_ID.",
+		);
+	}
+	let localPort: number | undefined;
+	let localModel: string | undefined;
+	if (rawLocalPort && rawLocalModel) {
+		localPort = loopbackPort(rawLocalPort);
+		if (localPort === undefined) {
+			throw new Error(
+				"CONDUIT_CHAT_LOCAL_MODEL_PORT must be a port from 1024 to 65535.",
+			);
+		}
+		if (
+			!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,95}$/.test(rawLocalModel) ||
+			rawLocalModel === NODECODE_MODEL_ID
+		) {
+			throw new Error("CONDUIT_CHAT_LOCAL_MODEL_ID is invalid.");
+		}
+		if (codePorts().includes(localPort)) {
+			throw new Error("The local Chat port is assigned to Code.");
+		}
+		if (endpoint && localPort === Number(endpoint.port)) {
+			throw new Error(
+				"Local Chat model port must differ from Chat OpenCode port.",
+			);
+		}
+		localModel = rawLocalModel;
+	}
+
+	const models: ChatModel[] = [];
+	if (streamKey || endpoint) {
+		models.push({
+			id: NODECODE_MODEL_ID,
+			label: "Cyber v1",
+			reasoning: !!streamKey,
+		});
+	}
+	if (localPort !== undefined && localModel) {
 		models.push({
 			id: localModel,
 			label:
@@ -1095,17 +1131,29 @@ export function createConfiguredChat(
 			local: true,
 		});
 	}
+	if (models.length === 0) return undefined;
+
+	const client =
+		!streamKey && endpoint && rawPassword
+			? new OpenCodeClient({
+					baseUrl: endpoint.origin,
+					auth: { username: "opencode", password: rawPassword },
+					timeout: 60_000,
+					retries: 0,
+				})
+			: undefined;
+
 	return new ChatService(
 		directory,
 		(input, signal, onText, reasoning, model, structured) => {
 			if (
-				localPort &&
+				localPort !== undefined &&
 				localModel &&
 				model === localModel &&
 				model !== NODECODE_MODEL_ID
 			) {
 				if (codePorts().includes(localPort))
-					throw new Error("The local Chat port is assigned to Code.");
+					throw new ChatStreamError("The local Chat port is assigned to Code.");
 				return streamNodeCode(
 					"",
 					input,
@@ -1118,11 +1166,24 @@ export function createConfiguredChat(
 					structured,
 				);
 			}
-			if (codePorts().includes(Number(endpoint.port)))
-				throw new Error("The Chat port is assigned to Code.");
-			return streamKey
-				? streamNodeCode(streamKey, input, signal, onText, reasoning, model)
-				: client.generateText(nodecodeModel, input, signal);
+			if (streamKey) {
+				return streamNodeCode(
+					streamKey,
+					input,
+					signal,
+					onText,
+					reasoning,
+					model,
+				);
+			}
+			if (client && endpoint) {
+				if (codePorts().includes(Number(endpoint.port)))
+					throw new ChatStreamError("The Chat port is assigned to Code.");
+				return client.generateText(nodecodeModel, input, signal);
+			}
+			throw new ChatStreamError(
+				"No Chat model backend is configured for this model.",
+			);
 		},
 		createConfiguredSearch(),
 		!!streamKey,
@@ -1132,20 +1193,24 @@ export function createConfiguredChat(
 }
 
 export function configuredChatEndpoint(): URL | undefined {
-	const configured = process.env["CONDUIT_CHAT_OPENCODE_URL"];
+	const configured = process.env["CONDUIT_CHAT_OPENCODE_URL"]?.trim();
 	if (!configured || !process.env["CONDUIT_CHAT_OPENCODE_PASSWORD"])
 		return undefined;
-	const endpoint = URL.parse(configured);
-	if (
-		endpoint?.protocol !== "http:" ||
-		endpoint.hostname !== "127.0.0.1" ||
-		endpoint.pathname !== "/" ||
-		endpoint.search ||
-		endpoint.hash ||
-		endpoint.username ||
-		endpoint.password ||
-		!endpoint.port
-	)
-		return undefined;
-	return endpoint;
+	return parseChatOpenCodeUrl(configured);
+}
+
+export function configuredChatPorts(): number[] {
+	const ports = new Set<number>();
+	const endpoint = configuredChatEndpoint();
+	if (endpoint) {
+		const port = loopbackPort(endpoint.port);
+		if (port !== undefined) ports.add(port);
+	}
+	const localPort = loopbackPort(
+		process.env["CONDUIT_CHAT_LOCAL_MODEL_PORT"]?.trim(),
+	);
+	if (localPort !== undefined) ports.add(localPort);
+	const voicePort = voiceWorkerPort();
+	if (voicePort !== undefined) ports.add(voicePort);
+	return [...ports];
 }

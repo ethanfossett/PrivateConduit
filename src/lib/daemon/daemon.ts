@@ -10,13 +10,8 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AuthManager } from "../auth.js";
 import {
-	ChatDuplex,
-	configuredDuplexEndpoint,
-	sameChatVoiceOrigin,
-} from "../chat/duplex.js";
-import {
 	type ChatService,
-	configuredChatEndpoint,
+	configuredChatPorts,
 	createConfiguredChat,
 } from "../chat/service.js";
 import {
@@ -409,12 +404,12 @@ export class Daemon {
 		// Rehydrate instances from persisted config (so relays can pick them up
 		// before HTTP/IPC servers start).
 		const savedConfig = loadDaemonConfig(this.configDir);
-		const chatPort = Number(configuredChatEndpoint()?.port);
+		const chatPorts = new Set(configuredChatPorts());
 		if (savedConfig?.instances) {
 			for (const inst of savedConfig.instances) {
 				if (
-					inst.port === chatPort &&
-					inst.id === `discovered-${chatPort}` &&
+					chatPorts.has(inst.port) &&
+					inst.id === `discovered-${inst.port}` &&
 					!inst.managed
 				)
 					continue;
@@ -665,9 +660,10 @@ export class Daemon {
 						.catch(() => this.log.warn("Chat push delivery failed"));
 				},
 			);
-		} catch {
+		} catch (err) {
 			this.log.warn(
-				"Chat configuration rejected. Use a dedicated OpenCode loopback port.",
+				{ error: formatErrorDetail(err) },
+				"Chat configuration rejected",
 			);
 		}
 		this.router = new RequestRouter({
@@ -752,29 +748,8 @@ export class Daemon {
 		// Must be registered after HTTP server starts but before any relays are added.
 		// When protocol detection is active, upgrades fire on the inner HTTPS server.
 		const wsServer = this.upgradeServer ?? this.httpServer;
-		const duplexEndpoint = configuredDuplexEndpoint();
-		const duplex =
-			chat && duplexEndpoint ? new ChatDuplex(chat, duplexEndpoint) : undefined;
 		// biome-ignore lint/style/noNonNullAssertion: safe — initialized by startHttpServer above
 		wsServer!.on("upgrade", async (req, socket, head) => {
-			const voice =
-				/^\/api\/chat\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/duplex$/.exec(
-					req.url ?? "",
-				)?.[1];
-			if (voice) {
-				if (
-					!duplex ||
-					this.shuttingDown ||
-					!this.auth.hasPin() ||
-					!this.router?.checkAuth(req) ||
-					!sameChatVoiceOrigin(req)
-				) {
-					socket.destroy();
-					return;
-				}
-				await duplex.upgrade(req, socket, head, voice);
-				return;
-			}
 			const match = req.url?.match(/^\/p\/([^/]+)\/ws(?:\?|$)/);
 			if (!match) {
 				this.log.debug(
@@ -847,7 +822,7 @@ export class Daemon {
 					.filter((i) => i.managed)
 					.map((i) => i.port),
 			);
-			if (Number.isInteger(chatPort)) managedPorts.add(chatPort);
+			for (const port of chatPorts) managedPorts.add(port);
 			this.scanner.excludePorts(managedPorts);
 
 			this.scanner.on("scan", (result: ScanResult) => {

@@ -65,9 +65,10 @@ test("Chat reviews private search and transfers only edited text into a Code dra
 			searches.push(body);
 			return route.fulfill({ json: search });
 		}
-		if (request.method() === "POST") {
+		if (operation === "turns" && request.method() === "POST") {
 			turns.push(body);
 			chat.title = body.text;
+			chat.receipts = [body.requestId];
 			chat.messages = [
 				{ role: "user", text: body.text, sourceContext: search },
 				{
@@ -105,7 +106,11 @@ test("Chat reviews private search and transfers only edited text into a Code dra
 	await page.getByRole("button", { name: "Send", exact: true }).click();
 	await expect(page.getByRole("link", { name: "Example" })).toBeVisible();
 	expect(turns).toEqual([
-		{ text: "Private message for the model", searchId: search.id },
+		expect.objectContaining({
+			requestId: expect.any(String),
+			text: "Private message for the model",
+			searchId: search.id,
+		}),
 	]);
 
 	await page.getByRole("button", { name: "Continue in Code" }).last().click();

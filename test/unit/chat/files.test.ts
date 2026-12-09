@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -216,7 +217,13 @@ it("requires exact reviewed excerpts and scrubs stored copies from conversations
 			expect(saved.messages[1]?.text).toContain("321 dollars");
 			expect(saved.contextStart).toBe(2);
 		}
-		await chat.send(owner.id, "A fresh question");
+		await chat.startTurn(owner.id, {
+			requestId: randomUUID(),
+			text: "A fresh question",
+		});
+		await vi.waitFor(async () =>
+			expect((await chat.get(owner.id)).turn).toBeUndefined(),
+		);
 		expect(generate.mock.calls[1]?.[0]).not.toContain("321 dollars");
 	} finally {
 		app.closeAllConnections();
