@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+exec podman exec -i conduit-iphone-search_worker_1 python -u -c '
+import os
+import socket
+import threading
+
+with socket.create_connection(("10.64.0.1", 1080), timeout=8) as upstream:
+    upstream.settimeout(None)
+
+    def send_input():
+        try:
+            while data := os.read(0, 65536):
+                upstream.sendall(data)
+            upstream.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+    threading.Thread(target=send_input, daemon=True).start()
+    while data := upstream.recv(65536):
+        view = memoryview(data)
+        while view:
+            view = view[os.write(1, view):]
+'

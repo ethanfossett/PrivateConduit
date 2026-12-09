@@ -91,7 +91,9 @@ test("Chat reviews private search and transfers only edited text into a Code dra
 		page.getByRole("textbox", { name: "Message", exact: true }),
 	).toHaveValue("Private message for the model");
 
-	await page.getByRole("button", { name: "Web search", exact: true }).click();
+	await page
+		.getByRole("button", { name: "Private research", exact: true })
+		.click();
 	const query = page.getByRole("textbox", { name: "Review your web query" });
 	await expect(query).toHaveValue("");
 	await query.fill(search.query);

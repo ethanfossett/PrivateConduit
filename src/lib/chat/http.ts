@@ -31,6 +31,12 @@ export async function handleChatApi(
 		const root = "/api/chat";
 		if (service && (await handleChatFiles(service, path, req, res, respond)))
 			return;
+		if (path === `${root}/research/status` && req.method === "GET") {
+			respond(res, 200, {
+				mullvad: (await service?.verifyResearchExit()) ?? false,
+			});
+			return;
+		}
 		const match =
 			/^\/api\/chat\/([0-9a-f-]{36})(\/search(?:\/read)?|\/turns(?:\/stop)?|\/metadata|\/context(?:\/preview)?|\/file-review|\/voice\/(?:offer|interrupt))?$/.exec(
 				path,

@@ -13,6 +13,7 @@ export class ChatSearch {
 	constructor(
 		private readonly lookup: (query: string) => Promise<ChatSource[]>,
 		private readonly readPage: (url: string) => Promise<string>,
+		readonly verifyMullvad?: () => Promise<boolean>,
 	) {}
 
 	async search(chatId: string, query: string): Promise<ChatSearchResult> {
@@ -134,6 +135,14 @@ export function createConfiguredSearch(): ChatSearch | undefined {
 			)
 				throw new Error("Invalid excerpt response.");
 			return data.excerpt.slice(0, 2400);
+		},
+		async () => {
+			try {
+				const data = await workerRequest("/status", {});
+				return "mullvad" in data && data.mullvad === true;
+			} catch {
+				return false;
+			}
 		},
 	);
 }

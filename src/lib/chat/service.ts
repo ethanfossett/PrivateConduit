@@ -93,6 +93,10 @@ export class ChatService {
 		return !!this.searchWorker;
 	}
 
+	async verifyResearchExit(): Promise<boolean> {
+		return (await this.searchWorker?.verifyMullvad?.()) ?? false;
+	}
+
 	async lookup(id: string, input: string) {
 		const query = input.trim();
 		if (!query || query.length > 400)

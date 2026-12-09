@@ -76,6 +76,17 @@
 	let showHandoff = $state(false);
 	let searchEnabled = $state(false);
 	let showSearch = $state(false);
+	let researchExit = $state<"checking" | "verified" | "unavailable">("checking");
+	$effect(() => {
+		if (!showSearch) return;
+		let current = true;
+		researchExit = "checking";
+		void api<{ mullvad: boolean }>("/research/status").then(
+			(result) => { if (current) researchExit = result.mullvad ? "verified" : "unavailable"; },
+			() => { if (current) researchExit = "unavailable"; },
+		);
+		return () => { current = false; };
+	});
 	let searchQuery = $state("");
 	let searchResult = $state<ChatSearchResult | null>(null);
 	let includeSources = $state(false);
@@ -842,7 +853,7 @@
 									{#if message.sourceContext}
 										<ol class="mt-2 space-y-1 text-xs text-text-muted" aria-label="Web sources">
 											{#each message.sourceContext.sources as source, index}
-												<li>[{index + 1}] <a class="underline" href={source.url} target="_blank" rel="noreferrer noopener">{source.title || new URL(source.url).hostname}</a></li>
+												<li>[{index + 1}] <a class="underline" href={source.url} target="_blank" rel="noreferrer noopener" title="Opens in your regular browser">{source.title || new URL(source.url).hostname}</a></li>
 											{/each}
 										</ol>
 									{/if}
@@ -917,6 +928,7 @@
 						</form>
 					{:else if showSearch}
 						<section class="mx-auto max-h-[35dvh] w-full max-w-2xl space-y-3 overflow-auto border-t border-border p-4 text-sm" aria-label="Private web search">
+							<p role="status" class="text-xs text-text-muted">{researchExit === "verified" ? "Mullvad exit verified" : researchExit === "checking" ? "Checking Mullvad…" : "Mullvad unavailable. Search will only run if the tunnel verifies."}</p>
 							<form class="space-y-2" onsubmit={search}>
 								<label class="block font-medium" for="search-query">Review your web query</label>
 								<p class="text-xs text-text-muted">The search provider receives this query through Mullvad. Search starts when you select Run search.</p>
@@ -1027,7 +1039,7 @@
 								<button type="button" class="text-text-muted underline" disabled={busy} aria-expanded={showSearch} onclick={() => {
 									if (showSearch) resetSearch();
 									else showSearch = true;
-								}}>Web search</button>
+								}}>{showSearch ? "Close private research" : "Private research"}</button>
 							{/if}
 							{#if liveEnabled}
 								{#key chat.id}

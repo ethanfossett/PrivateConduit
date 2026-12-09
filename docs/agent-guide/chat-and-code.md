@@ -186,3 +186,7 @@ The Alerts panel can clear recent alert history for the whole relay. Use **Cover
 Open **Review run** from the Code toolbar to see the latest local Git commit, its last-fetched upstream comparison, working-tree changes, pending interactions, and recognized test or check commands from loaded session messages. A completed tool call is evidence that the command ran. Inspect its output before treating it as a passing test.
 
 Use **Start in a new worktree** to make an isolated branch from the project’s current commit. Review its branch and directory before opening it. The relay registers the worktree as a separate project and keeps it after the task. Review run shows changes against the saved worktree base. In a shared checkout, working-tree changes can belong to other sessions.
+
+Open **Private research** to check the Mullvad exit and run a reviewed search. Close the panel to clear the pending query and excerpts from the composer. Links in saved Chat replies open in your regular browser.
+
+On the Ubuntu desktop, **Mullvad Research Browser** opens Firefox with a temporary profile inside Bubblewrap. The browser sees a Wayland display and an in-tunnel SOCKS proxy. Closing it discards the profile. Use the usual browser or desktop controls for regular activity. The launcher works with the existing Mullvad research worker and refuses to open if the Mullvad exit cannot be verified. Run `deploy/search/private-browser --check` to verify the proxy, direct-network block, and headless browser rendering.

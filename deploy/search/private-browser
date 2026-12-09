@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+firefox=/snap/firefox/current/usr/lib/firefox
+worker=conduit-iphone-search_worker_1
+script_dir="$(dirname "$(realpath "$0")")"
+runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+
+if ! podman exec "$worker" curl -qfsS --max-time 8 --proxy socks5h://10.64.0.1:1080 https://am.i.mullvad.net/json |
+    jq -e '.mullvad_exit_ip == true' >/dev/null; then
+    echo "Mullvad exit could not be verified. The private browser was not opened." >&2
+    exit 1
+fi
+
+bridge="$(mktemp -d "$runtime/privateconduit-browser.XXXXXXXX")"
+socat "UNIX-LISTEN:$bridge/proxy,mode=0600,fork" "EXEC:$script_dir/browser-proxy" &
+proxy_pid=$!
+trap 'kill "$proxy_pid" 2>/dev/null || true; python3 -c "import shutil,sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$bridge"' EXIT
+for attempt in {1..20}; do
+    [[ ! -S "$bridge/proxy" ]] || break
+    sleep .1
+done
+[[ -S "$bridge/proxy" ]]
+
+args=(--new-session --die-with-parent --unshare-all --clearenv
+    --ro-bind /usr /usr --ro-bind "$firefox" /opt/firefox
+    --ro-bind /etc/fonts /etc/fonts --ro-bind /etc/ssl /etc/ssl
+    --ro-bind /etc/passwd /etc/passwd --ro-bind /etc/group /etc/group
+    --proc /proc --dev /dev --tmpfs /tmp --dir /home/browser
+    --ro-bind "$bridge" /bridge --setenv HOME /home/browser
+    --setenv PATH /usr/bin:/bin --setenv XDG_RUNTIME_DIR /tmp/runtime
+    --dir /tmp/runtime)
+for directory in /lib /lib64 /bin; do
+    if [[ -L "$directory" ]]; then
+        args+=(--symlink "$(readlink "$directory")" "$directory")
+    fi
+done
+url="https://am.i.mullvad.net/"
+browser_args=(/opt/firefox/firefox --no-remote --profile /home/browser/profile)
+
+if [[ "${1:-}" == --check ]]; then
+    browser_args+=(--headless --screenshot /result/check.png)
+    args+=(--bind "$bridge" /result)
+else
+    wayland="${WAYLAND_DISPLAY:-wayland-0}"
+    [[ "$wayland" =~ ^wayland-[0-9]+$ && -S "$runtime/$wayland" ]] || {
+        echo "A local Wayland desktop is required." >&2
+        exit 1
+    }
+    args+=(--ro-bind "$runtime/$wayland" /tmp/runtime/wayland-0 --setenv WAYLAND_DISPLAY wayland-0)
+    args+=(--setenv MOZ_ENABLE_WAYLAND 1)
+fi
+
+bwrap "${args[@]}" /usr/bin/sh -eu -c '
+    chmod 700 "$XDG_RUNTIME_DIR"
+    mkdir -p "$HOME/profile"
+    cat > "$HOME/profile/user.js" <<PREFS
+user_pref("network.proxy.type", 1);
+user_pref("network.proxy.socks", "127.0.0.1");
+user_pref("network.proxy.socks_port", 1080);
+user_pref("network.proxy.socks_remote_dns", true);
+user_pref("network.proxy.no_proxies_on", "");
+user_pref("network.trr.mode", 5);
+user_pref("media.peerconnection.enabled", false);
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("datareporting.healthreport.uploadEnabled", false);
+PREFS
+    socat TCP4-LISTEN:1080,bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/bridge/proxy &
+    if [ -d /result ]; then
+        curl -qfsS --max-time 8 --proxy socks5h://127.0.0.1:1080 https://am.i.mullvad.net/json |
+            jq -e ".mullvad_exit_ip == true" >/dev/null
+        if curl -qfsS --max-time 3 --noproxy "*" https://am.i.mullvad.net/json >/dev/null 2>&1; then
+            echo "Direct network unexpectedly reachable." >&2
+            exit 1
+        fi
+    fi
+    exec "$@"
+' sh "${browser_args[@]}" "$url"
+if [[ "${1:-}" == --check ]]; then
+    [[ -s "$bridge/check.png" ]]
+    echo "Verified Mullvad exit, blocked direct access, and rendered Firefox in the isolated environment."
+fi
