@@ -5,6 +5,7 @@ umask 077
 root="${PRIVATECONDUIT_RELEASE_ROOT:-$HOME/.local/share/privateconduit}"
 repo="${PRIVATECONDUIT_SOURCE_REPO:-$HOME/Projects/conduit-opencode}"
 node_bin="${PRIVATECONDUIT_NODE:-$HOME/.local/bin/node}"
+python3_bin="${PRIVATECONDUIT_PYTHON:-$(command -v python3 || true)}"
 export PATH="$(dirname "$node_bin"):$PATH"
 
 usage() {
@@ -16,10 +17,6 @@ privateconduit-release rollback
 TEXT
 }
 
-mkdir -p "$root/releases" "$root/channels"
-exec 8>"$root/release.lock"
-flock -n 8 || { echo "Another release operation is running." >&2; exit 1; }
-
 git_repo() { git -C "$repo" "$@"; }
 
 channel_head() {
@@ -27,6 +24,208 @@ channel_head() {
     if [[ -r "$root/channels/$channel/dist/frontend/release.json" ]]; then
         jq -r .commit "$root/channels/$channel/dist/frontend/release.json"
     fi
+}
+
+resolve_chromium() {
+    if [[ -n "${CONDUIT_TEST_CHROMIUM:-}" ]]; then
+        if [[ -f "$CONDUIT_TEST_CHROMIUM" && -x "$CONDUIT_TEST_CHROMIUM" ]]; then
+            printf '%s\n' "$CONDUIT_TEST_CHROMIUM"
+            return 0
+        fi
+        echo "CONDUIT_TEST_CHROMIUM is not an executable file: $CONDUIT_TEST_CHROMIUM" >&2
+        return 1
+    fi
+
+    if [[ "${PLAYWRIGHT_BROWSERS_PATH:-}" != "0" ]]; then
+        local pw_cache="${PLAYWRIGHT_BROWSERS_PATH:-${XDG_CACHE_HOME:-$HOME/.cache}/ms-playwright}"
+        local pattern candidate
+        local -a matches=()
+        if [[ -d "$pw_cache" ]]; then
+            for pattern in \
+                "$pw_cache/chromium-*/chrome-linux64/chrome" \
+                "$pw_cache/chromium-*/chrome-linux/chrome" \
+                "$pw_cache/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell" \
+                "$pw_cache/chromium_headless_shell-*/chrome-linux/headless_shell"; do
+                matches=()
+                while IFS= read -r candidate; do
+                    [[ -f "$candidate" && -x "$candidate" ]] && matches+=("$candidate")
+                done < <(compgen -G "$pattern" | sort -Vr || true)
+                if [[ ${#matches[@]} -gt 0 ]]; then
+                    printf '%s\n' "${matches[0]}"
+                    return 0
+                fi
+            done
+        fi
+    fi
+
+    local bin resolved
+    for bin in chromium chromium-browser google-chrome-stable google-chrome; do
+        resolved="$(command -v "$bin" 2>/dev/null || true)"
+        if [[ -n "$resolved" && -f "$resolved" && -x "$resolved" ]]; then
+            printf '%s\n' "$resolved"
+            return 0
+        fi
+    done
+    for resolved in /usr/bin/chromium /usr/bin/chromium-browser /usr/bin/google-chrome-stable /usr/bin/google-chrome; do
+        if [[ -f "$resolved" && -x "$resolved" ]]; then
+            printf '%s\n' "$resolved"
+            return 0
+        fi
+    done
+
+    echo "No Playwright Chromium or system Chromium binary found. Install Chromium ('pnpm exec playwright install chromium') or set CONDUIT_TEST_CHROMIUM=/path/to/chrome." >&2
+    return 1
+}
+
+run_playwright_replay() {
+    local staging="$1" chromium_bin="$2"
+    local e2e_workers="${CONDUIT_E2E_WORKERS:-4}"
+    mkdir -p "$staging/e2e-config" "$staging/e2e-artifacts" "$staging/xdg-cache"
+    env \
+        -u CONDUIT_PIN_HASH \
+        -u CONDUIT_DEPLOYMENT_CHANNEL \
+        -u CONDUIT_CHAT_NODECODE_API_KEY \
+        -u CONDUIT_CHAT_OPENCODE_URL \
+        -u CONDUIT_CHAT_OPENCODE_PASSWORD \
+        -u CONDUIT_CHAT_SEARCH_URL \
+        -u CONDUIT_CHAT_SEARCH_TOKEN \
+        -u CONDUIT_CHAT_VOICE_PORT \
+        -u CONDUIT_CHAT_LOCAL_MODEL_PORT \
+        -u CONDUIT_CHAT_LOCAL_MODEL_ID \
+        CONDUIT_CONFIG_DIR="$staging/e2e-config" \
+        CONDUIT_TEST_CHROMIUM="$chromium_bin" \
+        XDG_CACHE_HOME="$staging/xdg-cache" \
+        NO_COLOR=1 \
+        timeout -k 10s 240s \
+        pnpm exec playwright test \
+            --config test/e2e/playwright-replay.config.ts \
+            --reporter=line \
+            --workers="$e2e_workers" \
+            --global-timeout=180000 \
+            --output="$staging/e2e-artifacts" \
+            test/e2e/specs/conversation.spec.ts \
+            test/e2e/specs/pin-page.spec.ts \
+            </dev/null
+}
+
+smoke_http() {
+    local url="$1"
+    shift
+    curl -q -sS --proto =http --noproxy '*' --connect-timeout 1 --max-time 2 \
+        -w '\n%{http_code}' "$@" "$url" 2>/dev/null
+}
+
+smoke_check_chat_payload() {
+    local body="$1"
+    jq -e '
+        .enabled == true
+        and .contextEnabled == true
+        and (.models | type == "array" and length >= 1)
+        and (.conversations | type == "array")
+    ' >/dev/null 2>&1 <<<"$body"
+}
+
+smoke_authenticated_chat() {
+    local channel="$1" origin="$2" pin_file="$3"
+    local owner mode cookie_jar="" auth_code resp code body
+    if [[ ! -f "$pin_file" || ! -r "$pin_file" ]]; then
+        echo "Authenticated Chat check failed on $channel." >&2
+        return 1
+    fi
+    owner="$(stat -c '%u' "$pin_file" 2>/dev/null || true)"
+    mode="$(stat -c '%a' "$pin_file" 2>/dev/null || true)"
+    if [[ "$owner" != "$(id -u)" || ( "$mode" != "600" && "$mode" != "400" ) ]]; then
+        echo "Authenticated Chat check failed on $channel." >&2
+        return 1
+    fi
+    cookie_jar="$(mktemp)"
+    auth_code="$(
+        jq -cn --rawfile p "$pin_file" '{pin: ($p | sub("[\r\n]+$"; ""))}' |
+            curl -q -sS --proto =http --noproxy '*' --connect-timeout 1 --max-time 2 \
+                -H 'Content-Type: application/json' \
+                --data-binary @- \
+                -c "$cookie_jar" -o /dev/null -w '%{http_code}' \
+                "$origin/auth" 2>/dev/null || true
+    )"
+    if [[ "$auth_code" != "200" ]]; then
+        rm -f -- "$cookie_jar"
+        echo "Authenticated Chat check failed on $channel." >&2
+        return 1
+    fi
+    resp="$(smoke_http "$origin/api/chat" -b "$cookie_jar" || true)"
+    rm -f -- "$cookie_jar"
+    code="${resp##*$'\n'}"
+    body="${resp%$'\n'*}"
+    if [[ "$code" != "200" ]] || ! smoke_check_chat_payload "$body"; then
+        echo "Authenticated Chat check failed on $channel." >&2
+        return 1
+    fi
+}
+
+smoke_once() {
+    local channel="$1" commit="$2" port="$3" origin="$4" access_mode="$5" has_pin="$6" projects_status="$7"
+    local resp code body
+
+    resp="$(smoke_http "$origin/release.json" || true)"
+    code="${resp##*$'\n'}"
+    body="${resp%$'\n'*}"
+    [[ "$code" == "200" ]] &&
+        jq -e --arg sha "$commit" --arg channel "$channel" '.commit == $sha and .channel == $channel' >/dev/null 2>&1 <<<"$body" ||
+        return 1
+
+    resp="$(smoke_http "$origin/health" || true)"
+    code="${resp##*$'\n'}"
+    body="${resp%$'\n'*}"
+    [[ "$code" == "200" ]] &&
+        jq -e --argjson expected "$has_pin" '.ok == true and .pinEnabled == $expected' >/dev/null 2>&1 <<<"$body" ||
+        return 1
+
+    resp="$(smoke_http "$origin/info" || true)"
+    code="${resp##*$'\n'}"
+    body="${resp%$'\n'*}"
+    [[ "$code" == "200" ]] &&
+        jq -e '(.version | type == "string") and (.version | length > 0)' >/dev/null 2>&1 <<<"$body" ||
+        return 1
+
+    resp="$(smoke_http "$origin/api/auth/status" || true)"
+    code="${resp##*$'\n'}"
+    body="${resp%$'\n'*}"
+    [[ "$code" == "200" ]] &&
+        jq -e --argjson expected "$has_pin" '.hasPin == $expected and .authenticated == ($expected | not)' >/dev/null 2>&1 <<<"$body" ||
+        return 1
+
+    resp="$(smoke_http "$origin/api/projects" || true)"
+    code="${resp##*$'\n'}"
+    body="${resp%$'\n'*}"
+    [[ "$code" == "$projects_status" ]] || return 1
+    if [[ "$projects_status" == "200" ]]; then
+        jq -e '.projects | type == "array"' >/dev/null 2>&1 <<<"$body" || return 1
+    fi
+
+    if [[ "$access_mode" == "tailnet" ]]; then
+        resp="$(smoke_http "$origin/api/chat" || true)"
+        code="${resp##*$'\n'}"
+        body="${resp%$'\n'*}"
+        [[ "$code" == "200" ]] && smoke_check_chat_payload "$body" || return 1
+
+        resp="$(smoke_http "$origin/chat" || true)"
+        code="${resp##*$'\n'}"
+        [[ "$code" == "200" ]] || return 1
+    else
+        resp="$(smoke_http "$origin/api/chat" || true)"
+        code="${resp##*$'\n'}"
+        body="${resp%$'\n'*}"
+        [[ "$code" == "401" ]] &&
+            jq -e '.error.code == "AUTH_REQUIRED"' >/dev/null 2>&1 <<<"$body" ||
+            return 1
+
+        resp="$(smoke_http "$origin/chat" || true)"
+        code="${resp##*$'\n'}"
+        [[ "$code" == "302" ]] || return 1
+    fi
+
+    ss -H -ltn "sport = :$port" |
+        awk '$4 == "127.0.0.1:" port { good++ } END { exit !(NR == 1 && good == 1) }' port="$port"
 }
 
 smoke() {
@@ -42,19 +241,27 @@ smoke() {
     esac
     [[ "$channel" != testing ]] || port=2646
     local origin="http://127.0.0.1:$port"
+    local ready=0
     for _ in {1..30}; do
-        if curl -fsS --max-time 2 "$origin/release.json" 2>/dev/null |
-            jq -e --arg sha "$commit" --arg channel "$channel" '.commit == $sha and .channel == $channel' >/dev/null &&
-            curl -fsS --max-time 2 "$origin/api/auth/status" |
-            jq -e --argjson expected "$has_pin" '.hasPin == $expected' >/dev/null &&
-            [[ "$(curl -sS --max-time 2 -o /dev/null -w '%{http_code}' "$origin/api/projects")" == "$projects_status" ]] &&
-            ss -H -ltn "sport = :$port" | awk '$4 == "127.0.0.1:" port { good++ } END { exit !(NR == 1 && good == 1) }' port="$port"; then
-            return
+        if smoke_once "$channel" "$commit" "$port" "$origin" "$access_mode" "$has_pin" "$projects_status"; then
+            ready=1
+            break
         fi
         sleep 0.5
     done
-    echo "Health or authentication check failed on $channel." >&2
-    return 1
+    if [[ "$ready" -ne 1 ]]; then
+        echo "Health, authentication, or Chat check failed on $channel." >&2
+        return 1
+    fi
+    if [[ "$access_mode" == "pin" ]]; then
+        local pin_file="${PRIVATECONDUIT_SMOKE_PIN_FILE:-}"
+        if [[ -z "$pin_file" && -e "$HOME/.config/privateconduit/smoke-pin" ]]; then
+            pin_file="$HOME/.config/privateconduit/smoke-pin"
+        fi
+        if [[ -n "$pin_file" ]]; then
+            smoke_authenticated_chat "$channel" "$origin" "$pin_file"
+        fi
+    fi
 }
 
 set_link() {
@@ -83,8 +290,13 @@ refresh_refs() {
 }
 
 build_release() {
-    local sha="$1" release="$root/releases/$1" staging
+    local sha="$1" release="$root/releases/$1" staging chromium_bin
     [[ ! -f "$release/verified" ]] || return
+    [[ -n "$python3_bin" && -x "$python3_bin" ]] || {
+        echo "python3 is required to run Python worker tests (set PRIVATECONDUIT_PYTHON if non-standard)." >&2
+        return 1
+    }
+    chromium_bin="$(resolve_chromium)"
     staging="$(mktemp -d "$root/releases/.build.XXXXXXXX")"
     echo "Building $sha. Logs are in $staging/verification.log"
     if ! (
@@ -95,7 +307,10 @@ build_release() {
         pnpm check &&
         pnpm lint &&
         pnpm test:unit &&
+        "$python3_bin" -B -m unittest discover -s deploy/search -v &&
+        "$python3_bin" -B -m unittest discover -s deploy/chat/voice -v &&
         pnpm build &&
+        run_playwright_replay "$staging" "$chromium_bin" &&
         "$node_bin" "$staging/source/deploy/privateconduit/stamp.mjs" "$staging" "$sha" &&
         touch "$staging/verified"
     ) >"$staging/verification.log" 2>&1; then
@@ -108,47 +323,59 @@ build_release() {
     echo "Verification logs are in $release/verification.log"
 }
 
-case "${1:-}" in
-    status)
-        printf 'Production  %s\nTesting     %s\n' "$(channel_head production)" "$(channel_head testing)"
-        ;;
-    test|promote)
-        [[ $# == 2 && "$2" =~ ^[0-9a-f]{7,40}$ ]] || { usage; exit 2; }
-        refresh_refs
-        sha="$(git_repo rev-parse --verify "$2^{commit}")"
-        [[ "$sha" == "$(git_repo rev-parse origin/testing)" ]] ||
-            { echo "Push this commit to GitHub testing first." >&2; exit 1; }
-        release="$root/releases/$sha"
-        if [[ "$1" == test ]]; then
-            build_release "$sha"
-            switch_channel testing "$release/testing" privateconduit-testing.service
-            echo "Testing is running $sha."
-            exit 0
-        fi
-        [[ -f "$release/verified" && "$sha" == "$(channel_head testing)" ]] ||
-            { echo "Deploy and review this exact commit on Testing first." >&2; exit 1; }
-        smoke testing "$sha"
-        git_repo merge-base --is-ancestor origin/main "$sha" ||
-            { echo "GitHub main has diverged. Reconcile it on testing first." >&2; exit 1; }
-        previous="$(readlink "$root/channels/production" || true)"
-        switch_channel production "$release/production" conduit-iphone-preview.service
-        if ! git_repo push origin "$sha:refs/heads/main"; then
-            if [[ -n "$previous" ]]; then
-                set_link "$root/channels/production" "$previous"
-                systemctl --user restart conduit-iphone-preview.service
+main() {
+    mkdir -p "$root/releases" "$root/channels"
+    exec 8>"$root/release.lock"
+    flock -n 8 || { echo "Another release operation is running." >&2; exit 1; }
+
+    case "${1:-}" in
+        status)
+            printf 'Production  %s\nTesting     %s\n' "$(channel_head production)" "$(channel_head testing)"
+            ;;
+        test|promote)
+            [[ $# == 2 && "$2" =~ ^[0-9a-f]{7,40}$ ]] || { usage; exit 2; }
+            refresh_refs
+            local sha release previous
+            sha="$(git_repo rev-parse --verify "$2^{commit}")"
+            [[ "$sha" == "$(git_repo rev-parse origin/testing)" ]] ||
+                { echo "Push this commit to GitHub testing first." >&2; exit 1; }
+            release="$root/releases/$sha"
+            if [[ "$1" == test ]]; then
+                build_release "$sha"
+                switch_channel testing "$release/testing" privateconduit-testing.service
+                echo "Testing is running $sha."
+                exit 0
             fi
-            echo "GitHub rejected promotion. Restored the previous running release." >&2
-            exit 1
-        fi
-        if [[ -n "$previous" && "$previous" != "$release/production" ]]; then
-            set_link "$root/channels/previous-production" "$previous"
-        fi
-        echo "Production is running $sha and GitHub main matches."
-        ;;
-    rollback)
-        previous="$(readlink "$root/channels/previous-production")"
-        switch_channel production "$previous" conduit-iphone-preview.service
-        echo "Production rolled back to $(channel_head production). GitHub main was preserved for a forward fix."
-        ;;
-    *) usage; exit 2 ;;
-esac
+            [[ -f "$release/verified" && "$sha" == "$(channel_head testing)" ]] ||
+                { echo "Deploy and review this exact commit on Testing first." >&2; exit 1; }
+            smoke testing "$sha"
+            git_repo merge-base --is-ancestor origin/main "$sha" ||
+                { echo "GitHub main has diverged. Reconcile it on testing first." >&2; exit 1; }
+            previous="$(readlink "$root/channels/production" || true)"
+            switch_channel production "$release/production" conduit-iphone-preview.service
+            if ! git_repo push origin "$sha:refs/heads/main"; then
+                if [[ -n "$previous" ]]; then
+                    set_link "$root/channels/production" "$previous"
+                    systemctl --user restart conduit-iphone-preview.service
+                fi
+                echo "GitHub rejected promotion. Restored the previous running release." >&2
+                exit 1
+            fi
+            if [[ -n "$previous" && "$previous" != "$release/production" ]]; then
+                set_link "$root/channels/previous-production" "$previous"
+            fi
+            echo "Production is running $sha and GitHub main matches."
+            ;;
+        rollback)
+            local previous
+            previous="$(readlink "$root/channels/previous-production")"
+            switch_channel production "$previous" conduit-iphone-preview.service
+            echo "Production rolled back to $(channel_head production). GitHub main was preserved for a forward fix."
+            ;;
+        *) usage; exit 2 ;;
+    esac
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi
