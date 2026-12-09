@@ -1,25 +1,62 @@
-// ─── PIN Hashing Tests (Ticket 8.4) ──────────────────────────────────────────
+// ─── PIN Hashing Tests (Ticket 8.4 & Track 2 scrypt upgrade) ─────────────────
 
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { AuthManager, hashPin } from "../../../src/lib/auth.js";
+import { AuthManager, hashPin, verifyPin } from "../../../src/lib/auth.js";
+
+const SCRYPT_RE = /^scrypt:16384:8:1:[0-9a-f]{32}:[0-9a-f]{64}$/;
 
 describe("PIN hashing", () => {
-	it("hashPin returns deterministic hex string", () => {
+	it("hashPin produces unique random-salted scrypt hashes", () => {
 		const hash1 = hashPin("1234");
 		const hash2 = hashPin("1234");
-		expect(hash1).toBe(hash2);
+		expect(hash1).toMatch(SCRYPT_RE);
+		expect(hash2).toMatch(SCRYPT_RE);
+		expect(hash1).not.toBe(hash2);
+		expect(verifyPin("1234", hash1)).toBe(true);
+		expect(verifyPin("1234", hash2)).toBe(true);
+		expect(verifyPin("5678", hash1)).toBe(false);
 	});
 
 	it("hashPin returns different hashes for different PINs", () => {
 		const hash1 = hashPin("1234");
 		const hash2 = hashPin("5678");
 		expect(hash1).not.toBe(hash2);
+		expect(verifyPin("1234", hash2)).toBe(false);
+		expect(verifyPin("5678", hash1)).toBe(false);
 	});
 
-	it("hashPin output is 64 chars hex", () => {
-		const hash = hashPin("1234");
-		expect(hash).toHaveLength(64);
-		expect(hash).toMatch(/^[0-9a-f]{64}$/);
+	it("verifyPin supports legacy unsalted SHA-256 hashes for backwards compatibility", () => {
+		const legacyHash = createHash("sha256")
+			.update("conduit:123456")
+			.digest("hex");
+		expect(legacyHash).toMatch(/^[0-9a-f]{64}$/);
+		expect(verifyPin("123456", legacyHash)).toBe(true);
+		expect(verifyPin("654321", legacyHash)).toBe(false);
+
+		const auth = new AuthManager({ now: () => 1_000_000 });
+		auth.setPinHash(legacyHash);
+		expect(auth.authenticate("123456", "10.0.0.1").ok).toBe(true);
+		expect(auth.authenticate("654321", "10.0.0.1").ok).toBe(false);
+	});
+
+	it("verifyPin rejects malformed, raw, weak-parameter, and overlong inputs", () => {
+		const validSalt = "a".repeat(32);
+		const validKey = "b".repeat(64);
+		expect(verifyPin("1234", "1234")).toBe(false);
+		expect(verifyPin("1234", "")).toBe(false);
+		expect(verifyPin("1234", "scrypt:bad")).toBe(false);
+		expect(verifyPin("1234", `scrypt:1024:8:1:${validSalt}:${validKey}`)).toBe(
+			false,
+		);
+		expect(verifyPin("1234", `scrypt:12345:8:1:${validSalt}:${validKey}`)).toBe(
+			false,
+		);
+		expect(verifyPin("1234", `scrypt:16384:8:1:short:${validKey}`)).toBe(false);
+		expect(
+			verifyPin("1234", `scrypt:16384:8:1:${"Z".repeat(32)}:${validKey}`),
+		).toBe(false);
+		expect(verifyPin("1".repeat(200), hashPin("1234"))).toBe(false);
 	});
 
 	it("authenticate works with hashed storage", () => {
@@ -38,7 +75,7 @@ describe("PIN hashing", () => {
 		expect(result.cookie).toBeUndefined();
 	});
 
-	it("setPinHash accepts pre-hashed value", () => {
+	it("setPinHash accepts pre-hashed scrypt value", () => {
 		const auth = new AuthManager({ now: () => 1_000_000 });
 		const hash = hashPin("1234");
 		auth.setPinHash(hash);
@@ -47,12 +84,13 @@ describe("PIN hashing", () => {
 		expect(result.cookie).toBeDefined();
 	});
 
-	it("getPinHash returns stored hash", () => {
+	it("getPinHash returns stored scrypt hash", () => {
 		const auth = new AuthManager();
 		auth.setPin("5678");
 		const hash = auth.getPinHash();
-		expect(hash).toBe(hashPin("5678"));
-		expect(hash).toHaveLength(64);
+		expect(hash).toMatch(SCRYPT_RE);
+		// biome-ignore lint/style/noNonNullAssertion: safe — guarded by prior assertion
+		expect(verifyPin("5678", hash!)).toBe(true);
 	});
 
 	it("round-trip: hashPin → setPinHash → authenticate", () => {

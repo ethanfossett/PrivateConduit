@@ -15,7 +15,11 @@
 
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { AuthManager, hashPin } from "../../../src/lib/auth.js";
+import {
+	AuthManager,
+	type AuthManagerOptions,
+	verifyPin,
+} from "../../../src/lib/auth.js";
 import {
 	edgeCaseString,
 	invalidPin,
@@ -26,6 +30,14 @@ import {
 const SEED = 42;
 const NUM_RUNS = 300;
 
+/** Fast test-only hash/verify hooks for high-iteration lockout/cookie state-machine PBTs. */
+const fastHashOpts: Pick<AuthManagerOptions, "hashPin" | "verifyPin"> = {
+	hashPin: (pin) => `test-hash:${pin}`,
+	verifyPin: (pin, hash) => hash === `test-hash:${pin}`,
+};
+const createFastAuth = (options: AuthManagerOptions = {}) =>
+	new AuthManager({ ...fastHashOpts, ...options });
+
 describe("Ticket 2.4 — PIN Auth & Rate Limiting PBT", () => {
 	// ─── P1: Correct PIN always succeeds ──────────────────────────────────
 
@@ -33,7 +45,7 @@ describe("Ticket 2.4 — PIN Auth & Rate Limiting PBT", () => {
 		it("property: correct PIN → ok=true with cookie", () => {
 			fc.assert(
 				fc.property(validPin, ipAddress, (pin, ip) => {
-					const auth = new AuthManager({ now: () => 1_000_000 });
+					const auth = createFastAuth({ now: () => 1_000_000 });
 					auth.setPin(pin);
 					const result = auth.authenticate(pin, ip);
 					expect(result.ok).toBe(true);
@@ -58,7 +70,7 @@ describe("Ticket 2.4 — PIN Auth & Rate Limiting PBT", () => {
 					ipAddress,
 					(correctPin, wrongPin, ip) => {
 						fc.pre(correctPin !== wrongPin);
-						const auth = new AuthManager({ now: () => 1_000_000 });
+						const auth = createFastAuth({ now: () => 1_000_000 });
 						auth.setPin(correctPin);
 						const result = auth.authenticate(wrongPin, ip);
 						expect(result.ok).toBe(false);
@@ -81,7 +93,7 @@ describe("Ticket 2.4 — PIN Auth & Rate Limiting PBT", () => {
 					fc.integer({ min: 1, max: 10 }),
 					(pin, ip, maxAttempts) => {
 						const time = 1_000_000;
-						const auth = new AuthManager({
+						const auth = createFastAuth({
 							maxAttempts,
 							lockoutMinutes: 15,
 							now: () => time,
@@ -125,7 +137,7 @@ describe("Ticket 2.4 — PIN Auth & Rate Limiting PBT", () => {
 					fc.integer({ min: 1, max: 60 }),
 					(pin, ip, lockoutMinutes) => {
 						let time = 1_000_000;
-						const auth = new AuthManager({
+						const auth = createFastAuth({
 							maxAttempts: 3,
 							lockoutMinutes,
 							now: () => time,
@@ -167,7 +179,7 @@ describe("Ticket 2.4 — PIN Auth & Rate Limiting PBT", () => {
 					fc.integer({ min: 1000, max: 86_400_000 }),
 					(pin, ip, cookieExpiryMs) => {
 						let time = 1_000_000;
-						const auth = new AuthManager({
+						const auth = createFastAuth({
 							cookieExpiryMs,
 							now: () => time,
 						});
@@ -197,7 +209,7 @@ describe("Ticket 2.4 — PIN Auth & Rate Limiting PBT", () => {
 		it("property: random strings are never valid cookies", () => {
 			fc.assert(
 				fc.property(validPin, edgeCaseString, (pin, fakeCookie) => {
-					const auth = new AuthManager();
+					const auth = createFastAuth();
 					auth.setPin(pin);
 					expect(auth.validateCookie(fakeCookie)).toBe(false);
 				}),
@@ -209,15 +221,19 @@ describe("Ticket 2.4 — PIN Auth & Rate Limiting PBT", () => {
 	// ─── P6: PIN format validation ────────────────────────────────────────
 
 	describe("P6: setPin validates 4-8 digit format (AC6)", () => {
-		it("property: valid PINs (4-8 digits) are accepted", () => {
+		it("property: valid PINs (4-8 digits) are accepted and stored as scrypt hashes", () => {
 			fc.assert(
 				fc.property(validPin, (pin) => {
 					const auth = new AuthManager();
 					expect(auth.setPin(pin)).toBe(true);
 					expect(auth.hasPin()).toBe(true);
-					expect(auth.getPin()).toBe(hashPin(pin));
+					const stored = auth.getPinHash();
+					expect(stored).not.toBeNull();
+					expect(stored).not.toBe(pin);
+					// biome-ignore lint/style/noNonNullAssertion: safe — guarded by prior assertion
+					expect(verifyPin(pin, stored!)).toBe(true);
 				}),
-				{ seed: SEED, numRuns: NUM_RUNS, endOnFailure: true },
+				{ seed: SEED, numRuns: 15, endOnFailure: true },
 			);
 		});
 
@@ -258,7 +274,7 @@ describe("Ticket 2.4 — PIN Auth & Rate Limiting PBT", () => {
 				fc.property(validPin, ipAddress, ipAddress, (pin, ipA, ipB) => {
 					fc.pre(ipA !== ipB);
 
-					const auth = new AuthManager({
+					const auth = createFastAuth({
 						maxAttempts: 3,
 						now: () => 1_000_000,
 					});
@@ -292,7 +308,7 @@ describe("Ticket 2.4 — PIN Auth & Rate Limiting PBT", () => {
 					ipAddress,
 					fc.integer({ min: 1, max: 10 }),
 					(pin, ip, maxAttempts) => {
-						const auth = new AuthManager({ maxAttempts, now: () => 1_000_000 });
+						const auth = createFastAuth({ maxAttempts, now: () => 1_000_000 });
 						auth.setPin(pin);
 						expect(auth.getRemainingAttempts(ip)).toBe(maxAttempts);
 					},
@@ -308,7 +324,7 @@ describe("Ticket 2.4 — PIN Auth & Rate Limiting PBT", () => {
 					ipAddress,
 					fc.integer({ min: 2, max: 10 }),
 					(pin, ip, maxAttempts) => {
-						const auth = new AuthManager({ maxAttempts, now: () => 1_000_000 });
+						const auth = createFastAuth({ maxAttempts, now: () => 1_000_000 });
 						auth.setPin(pin);
 
 						const wrongPin = pin === "9999" ? "1111" : "9999";
@@ -328,7 +344,7 @@ describe("Ticket 2.4 — PIN Auth & Rate Limiting PBT", () => {
 					ipAddress,
 					fc.integer({ min: 1, max: 10 }),
 					(pin, ip, maxAttempts) => {
-						const auth = new AuthManager({ maxAttempts, now: () => 1_000_000 });
+						const auth = createFastAuth({ maxAttempts, now: () => 1_000_000 });
 						auth.setPin(pin);
 
 						const wrongPin = pin === "9999" ? "1111" : "9999";
@@ -352,7 +368,7 @@ describe("Ticket 2.4 — PIN Auth & Rate Limiting PBT", () => {
 					fc.integer({ min: 1, max: 7 }),
 					(pin, ip, maxAttempts, failures) => {
 						fc.pre(failures < maxAttempts);
-						const auth = new AuthManager({ maxAttempts, now: () => 1_000_000 });
+						const auth = createFastAuth({ maxAttempts, now: () => 1_000_000 });
 						auth.setPin(pin);
 
 						const wrongPin = pin === "9999" ? "1111" : "9999";
@@ -382,10 +398,10 @@ describe("Ticket 2.4 — PIN Auth & Rate Limiting PBT", () => {
 			fc.assert(
 				fc.property(validPin, validPin, ipAddress, (pin1, pin2, ip) => {
 					fc.pre(pin1 !== pin2);
-					const auth = new AuthManager({ now: () => 1_000_000 });
+					const auth = createFastAuth({ now: () => 1_000_000 });
 
 					auth.setPin(pin1);
-					expect(auth.getPin()).toBe(hashPin(pin1));
+					expect(auth.getPinHash()).not.toBe(pin1);
 
 					// First PIN works
 					const result1 = auth.authenticate(pin1, ip);
@@ -393,7 +409,7 @@ describe("Ticket 2.4 — PIN Auth & Rate Limiting PBT", () => {
 
 					// Now re-set to a different PIN
 					auth.setPin(pin2);
-					expect(auth.getPin()).toBe(hashPin(pin2));
+					expect(auth.getPinHash()).not.toBe(pin2);
 
 					// Old PIN no longer works
 					const resultOld = auth.authenticate(pin1, ip);
@@ -446,7 +462,7 @@ describe("Ticket 2.4 — PIN Auth & Rate Limiting PBT", () => {
 					fc.integer({ min: 1, max: 60 }),
 					(pin, ip, lockoutMinutes) => {
 						let time = 1_000_000;
-						const auth = new AuthManager({
+						const auth = createFastAuth({
 							maxAttempts: 3,
 							lockoutMinutes,
 							now: () => time,
