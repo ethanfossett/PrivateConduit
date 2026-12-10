@@ -1,0 +1,441 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Bubblewrap (bwrap) coding workspace launcher for OpenCode.
+# Isolates PID/UTS/IPC namespaces, clears host environment, excludes host $HOME
+# and credential directories, and mounts only the selected workspace RW plus
+# minimal read-only system paths and opt-in toolchain binds.
+
+dry_run="${CONDUIT_SANDBOX_DRY_RUN:-0}"
+positional_workspace=""
+parsing_options=1
+
+while (($# > 0)); do
+  if ((parsing_options)); then
+    case "$1" in
+      --dry-run)
+        dry_run=1
+        shift
+        continue
+        ;;
+      --)
+        parsing_options=0
+        shift
+        continue
+        ;;
+      -*)
+        echo "Error: Unknown option: $1" >&2
+        exit 1
+        ;;
+    esac
+  fi
+
+  if [[ -n "$positional_workspace" ]]; then
+    echo "Error: Unexpected extra argument: $1" >&2
+    exit 1
+  fi
+  positional_workspace="$1"
+  shift
+done
+
+contains_newline() {
+  local val="$1"
+  [[ "$val" == *$'\n'* || "$val" == *$'\r'* ]]
+}
+
+is_same_or_subpath() {
+  local candidate="$1"
+  local prefix="$2"
+  [[ -n "$prefix" && ("$candidate" == "$prefix" || "$candidate" == "$prefix"/*) ]]
+}
+
+host_home_raw="${HOME:-}"
+host_home_real=""
+if [[ -n "$host_home_raw" ]]; then
+  host_home_real="$(realpath -m -- "$host_home_raw")"
+fi
+
+is_sensitive_home_subpath() {
+  local candidate="$1"
+  local base="$2"
+  [[ -z "$base" ]] && return 1
+  local rel
+  for rel in \
+    .ssh \
+    .aws \
+    .gnupg \
+    .kube \
+    .config/privateconduit \
+    .local/share/opencode \
+    .conduit
+  do
+    if is_same_or_subpath "$candidate" "$base/$rel"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+is_blocked_workspace() {
+  local candidate="$1"
+
+  if [[ "$candidate" == "/" ]]; then
+    return 0
+  fi
+  if [[ -n "$host_home_raw" && "$candidate" == "$host_home_raw" ]]; then
+    return 0
+  fi
+  if [[ -n "$host_home_real" && "$candidate" == "$host_home_real" ]]; then
+    return 0
+  fi
+
+  local sys_blocked
+  for sys_blocked in /etc /proc /sys /dev /root; do
+    if is_same_or_subpath "$candidate" "$sys_blocked"; then
+      return 0
+    fi
+  done
+
+  if is_sensitive_home_subpath "$candidate" "$host_home_raw" ||
+     is_sensitive_home_subpath "$candidate" "$host_home_real"; then
+    return 0
+  fi
+
+  return 1
+}
+
+is_blocked_ro_bind() {
+  local candidate="$1"
+
+  if [[ "$candidate" == "/" || "$candidate" == "/etc" ]]; then
+    return 0
+  fi
+  if [[ -n "$host_home_raw" && "$candidate" == "$host_home_raw" ]]; then
+    return 0
+  fi
+  if [[ -n "$host_home_real" && "$candidate" == "$host_home_real" ]]; then
+    return 0
+  fi
+
+  local sys_blocked
+  for sys_blocked in \
+    /etc/shadow \
+    /etc/shadow- \
+    /etc/gshadow \
+    /etc/gshadow- \
+    /etc/sudoers \
+    /etc/sudoers.d \
+    /proc \
+    /sys \
+    /dev \
+    /root
+  do
+    if is_same_or_subpath "$candidate" "$sys_blocked"; then
+      return 0
+    fi
+  done
+
+  if is_sensitive_home_subpath "$candidate" "$host_home_raw" ||
+     is_sensitive_home_subpath "$candidate" "$host_home_real"; then
+    return 0
+  fi
+
+  return 1
+}
+
+# 1. Validate workspace selection
+raw_workspace="${positional_workspace:-${CONDUIT_CODE_WORKSPACE:-}}"
+if [[ -z "$raw_workspace" ]]; then
+  echo "Error: Set CONDUIT_CODE_WORKSPACE or pass a workspace directory." >&2
+  exit 1
+fi
+if contains_newline "$raw_workspace"; then
+  echo "Error: Workspace path must not contain newlines." >&2
+  exit 1
+fi
+if [[ ! -d "$raw_workspace" ]]; then
+  echo "Error: Workspace directory does not exist: $raw_workspace" >&2
+  exit 1
+fi
+workspace="$(realpath -- "$raw_workspace")"
+if [[ ! -d "$workspace" ]]; then
+  echo "Error: Resolved workspace is not a directory: $workspace" >&2
+  exit 1
+fi
+if is_blocked_workspace "$workspace"; then
+  echo "Error: Workspace path is blocked for sandbox safety: $workspace" >&2
+  exit 1
+fi
+
+# 2. Validate port
+code_port="${CONDUIT_CODE_PORT:-4097}"
+if [[ ! "$code_port" =~ ^[1-9][0-9]{3,4}$ ]] || ((10#$code_port < 1024 || 10#$code_port > 65535)); then
+  echo "Error: CONDUIT_CODE_PORT must be an integer from 1024 to 65535." >&2
+  exit 1
+fi
+
+# 3. Validate OpenCode binary
+if [[ -n "${CONDUIT_CODE_OPENCODE_BINARY:-}" ]]; then
+  raw_binary="$CONDUIT_CODE_OPENCODE_BINARY"
+else
+  raw_binary="$(command -v opencode 2>/dev/null || true)"
+fi
+if [[ -z "$raw_binary" ]]; then
+  echo "Error: opencode binary not found; set CONDUIT_CODE_OPENCODE_BINARY." >&2
+  exit 1
+fi
+if contains_newline "$raw_binary"; then
+  echo "Error: CONDUIT_CODE_OPENCODE_BINARY must not contain newlines." >&2
+  exit 1
+fi
+if [[ "$dry_run" == "1" ]]; then
+  if [[ ! -f "$raw_binary" ]]; then
+    echo "Error: CONDUIT_CODE_OPENCODE_BINARY does not exist: $raw_binary" >&2
+    exit 1
+  fi
+else
+  if [[ ! -f "$raw_binary" || ! -x "$raw_binary" ]]; then
+    echo "Error: CONDUIT_CODE_OPENCODE_BINARY must be an executable file: $raw_binary" >&2
+    exit 1
+  fi
+fi
+opencode_bin="$(realpath -- "$raw_binary")"
+
+# 4. Validate optional password secret (must never contain newlines or enter argv)
+has_password=0
+if [[ -n "${OPENCODE_SERVER_PASSWORD:-}" ]]; then
+  if contains_newline "$OPENCODE_SERVER_PASSWORD"; then
+    echo "Error: OPENCODE_SERVER_PASSWORD must not contain newlines." >&2
+    exit 1
+  fi
+  has_password=1
+fi
+
+# 5. Validate network isolation setting
+no_net=0
+if [[ "${CONDUIT_SANDBOX_NO_NET:-0}" == "1" ]]; then
+  no_net=1
+fi
+
+# 6. Validate opt-in read-only toolchain binds
+ro_bind_args=()
+extra_path_dirs=()
+
+append_unique_path_dir() {
+  local dir="$1"
+  local existing
+  for existing in "${extra_path_dirs[@]}"; do
+    if [[ "$existing" == "$dir" ]]; then
+      return 0
+    fi
+  done
+  extra_path_dirs+=("$dir")
+}
+
+dir_contains_executable() {
+  local dir="$1"
+  local entry
+  for entry in "$dir"/*; do
+    if [[ -f "$entry" && -x "$entry" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+if [[ -n "${CONDUIT_SANDBOX_RO_BINDS:-}" ]]; then
+  if contains_newline "$CONDUIT_SANDBOX_RO_BINDS"; then
+    echo "Error: CONDUIT_SANDBOX_RO_BINDS must not contain newlines." >&2
+    exit 1
+  fi
+  IFS=':' read -r -a ro_entries <<< "$CONDUIT_SANDBOX_RO_BINDS"
+  for raw_entry in "${ro_entries[@]}"; do
+    [[ -z "$raw_entry" ]] && continue
+    normalized_entry="$(realpath -m -- "$raw_entry")"
+    if is_blocked_ro_bind "$normalized_entry"; then
+      echo "Error: CONDUIT_SANDBOX_RO_BINDS rejects sensitive path: $raw_entry" >&2
+      exit 1
+    fi
+    if [[ ! -e "$raw_entry" ]]; then
+      echo "Error: CONDUIT_SANDBOX_RO_BINDS path does not exist: $raw_entry" >&2
+      exit 1
+    fi
+    real_entry="$(realpath -- "$raw_entry")"
+    if is_blocked_ro_bind "$real_entry"; then
+      echo "Error: CONDUIT_SANDBOX_RO_BINDS rejects sensitive path: $real_entry" >&2
+      exit 1
+    fi
+    ro_bind_args+=(--ro-bind "$real_entry" "$real_entry")
+    if [[ -d "$real_entry" ]]; then
+      if [[ -d "$real_entry/bin" ]]; then
+        append_unique_path_dir "$real_entry/bin"
+      elif [[ "$(basename "$real_entry")" == "bin" ]]; then
+        append_unique_path_dir "$real_entry"
+      elif dir_contains_executable "$real_entry"; then
+        append_unique_path_dir "$real_entry"
+      fi
+    fi
+  done
+fi
+
+sandbox_path="/usr/local/bin:/usr/bin:/bin"
+if ((${#extra_path_dirs[@]} > 0)); then
+  joined_extra_path="$(IFS=':'; printf '%s' "${extra_path_dirs[*]}")"
+  sandbox_path="${joined_extra_path}:${sandbox_path}"
+fi
+
+# 7. Assemble bwrap arguments
+bwrap_args=(
+  --unshare-pid
+  --unshare-uts
+  --unshare-ipc
+  --die-with-parent
+  --new-session
+  --clearenv
+)
+
+if ((no_net)); then
+  bwrap_args+=(--unshare-net)
+fi
+
+bwrap_args+=(--ro-bind /usr /usr)
+for sys_path in /bin /sbin /lib /lib64; do
+  if [[ -L "$sys_path" ]]; then
+    bwrap_args+=(--symlink "$(readlink "$sys_path")" "$sys_path")
+  elif [[ -d "$sys_path" ]]; then
+    bwrap_args+=(--ro-bind "$sys_path" "$sys_path")
+  fi
+done
+
+for etc_path in \
+  /etc/ssl \
+  /etc/ca-certificates \
+  /etc/resolv.conf \
+  /etc/hosts \
+  /etc/nsswitch.conf \
+  /etc/passwd \
+  /etc/group \
+  /etc/localtime \
+  /etc/alternatives
+do
+  if [[ -e "$etc_path" ]]; then
+    bwrap_args+=(--ro-bind "$(realpath -- "$etc_path")" "$etc_path")
+  fi
+done
+
+bwrap_args+=(
+  --proc /proc
+  --dev /dev
+  --tmpfs /tmp
+  --tmpfs /home
+  --dir /home/coder
+  --tmpfs /usr/local/bin
+  --ro-bind "$opencode_bin" /usr/local/bin/opencode
+  --remount-ro /usr/local/bin
+  --bind "$workspace" "$workspace"
+  --chdir "$workspace"
+)
+
+if ((${#ro_bind_args[@]} > 0)); then
+  bwrap_args+=("${ro_bind_args[@]}")
+fi
+
+code_bridge=""
+code_socat=""
+code_pids=()
+
+cleanup() {
+  if ((${#code_pids[@]} > 0)); then
+    kill "${code_pids[@]}" 2>/dev/null || true
+    wait "${code_pids[@]}" 2>/dev/null || true
+  fi
+  if [[ -n "$code_bridge" && -d "$code_bridge" ]]; then
+    rm -rf -- "$code_bridge"
+  fi
+}
+
+if ((no_net)); then
+  if [[ "$dry_run" == "1" ]]; then
+    code_bridge="/tmp/conduit-code-bridge-dry-run"
+  else
+    code_socat="$(command -v socat 2>/dev/null || true)"
+    if [[ -z "$code_socat" ]]; then
+      echo "Error: socat is required when CONDUIT_SANDBOX_NO_NET=1." >&2
+      exit 1
+    fi
+    code_bridge="$(mktemp -d /tmp/conduit-code-XXXXXXXX)"
+    chmod 700 "$code_bridge"
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+  fi
+  bwrap_args+=(--bind "$code_bridge" /bridge)
+fi
+
+bwrap_args+=(
+  --setenv HOME /home/coder
+  --setenv PATH "$sandbox_path"
+  --setenv TERM xterm-256color
+  --setenv LANG C.UTF-8
+  --setenv CONDUIT_SANDBOX bwrap
+  --setenv CONDUIT_SANDBOX_NO_NET "$no_net"
+)
+
+if ((no_net)); then
+  bwrap_args+=(--setenv OPENCODE_DISABLE_MODELS_FETCH 1)
+fi
+
+if ((no_net && has_password)); then
+  bwrap_args+=(
+    -- /bin/sh -eu -c
+    'IFS= read -r OPENCODE_SERVER_PASSWORD; export OPENCODE_SERVER_PASSWORD; socat "UNIX-LISTEN:/bridge/code.sock,mode=0600,fork" "TCP4:127.0.0.1:$1" & exec /usr/local/bin/opencode serve --hostname 127.0.0.1 --port "$1" </dev/null'
+    code-opencode "$code_port"
+  )
+elif ((no_net)); then
+  bwrap_args+=(
+    -- /bin/sh -eu -c
+    'socat "UNIX-LISTEN:/bridge/code.sock,mode=0600,fork" "TCP4:127.0.0.1:$1" & exec /usr/local/bin/opencode serve --hostname 127.0.0.1 --port "$1" </dev/null'
+    code-opencode "$code_port"
+  )
+elif ((has_password)); then
+  bwrap_args+=(
+    -- /bin/sh -eu -c
+    'IFS= read -r OPENCODE_SERVER_PASSWORD; export OPENCODE_SERVER_PASSWORD; exec /usr/local/bin/opencode serve --hostname 127.0.0.1 --port "$1" </dev/null'
+    code-opencode "$code_port"
+  )
+else
+  bwrap_args+=(
+    -- /usr/local/bin/opencode serve --hostname 127.0.0.1 --port "$code_port"
+  )
+fi
+
+if [[ "$dry_run" == "1" ]]; then
+  printf '%s\n' bwrap "${bwrap_args[@]}"
+  exit 0
+fi
+
+if ! command -v bwrap >/dev/null 2>&1; then
+  echo "Error: bwrap (bubblewrap) is required to launch the coding sandbox." >&2
+  exit 1
+fi
+
+if ((no_net)); then
+  env -u OPENCODE_SERVER_PASSWORD "$code_socat" \
+    "TCP4-LISTEN:$code_port,bind=127.0.0.1,reuseaddr,fork" \
+    "UNIX-CONNECT:$code_bridge/code.sock" &
+  code_pids+=("$!")
+
+  if ((has_password)); then
+    bwrap "${bwrap_args[@]}" < <(printf '%s\n' "$OPENCODE_SERVER_PASSWORD") &
+  else
+    bwrap "${bwrap_args[@]}" &
+  fi
+  code_pids+=("$!")
+  wait -n "${code_pids[@]}"
+else
+  if ((has_password)); then
+    bwrap "${bwrap_args[@]}" < <(printf '%s\n' "$OPENCODE_SERVER_PASSWORD")
+  else
+    exec bwrap "${bwrap_args[@]}"
+  fi
+fi
