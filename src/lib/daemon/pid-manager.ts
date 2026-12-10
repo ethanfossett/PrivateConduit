@@ -2,13 +2,27 @@
 // Manages PID and Unix socket files for daemon lifecycle tracking.
 // Extracted from daemon.ts for isolated testability.
 
-import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	unlinkSync,
+	writeFileSync,
+} from "node:fs";
 
 export function writePidFile(configDir: string, pidPath: string): void {
 	if (!existsSync(configDir)) {
-		mkdirSync(configDir, { recursive: true });
+		mkdirSync(configDir, { recursive: true, mode: 0o700 });
 	}
-	writeFileSync(pidPath, String(process.pid), "utf-8");
+	writeFileSync(pidPath, String(process.pid), {
+		encoding: "utf-8",
+		mode: 0o600,
+	});
+	try {
+		chmodSync(pidPath, 0o600);
+	} catch {
+		// Ignore chmod errors on unsupported filesystems
+	}
 }
 
 export function removePidFile(pidPath: string): void {

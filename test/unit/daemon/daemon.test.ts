@@ -1282,13 +1282,21 @@ describe("Ticket 3.1 — Daemon Process", () => {
 			await d.stop();
 		});
 
-		it("HTTP GET /health returns valid JSON with status info", async () => {
+		it("HTTP GET /health returns minimal liveness without leaking status details; /api/status returns full status", async () => {
 			const d = new Daemon(daemonOpts(tmpDir));
 
 			await d.start();
 			const port = d.port;
 
-			const { status, body } = await httpGet(port, "/health");
+			const health = await httpGet(port, "/health");
+			expect(health.status).toBe(200);
+			expect(health.body).toEqual({
+				ok: true,
+				status: "ok",
+				pinEnabled: false,
+			});
+
+			const { status, body } = await httpGet(port, "/api/status");
 			expect(status).toBe(200);
 			expect(body["ok"]).toBe(true);
 			expect(typeof body["uptime"]).toBe("number");
@@ -1296,6 +1304,7 @@ describe("Ticket 3.1 — Daemon Process", () => {
 			expect(body["port"]).toBe(port);
 			expect(typeof body["projectCount"]).toBe("number");
 			expect(typeof body["clientCount"]).toBe("number");
+			expect(body["sandbox"]).toBeDefined();
 
 			await d.stop();
 		});
@@ -2934,7 +2943,7 @@ describe("instance rehydration on daemon restart", () => {
 			name: `PerfInstance ${i}`,
 			port: 5000 + i,
 			managed: false,
-			url: `http://host${i}:${5000 + i}`,
+			url: `http://127.0.0.1:${5000 + i}`,
 		}));
 
 		await saveDaemonConfig(

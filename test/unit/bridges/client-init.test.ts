@@ -590,6 +590,7 @@ describe("handleClientConnected — pending permissions", () => {
 			requestId: pid("perm-1"),
 			toolName: "file_write",
 			toolInput: { patterns: ["/tmp/*"], metadata: {} },
+			always: [],
 		});
 		expect(deps.wsHandler.sendTo).toHaveBeenCalledWith("client-1", {
 			type: "permission_request",
@@ -597,6 +598,7 @@ describe("handleClientConnected — pending permissions", () => {
 			requestId: pid("perm-2"),
 			toolName: "shell_exec",
 			toolInput: { patterns: [], metadata: { command: "rm -rf" } },
+			always: ["shell_exec"],
 		});
 	});
 
@@ -634,6 +636,7 @@ describe("handleClientConnected — pending permissions", () => {
 			requestId: pid("perm-1"),
 			toolName: "Bash",
 			toolInput: { patterns: [], metadata: {} },
+			always: [],
 		});
 	});
 });
@@ -872,6 +875,7 @@ describe("handleClientConnected — real bridges integration (Gap 3)", () => {
 			requestId: pid("perm-real-1"),
 			toolName: "file_write",
 			toolInput: { patterns: ["/tmp/test.txt"], metadata: { foo: "bar" } },
+			always: ["shell_exec"],
 		});
 	});
 
@@ -1030,6 +1034,7 @@ describe("handleClientConnected — API permission rehydration", () => {
 			requestId: pid("per_api1"),
 			toolName: "file_write",
 			toolInput: { patterns: ["/src/*"], metadata: { path: "/src/foo.ts" } },
+			always: [],
 		});
 	});
 
@@ -1153,6 +1158,7 @@ describe("handleClientConnected — API permission rehydration", () => {
 			requestId: pid("per_bridge"),
 			toolName: "Bash",
 			toolInput: { patterns: [], metadata: {} },
+			always: [],
 		});
 	});
 
@@ -1187,6 +1193,7 @@ describe("handleClientConnected — API permission rehydration", () => {
 			requestId: pid("per_sess"),
 			toolName: "file_write",
 			toolInput: { patterns: [], metadata: {} },
+			always: [],
 		});
 	});
 });

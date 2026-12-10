@@ -46,8 +46,10 @@ export interface RequestRouterDeps {
 	pushManager?: PushNotificationManager;
 	/** Paths exempt from the auth gate (e.g. daemon uses ["/setup", "/health", "/api/status"]) */
 	authExemptPaths?: string[];
-	/** Custom health response — daemon returns getStatus() */
+	/** Custom health response for /health */
 	getHealthResponse?: () => object;
+	/** Custom status response for /api/status (falls back to getHealthResponse) */
+	getStatusResponse?: () => object;
 	/** Delegate project API requests — server uses project.onApiRequest */
 	onProjectApiRequest?: (
 		slug: string,
@@ -87,6 +89,7 @@ export class RequestRouter {
 	private readonly pushManager?: PushNotificationManager;
 	private readonly authExemptPaths: string[];
 	private readonly getHealthResponse?: () => object;
+	private readonly getStatusResponse?: () => object;
 	private readonly onProjectApiRequest?: RequestRouterDeps["onProjectApiRequest"];
 	private readonly caRootPath?: string;
 	private readonly caCertDer?: Buffer;
@@ -105,6 +108,8 @@ export class RequestRouter {
 		this.authExemptPaths = deps.authExemptPaths ?? [];
 		if (deps.getHealthResponse != null)
 			this.getHealthResponse = deps.getHealthResponse;
+		if (deps.getStatusResponse != null)
+			this.getStatusResponse = deps.getStatusResponse;
 		this.onProjectApiRequest = deps.onProjectApiRequest;
 		if (deps.caRootPath != null) this.caRootPath = deps.caRootPath;
 		if (deps.caCertDer != null) this.caCertDer = deps.caCertDer;
@@ -259,6 +264,7 @@ export class RequestRouter {
 					isTls: this.isTls,
 					projectCount: () => this.getProjects().length,
 					getHealthResponse: this.getHealthResponse,
+					getStatusResponse: this.getStatusResponse,
 				})
 			) {
 				return;

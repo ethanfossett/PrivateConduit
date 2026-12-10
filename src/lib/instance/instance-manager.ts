@@ -9,6 +9,251 @@ import { TrackedService } from "../daemon/tracked-service.js";
 import { formatErrorDetail } from "../errors.js";
 import type { InstanceConfig, OpenCodeInstance } from "../types.js";
 
+// ─── Security Validation & Sanitization ─────────────────────────────────────
+
+const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+const DANGEROUS_ENV_PREFIXES: readonly string[] = [
+	"LD_",
+	"DYLD_",
+	"OPENCODE_CONFIG",
+	"SSL_CERT_",
+	"CONDUIT_",
+];
+
+const DANGEROUS_ENV_KEYS = new Set<string>([
+	"NODE_OPTIONS",
+	"NODE_EXTRA_CA_CERTS",
+	"NODE_TLS_REJECT_UNAUTHORIZED",
+	"PATH",
+	"SHELL",
+	"ENV",
+	"BASH_ENV",
+	"CDPATH",
+	"IFS",
+	"HOME",
+	"USER",
+	"LOGNAME",
+	"XDG_CONFIG_HOME",
+	"XDG_DATA_HOME",
+	"HTTP_PROXY",
+	"HTTPS_PROXY",
+	"ALL_PROXY",
+	"NO_PROXY",
+	"GIT_SSH_COMMAND",
+	"GIT_EXEC_PATH",
+	"GIT_TEMPLATE_DIR",
+	"GIT_CONFIG_GLOBAL",
+	"GIT_CONFIG_SYSTEM",
+	"EDITOR",
+	"VISUAL",
+	"PAGER",
+	"PROMPT_COMMAND",
+	"ZDOTDIR",
+	"PYTHONPATH",
+	"PYTHONSTARTUP",
+	"PERL5OPT",
+	"RUBYOPT",
+]);
+
+const CLOUD_METADATA_HOSTS = new Set<string>([
+	"169.254.169.254",
+	"169.254.170.2",
+	"fd00:ec2::254",
+	"::ffff:169.254.169.254",
+	"::ffff:a9fe:a9fe",
+	"::ffff:169.254.170.2",
+	"::ffff:a9fe:aa02",
+]);
+
+const SCRUBBED_BASE_ENV_KEYS = new Set<string>([
+	"CONDUIT_PIN",
+	"CONDUIT_PIN_HASH",
+	"NODECODE_API_KEY",
+]);
+
+const SCRUBBED_BASE_ENV_PREFIXES: readonly string[] = [
+	"CONDUIT_CHAT_",
+	"VAPID_",
+	"PRIVATECONDUIT_",
+];
+
+/**
+ * Validate user-supplied environment variables for an OpenCode instance.
+ * Rejects non-plain objects, invalid keys, non-string/NUL values, and
+ * dangerous variables that could hijack execution, TLS, proxies, or Conduit.
+ */
+export function validateInstanceEnv(
+	env: Record<string, string>,
+): Record<string, string> {
+	if (env === null || typeof env !== "object" || Array.isArray(env)) {
+		throw new Error("Instance env must be a plain object");
+	}
+	const proto = Object.getPrototypeOf(env);
+	if (proto !== Object.prototype && proto !== null) {
+		throw new Error("Instance env must be a plain object");
+	}
+
+	const validated: Record<string, string> = {};
+	for (const [key, value] of Object.entries(env)) {
+		if (!key || !ENV_KEY_PATTERN.test(key)) {
+			throw new Error(`Invalid environment variable key: "${key}"`);
+		}
+		if (typeof value !== "string") {
+			throw new Error(`Environment variable "${key}" must have a string value`);
+		}
+		if (value.includes("\0")) {
+			throw new Error(
+				`Environment variable "${key}" must not contain NUL bytes`,
+			);
+		}
+
+		const upper = key.toUpperCase();
+		if (
+			DANGEROUS_ENV_KEYS.has(upper) ||
+			DANGEROUS_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix))
+		) {
+			throw new Error(
+				`Environment variable "${key}" is blocked for security reasons`,
+			);
+		}
+
+		validated[key] = value;
+	}
+
+	return validated;
+}
+
+/**
+ * Returns true if `hostname` refers to a loopback address:
+ * `localhost`, `127.0.0.1`, any `127.x.x.x` IPv4 loopback, `::1`, or `[::1]`.
+ */
+export function isLoopbackHostname(hostname: string): boolean {
+	const raw = hostname.trim().toLowerCase();
+	if (!raw) return false;
+	const host =
+		raw.startsWith("[") && raw.endsWith("]") ? raw.slice(1, -1) : raw;
+
+	if (host === "localhost" || host === "::1" || host === "0:0:0:0:0:0:0:1") {
+		return true;
+	}
+
+	const ipv4Match = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+	if (ipv4Match) {
+		return ipv4Match.slice(1).every((octet) => {
+			const n = Number(octet);
+			return n >= 0 && n <= 255;
+		});
+	}
+
+	return false;
+}
+
+/** Returns true if `urlStr` is a valid http(s) URL pointing to a loopback host. */
+export function isLoopbackUrl(urlStr: string): boolean {
+	try {
+		const parsed = new URL(urlStr);
+		if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+			return false;
+		}
+		return isLoopbackHostname(parsed.hostname);
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Validate an external OpenCode instance URL.
+ * Requires http:/https:, rejects embedded credentials and cloud metadata IPs,
+ * and requires a loopback host unless `CONDUIT_ALLOW_REMOTE_INSTANCES=1`.
+ */
+export function validateInstanceUrl(
+	urlStr: string,
+	env: NodeJS.ProcessEnv = process.env,
+): string {
+	let parsed: URL;
+	try {
+		parsed = new URL(urlStr);
+	} catch {
+		throw new Error(`Invalid URL: ${urlStr}`);
+	}
+
+	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+		throw new Error(
+			`Invalid URL protocol "${parsed.protocol}": only http: and https: are allowed`,
+		);
+	}
+
+	if (parsed.username || parsed.password) {
+		throw new Error("Invalid URL: embedded credentials are not allowed");
+	}
+
+	const rawHost = parsed.hostname.toLowerCase();
+	const host =
+		rawHost.startsWith("[") && rawHost.endsWith("]")
+			? rawHost.slice(1, -1)
+			: rawHost;
+
+	if (CLOUD_METADATA_HOSTS.has(host)) {
+		throw new Error(
+			`Invalid URL: cloud metadata host "${parsed.hostname}" is not allowed`,
+		);
+	}
+
+	if (
+		!isLoopbackHostname(parsed.hostname) &&
+		env["CONDUIT_ALLOW_REMOTE_INSTANCES"] !== "1"
+	) {
+		throw new Error(
+			`Invalid URL: remote instance host "${parsed.hostname}" requires CONDUIT_ALLOW_REMOTE_INSTANCES=1`,
+		);
+	}
+
+	return urlStr;
+}
+
+/**
+ * Return a browser-safe copy of an OpenCodeInstance with `env` omitted
+ * and `envKeys` populated when env vars are configured.
+ */
+export function sanitizeInstanceForClient(
+	inst: OpenCodeInstance,
+): OpenCodeInstance {
+	const { env, ...rest } = inst;
+	const keys = env ? Object.keys(env) : [];
+	if (keys.length > 0) {
+		return { ...rest, envKeys: keys };
+	}
+	return { ...rest };
+}
+
+/**
+ * Build a scrubbed environment for spawning managed OpenCode instances,
+ * stripping Conduit/Chat/Push secrets from the base process env before
+ * merging instance-specific env overrides.
+ */
+export function buildScrubbedSpawnEnv(
+	baseEnv: NodeJS.ProcessEnv = process.env,
+	instanceEnv?: Record<string, string>,
+): Record<string, string> {
+	const scrubbed: Record<string, string> = {};
+	for (const [key, value] of Object.entries(baseEnv)) {
+		if (value === undefined) continue;
+		const upper = key.toUpperCase();
+		if (
+			SCRUBBED_BASE_ENV_KEYS.has(upper) ||
+			SCRUBBED_BASE_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix))
+		) {
+			continue;
+		}
+		scrubbed[key] = value;
+	}
+	if (instanceEnv) {
+		Object.assign(scrubbed, instanceEnv);
+	}
+	return scrubbed;
+}
+
 // ─── Types ──────────────────────────────────────────────────────────────────
 
 export type InstanceSpawner = (
@@ -109,15 +354,13 @@ export class InstanceManager extends TrackedService<InstanceManagerEvents> {
 			);
 		}
 
-		// Validate URL if provided (defense-in-depth: IPC layer already validates,
-		// but direct callers like tests or future APIs should also get a clear error)
+		// Validate URL and env if provided (defense-in-depth: IPC layer may also validate,
+		// but direct callers and WS handlers must also be enforced here)
 		if (config.url) {
-			try {
-				new URL(config.url);
-			} catch {
-				throw new Error(`Invalid URL for instance "${id}": ${config.url}`);
-			}
+			validateInstanceUrl(config.url);
 		}
+		const validatedEnv =
+			config.env != null ? validateInstanceEnv(config.env) : undefined;
 
 		const instance: OpenCodeInstance = {
 			id,
@@ -125,7 +368,7 @@ export class InstanceManager extends TrackedService<InstanceManagerEvents> {
 			port: config.port,
 			managed: config.managed,
 			status: "stopped",
-			...(config.env != null && { env: config.env }),
+			...(validatedEnv != null && { env: validatedEnv }),
 			restartCount: 0,
 			createdAt: Date.now(),
 		};
@@ -174,6 +417,14 @@ export class InstanceManager extends TrackedService<InstanceManagerEvents> {
 	}
 
 	/**
+	 * Returns all registered instances sanitized for browser clients
+	 * (env values stripped, envKeys exposed when non-empty).
+	 */
+	getSanitizedInstances(): OpenCodeInstance[] {
+		return [...this.instances.values()].map(sanitizeInstanceForClient);
+	}
+
+	/**
 	 * Returns a single instance by ID, or undefined if not found.
 	 */
 	getInstance(id: string): OpenCodeInstance | undefined {
@@ -206,10 +457,11 @@ export class InstanceManager extends TrackedService<InstanceManagerEvents> {
 			if (isRunning) instance.needsRestart = true;
 		}
 		if (updates.env !== undefined) {
+			const validatedEnv = validateInstanceEnv(updates.env);
 			const oldEnv = JSON.stringify(instance.env ?? {});
-			const newEnv = JSON.stringify(updates.env);
+			const newEnv = JSON.stringify(validatedEnv);
 			if (oldEnv !== newEnv) {
-				instance.env = { ...updates.env };
+				instance.env = { ...validatedEnv };
 				changed = true;
 				if (isRunning) instance.needsRestart = true;
 			}
@@ -569,16 +821,20 @@ export class InstanceManager extends TrackedService<InstanceManagerEvents> {
 
 	// ─── Default spawner / health checker (private) ─────────────────────────
 
-	/** Default spawner: runs `opencode serve --port {port}` with merged env. */
+	/** Default spawner: runs `opencode serve --hostname 127.0.0.1 --port {port}` with scrubbed env. */
 	private defaultSpawner(
 		port: number,
 		env?: Record<string, string>,
 	): Promise<{ pid: number; process: ChildProcess }> {
 		return new Promise((resolve, reject) => {
-			const proc = spawn("opencode", ["serve", "--port", String(port)], {
-				env: { ...process.env, ...env },
-				stdio: "pipe",
-			});
+			const proc = spawn(
+				"opencode",
+				["serve", "--hostname", "127.0.0.1", "--port", String(port)],
+				{
+					env: buildScrubbedSpawnEnv(process.env, env),
+					stdio: "pipe",
+				},
+			);
 
 			proc.once("spawn", () => {
 				// biome-ignore lint/style/noNonNullAssertion: safe — initialized before this code path

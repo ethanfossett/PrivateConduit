@@ -4,8 +4,23 @@ import type {
 	PushOkResponse,
 	VapidKeyResponse,
 } from "../../shared-types.js";
-import { readBody } from "../http-utils.js";
-import type { PushNotificationManager } from "../push.js";
+import { BodyTooLargeError, readBody } from "../http-utils.js";
+import { type PushNotificationManager, validatePushEndpoint } from "../push.js";
+
+function sendBodyTooLarge(res: ServerResponse): void {
+	res.writeHead(413, {
+		"Content-Type": "application/json",
+		Connection: "close",
+	});
+	res.end(
+		JSON.stringify({
+			error: {
+				code: "BODY_TOO_LARGE",
+				message: "Request body too large",
+			},
+		} satisfies ApiError),
+	);
+}
 
 export async function handlePushRoutes(
 	pathname: string,
@@ -45,28 +60,25 @@ export async function handlePushRoutes(
 			);
 			return true;
 		}
-		const body = await readBody(req);
+		let body: string;
 		try {
-			const { subscription, showDetails } = JSON.parse(body);
-			if (!subscription?.endpoint) {
-				res.writeHead(400, { "Content-Type": "application/json" });
-				res.end(
-					JSON.stringify({
-						error: {
-							code: "BAD_REQUEST",
-							message: "Missing subscription endpoint",
-						},
-					} satisfies ApiError),
-				);
+			body = await readBody(req);
+		} catch (err) {
+			if (err instanceof BodyTooLargeError) {
+				sendBodyTooLarge(res);
 				return true;
 			}
-			pushManager.addSubscription(subscription.endpoint, {
-				endpoint: subscription.endpoint,
-				keys: subscription.keys,
-				showDetails: showDetails === true,
-			});
-			res.writeHead(200, { "Content-Type": "application/json" });
-			res.end(JSON.stringify({ ok: true } satisfies PushOkResponse));
+			throw err;
+		}
+		let parsed: {
+			subscription?: {
+				endpoint?: unknown;
+				keys?: { p256dh?: string; auth?: string };
+			};
+			showDetails?: unknown;
+		};
+		try {
+			parsed = JSON.parse(body);
 		} catch {
 			res.writeHead(400, { "Content-Type": "application/json" });
 			res.end(
@@ -74,7 +86,46 @@ export async function handlePushRoutes(
 					error: { code: "BAD_REQUEST", message: "Invalid JSON" },
 				} satisfies ApiError),
 			);
+			return true;
 		}
+
+		const { subscription, showDetails } = parsed ?? {};
+		if (typeof subscription?.endpoint !== "string" || !subscription.endpoint) {
+			res.writeHead(400, { "Content-Type": "application/json" });
+			res.end(
+				JSON.stringify({
+					error: {
+						code: "BAD_REQUEST",
+						message: "Missing subscription endpoint",
+					},
+				} satisfies ApiError),
+			);
+			return true;
+		}
+
+		const endpointCheck = await pushManager.validateEndpoint(
+			subscription.endpoint,
+		);
+		if (!endpointCheck.ok) {
+			res.writeHead(400, { "Content-Type": "application/json" });
+			res.end(
+				JSON.stringify({
+					error: {
+						code: "INVALID_ENDPOINT",
+						message: endpointCheck.reason,
+					},
+				} satisfies ApiError),
+			);
+			return true;
+		}
+
+		pushManager.addSubscription(subscription.endpoint, {
+			endpoint: subscription.endpoint,
+			...(subscription.keys != null && { keys: subscription.keys }),
+			showDetails: showDetails === true,
+		});
+		res.writeHead(200, { "Content-Type": "application/json" });
+		res.end(JSON.stringify({ ok: true } satisfies PushOkResponse));
 		return true;
 	}
 
@@ -99,7 +150,16 @@ export async function handlePushRoutes(
 	}
 
 	if (pathname === "/api/push/test" && req.method === "POST") {
-		const body = await readBody(req);
+		let body: string;
+		try {
+			body = await readBody(req);
+		} catch (err) {
+			if (err instanceof BodyTooLargeError) {
+				sendBodyTooLarge(res);
+				return true;
+			}
+			throw err;
+		}
 		let endpoint: unknown;
 		try {
 			endpoint = JSON.parse(body)?.endpoint;
@@ -107,6 +167,14 @@ export async function handlePushRoutes(
 			// Report malformed and missing endpoints with the same error below.
 		}
 		if (typeof endpoint !== "string" || !endpoint) {
+			res.writeHead(400, { "Content-Type": "application/json" });
+			res.end(JSON.stringify({ ok: false }));
+			return true;
+		}
+		const endpointCheck = pushManager
+			? await pushManager.validateEndpoint(endpoint)
+			: await validatePushEndpoint(endpoint);
+		if (!endpointCheck.ok) {
 			res.writeHead(400, { "Content-Type": "application/json" });
 			res.end(JSON.stringify({ ok: false }));
 			return true;
@@ -137,7 +205,16 @@ export async function handlePushRoutes(
 			);
 			return true;
 		}
-		const body = await readBody(req);
+		let body: string;
+		try {
+			body = await readBody(req);
+		} catch (err) {
+			if (err instanceof BodyTooLargeError) {
+				sendBodyTooLarge(res);
+				return true;
+			}
+			throw err;
+		}
 		try {
 			const { endpoint } = JSON.parse(body);
 			if (!endpoint) {

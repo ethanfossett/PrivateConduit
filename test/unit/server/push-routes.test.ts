@@ -51,6 +51,7 @@ describe("Push API routes on RelayServer", () => {
 		pushManager = new PushNotificationManager({
 			configDir: tmpDir,
 			_webpush: mockWp,
+			dnsLookup: async () => [{ address: "93.184.216.34", family: 4 }],
 		});
 		await pushManager.init();
 

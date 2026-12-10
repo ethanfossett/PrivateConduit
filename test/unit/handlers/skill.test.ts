@@ -21,10 +21,20 @@ describe("handleGetSkills", () => {
 		});
 	});
 
-	it("honours an explicit directory", async () => {
+	it("honours an explicit contained directory", async () => {
 		const deps = createMockHandlerDeps();
-		await handleGetSkills(deps, "client-1", { directory: "/other" });
-		expect(deps.client.listSkills).toHaveBeenCalledWith("/other");
+		await handleGetSkills(deps, "client-1", { directory: "/test/project/sub" });
+		expect(deps.client.listSkills).toHaveBeenCalledWith("/test/project/sub");
+	});
+
+	it("rejects an out-of-workspace directory", async () => {
+		const deps = createMockHandlerDeps();
+		await handleGetSkills(deps, "client-1", { directory: "/etc" });
+		expect(deps.client.listSkills).not.toHaveBeenCalled();
+		expect(deps.wsHandler.sendTo).toHaveBeenCalledWith(
+			"client-1",
+			expect.objectContaining({ type: "error", code: "FORBIDDEN_PATH" }),
+		);
 	});
 
 	it("degrades to an empty list on failure", async () => {

@@ -74,6 +74,9 @@ function createTestServer(overrides: Partial<RequestRouterDeps> = {}): {
 		...(overrides.getHealthResponse != null && {
 			getHealthResponse: overrides.getHealthResponse,
 		}),
+		...(overrides.getStatusResponse != null && {
+			getStatusResponse: overrides.getStatusResponse,
+		}),
 		...(overrides.onProjectApiRequest != null && {
 			onProjectApiRequest: overrides.onProjectApiRequest,
 		}),
@@ -423,6 +426,58 @@ describe("RequestRouter", () => {
 			};
 			expect(body.custom).toBe("status");
 			expect(body.projectCount).toBe(42);
+		});
+
+		it("serves separate getHealthResponse and getStatusResponse when both provided", async () => {
+			testServer = createTestServer({
+				getHealthResponse: () => ({ ok: true }),
+				getStatusResponse: () => ({
+					ok: true,
+					projects: [{ slug: "secret-proj" }],
+					port: 2633,
+				}),
+			});
+			await testServer.start();
+
+			const healthRes = await fetch(testServer.url("/health"));
+			expect(healthRes.status).toBe(200);
+			expect(await healthRes.json()).toEqual({ ok: true });
+
+			const statusRes = await fetch(testServer.url("/api/status"));
+			expect(statusRes.status).toBe(200);
+			expect(await statusRes.json()).toEqual({
+				ok: true,
+				projects: [{ slug: "secret-proj" }],
+				port: 2633,
+			});
+		});
+
+		it("gates /api/status behind PIN auth while allowing exempt /health", async () => {
+			const auth = new AuthManager();
+			auth.setPin("123456");
+			testServer = createTestServer({
+				auth,
+				authExemptPaths: ["/health"],
+				getHealthResponse: () => ({ ok: true }),
+				getStatusResponse: () => ({ ok: true, secret: "details" }),
+			});
+			await testServer.start();
+
+			const healthRes = await fetch(testServer.url("/health"));
+			expect(healthRes.status).toBe(200);
+			expect(await healthRes.json()).toEqual({ ok: true });
+
+			const unauthStatus = await fetch(testServer.url("/api/status"));
+			expect(unauthStatus.status).toBe(401);
+
+			const authedStatus = await fetch(testServer.url("/api/status"), {
+				headers: { "X-Relay-Pin": "123456" },
+			});
+			expect(authedStatus.status).toBe(200);
+			expect(await authedStatus.json()).toEqual({
+				ok: true,
+				secret: "details",
+			});
 		});
 	});
 

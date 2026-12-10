@@ -436,6 +436,8 @@ export async function createProjectRelay(
 		permissionBridge,
 		rateLimiter,
 		wsHandler,
+		client,
+		log,
 	});
 
 	// ── Return project relay ────────────────────────────────────────────────

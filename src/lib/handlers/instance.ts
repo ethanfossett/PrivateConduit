@@ -4,6 +4,7 @@
 // broadcasts updated instance_list to all connected clients after mutations.
 
 import { formatErrorDetail } from "../errors.js";
+import { sanitizeInstanceForClient } from "../instance/instance-manager.js";
 import type { PayloadMap } from "./payloads.js";
 import type { HandlerDeps } from "./types.js";
 
@@ -13,7 +14,9 @@ import type { HandlerDeps } from "./types.js";
  */
 function broadcastInstanceList(deps: HandlerDeps): void {
 	if (!deps.instanceMgmt) return;
-	const instances = deps.instanceMgmt.getInstances();
+	const instances = deps.instanceMgmt
+		.getInstances()
+		.map(sanitizeInstanceForClient);
 	deps.wsHandler.broadcast({ type: "instance_list", instances });
 }
 

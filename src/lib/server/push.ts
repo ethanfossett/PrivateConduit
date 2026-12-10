@@ -3,7 +3,9 @@
 // Manages VAPID keys, browser subscriptions, and sending notifications.
 
 import { randomUUID } from "node:crypto";
+import { lookup as dnsLookup } from "node:dns/promises";
 import {
+	chmodSync,
 	mkdirSync,
 	readFileSync,
 	renameSync,
@@ -11,11 +13,261 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
+import { isIP } from "node:net";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 
 import { DEFAULT_CONFIG_DIR } from "../env.js";
 import { createLogger } from "../logger.js";
+
+// ─── Push Endpoint SSRF Validation ────────────────────────────────────────────
+
+export type DnsLookupFn = (
+	hostname: string,
+	options: { all: true },
+) => Promise<Array<{ address: string; family: number }>>;
+
+export type PushEndpointValidationResult =
+	| { ok: true }
+	| { ok: false; reason: string };
+
+function isPrivateOrReservedIpv4Octets(
+	a: number,
+	b: number,
+	c: number,
+	_d: number,
+): boolean {
+	if (a === 0) return true; // 0.0.0.0/8
+	if (a === 10) return true; // 10.0.0.0/8
+	if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 (CGNAT)
+	if (a === 127) return true; // 127.0.0.0/8 (loopback)
+	if (a === 169 && b === 254) return true; // 169.254.0.0/16 (link-local / metadata)
+	if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+	if (a === 192 && b === 0 && c === 0) return true; // 192.0.0.0/24
+	if (a === 192 && b === 168) return true; // 192.168.0.0/16
+	if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15
+	if (a >= 224) return true; // 224.0.0.0/4 (multicast) & 240.0.0.0/4 (reserved/broadcast)
+	return false;
+}
+
+function expandIpv6(addr: string): number[] | null {
+	let normalized = addr.toLowerCase();
+
+	// Handle dotted-quad IPv4 suffix (e.g. ::ffff:127.0.0.1)
+	const lastColon = normalized.lastIndexOf(":");
+	if (lastColon !== -1 && normalized.slice(lastColon + 1).includes(".")) {
+		const ipv4Part = normalized.slice(lastColon + 1);
+		if (isIP(ipv4Part) !== 4) return null;
+		const octets = ipv4Part.split(".").map((s) => Number.parseInt(s, 10));
+		if (octets.length !== 4 || octets.some((n) => Number.isNaN(n))) return null;
+		const [a, b, c, d] = octets;
+		if (
+			a === undefined ||
+			b === undefined ||
+			c === undefined ||
+			d === undefined
+		) {
+			return null;
+		}
+		const hi = ((a << 8) | b).toString(16);
+		const lo = ((c << 8) | d).toString(16);
+		normalized = `${normalized.slice(0, lastColon + 1)}${hi}:${lo}`;
+	}
+
+	const halves = normalized.split("::");
+	if (halves.length > 2) return null;
+
+	const leftParts = halves[0] ? halves[0].split(":").filter(Boolean) : [];
+	const rightParts =
+		halves.length === 2 && halves[1]
+			? halves[1].split(":").filter(Boolean)
+			: [];
+
+	const missing = 8 - (leftParts.length + rightParts.length);
+	if (halves.length === 1 && missing !== 0) return null;
+	if (halves.length === 2 && missing < 0) return null;
+
+	const allParts = [
+		...leftParts,
+		...Array<string>(Math.max(0, missing)).fill("0"),
+		...rightParts,
+	];
+	if (allParts.length !== 8) return null;
+
+	const groups: number[] = [];
+	for (const part of allParts) {
+		if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+		groups.push(Number.parseInt(part, 16));
+	}
+	return groups;
+}
+
+/**
+ * Returns true if `ip` is a private, loopback, link-local, multicast,
+ * CGNAT, or otherwise reserved IPv4 or IPv6 address (including IPv4-mapped IPv6).
+ */
+export function isPrivateOrReservedIp(ip: string): boolean {
+	const raw = ip.trim().toLowerCase();
+	const stripped =
+		raw.startsWith("[") && raw.endsWith("]") ? raw.slice(1, -1) : raw;
+	const zoneIdx = stripped.indexOf("%");
+	const clean = zoneIdx === -1 ? stripped : stripped.slice(0, zoneIdx);
+
+	const family = isIP(clean);
+	if (family === 4) {
+		const parts = clean.split(".").map((s) => Number.parseInt(s, 10));
+		const [a, b, c, d] = parts;
+		if (
+			parts.length !== 4 ||
+			parts.some((n) => Number.isNaN(n)) ||
+			a === undefined ||
+			b === undefined ||
+			c === undefined ||
+			d === undefined
+		) {
+			return true;
+		}
+		return isPrivateOrReservedIpv4Octets(a, b, c, d);
+	}
+
+	if (family === 6) {
+		const groups = expandIpv6(clean);
+		const g0 = groups?.[0];
+		if (!groups || g0 === undefined) return true;
+		// :: (unspecified)
+		if (groups.every((g) => g === 0)) return true;
+		// ::1 (loopback)
+		if (groups.slice(0, 7).every((g) => g === 0) && groups[7] === 1) {
+			return true;
+		}
+		// fc00::/7 (ULA)
+		if ((g0 & 0xfe00) === 0xfc00) return true;
+		// fe80::/10 (link-local)
+		if ((g0 & 0xffc0) === 0xfe80) return true;
+		// ff00::/8 (multicast)
+		if ((g0 & 0xff00) === 0xff00) return true;
+		// ::ffff:0:0/96 (IPv4-mapped IPv6)
+		const hi = groups[6];
+		const lo = groups[7];
+		if (
+			groups[0] === 0 &&
+			groups[1] === 0 &&
+			groups[2] === 0 &&
+			groups[3] === 0 &&
+			groups[4] === 0 &&
+			groups[5] === 0xffff &&
+			hi !== undefined &&
+			lo !== undefined
+		) {
+			return isPrivateOrReservedIpv4Octets(
+				(hi >> 8) & 0xff,
+				hi & 0xff,
+				(lo >> 8) & 0xff,
+				lo & 0xff,
+			);
+		}
+		return false;
+	}
+
+	return false;
+}
+
+/**
+ * Validate a Web Push subscription endpoint against SSRF attacks.
+ * Requires https:, rejects credentials, local/internal hostnames, private/reserved
+ * IP literals, and fails closed if DNS resolution fails or returns ANY private IP.
+ */
+export async function validatePushEndpoint(
+	endpoint: string,
+	lookupFn: DnsLookupFn = dnsLookup,
+): Promise<PushEndpointValidationResult> {
+	if (typeof endpoint !== "string" || endpoint.trim().length === 0) {
+		return { ok: false, reason: "Missing push endpoint" };
+	}
+
+	let parsed: URL;
+	try {
+		parsed = new URL(endpoint);
+	} catch {
+		return { ok: false, reason: "Invalid push endpoint URL" };
+	}
+
+	if (parsed.protocol !== "https:") {
+		return { ok: false, reason: "Push endpoint must use https:" };
+	}
+
+	if (parsed.username || parsed.password) {
+		return { ok: false, reason: "Push endpoint must not include credentials" };
+	}
+
+	const rawHost = parsed.hostname.toLowerCase();
+	if (!rawHost) {
+		return { ok: false, reason: "Push endpoint must include a hostname" };
+	}
+
+	const host =
+		rawHost.startsWith("[") && rawHost.endsWith("]")
+			? rawHost.slice(1, -1)
+			: rawHost;
+	const normHost = host.endsWith(".") ? host.slice(0, -1) : host;
+	if (!normHost) {
+		return { ok: false, reason: "Push endpoint must include a hostname" };
+	}
+
+	if (
+		normHost === "localhost" ||
+		normHost.endsWith(".localhost") ||
+		normHost.endsWith(".local") ||
+		normHost.endsWith(".internal")
+	) {
+		return {
+			ok: false,
+			reason: "Local and internal push endpoints are not allowed",
+		};
+	}
+
+	if (isIP(host) !== 0) {
+		if (isPrivateOrReservedIp(host)) {
+			return {
+				ok: false,
+				reason: "Private or reserved IP push endpoints are not allowed",
+			};
+		}
+		return { ok: true };
+	}
+
+	let records: Array<{ address: string; family: number }>;
+	try {
+		records = await lookupFn(normHost, { all: true });
+	} catch {
+		return {
+			ok: false,
+			reason: "Push endpoint hostname could not be resolved",
+		};
+	}
+
+	if (!Array.isArray(records) || records.length === 0) {
+		return {
+			ok: false,
+			reason: "Push endpoint hostname returned no addresses",
+		};
+	}
+
+	for (const record of records) {
+		if (
+			!record?.address ||
+			isIP(record.address) === 0 ||
+			isPrivateOrReservedIp(record.address)
+		) {
+			return {
+				ok: false,
+				reason: "Push endpoint resolves to a private or reserved IP address",
+			};
+		}
+	}
+
+	return { ok: true };
+}
 
 // web-push is CJS-only — use createRequire (same pattern as ws in ws-handler.ts)
 const require = createRequire(import.meta.url);
@@ -57,6 +309,12 @@ export interface PushManagerOptions {
 	configDir?: string;
 	/** Override web-push module (for testing) */
 	_webpush?: WebPushModule;
+	/** Injectable DNS lookup for push endpoint SSRF validation (for testing) */
+	dnsLookup?: DnsLookupFn;
+	/** Custom push endpoint validator override (for testing) */
+	validateEndpoint?: (
+		endpoint: string,
+	) => Promise<PushEndpointValidationResult>;
 }
 
 export interface PushPayload {
@@ -84,6 +342,10 @@ export class PushNotificationManager {
 	private readonly vapidSubject: string;
 	private readonly configDir: string;
 	private readonly webpush: WebPushModule;
+	private readonly dnsLookupFn: DnsLookupFn | undefined;
+	private readonly customValidateEndpoint:
+		| ((endpoint: string) => Promise<PushEndpointValidationResult>)
+		| undefined;
 	private vapidKeys: { publicKey: string; privateKey: string } | null = null;
 	private subscriptions = new Map<string, PushSubscriptionData>();
 	private history: NotificationEntry[] = [];
@@ -92,6 +354,18 @@ export class PushNotificationManager {
 		this.vapidSubject = options?.vapidSubject ?? "mailto:admin@conduit.dev";
 		this.configDir = options?.configDir ?? DEFAULT_CONFIG_DIR;
 		this.webpush = options?._webpush ?? defaultWebpush;
+		this.dnsLookupFn = options?.dnsLookup;
+		this.customValidateEndpoint = options?.validateEndpoint;
+	}
+
+	/** Validate a push subscription endpoint using this manager's SSRF validator. */
+	async validateEndpoint(
+		endpoint: string,
+	): Promise<PushEndpointValidationResult> {
+		if (this.customValidateEndpoint) {
+			return this.customValidateEndpoint(endpoint);
+		}
+		return validatePushEndpoint(endpoint, this.dnsLookupFn);
 	}
 
 	// ─── Init: generate or load VAPID keys, restore subscriptions ──────
@@ -228,13 +502,21 @@ export class PushNotificationManager {
 	): Promise<boolean> {
 		const sub = this.subscriptions.get(clientId);
 		if (!sub) return false;
+		const endpointCheck = await this.validateEndpoint(sub.endpoint);
+		if (!endpointCheck.ok) {
+			this.log.warn(
+				`Blocked push delivery to unsafe endpoint: ${endpointCheck.reason}`,
+			);
+			return false;
+		}
 		const json = JSON.stringify(
 			sub.showDetails === true || payload.type === "delivery_check"
 				? payload
 				: {
-						...payload,
+						type: "alert",
 						title: "Conduit",
 						body: "Open Conduit to view this alert.",
+						tag: "conduit-alert",
 					},
 		);
 		const TTL =
@@ -283,6 +565,7 @@ export class PushNotificationManager {
 			([clientId, sub]) => ({ clientId, ...sub }),
 		);
 		try {
+			mkdirSync(this.configDir, { recursive: true, mode: 0o700 });
 			writeFileSync(
 				subFile,
 				JSON.stringify(
@@ -290,7 +573,9 @@ export class PushNotificationManager {
 					null,
 					2,
 				),
+				{ encoding: "utf8", mode: 0o600 },
 			);
+			chmodSync(subFile, 0o600);
 		} catch {
 			// Best-effort — directory may not exist yet before init
 		}
@@ -343,8 +628,16 @@ export class PushNotificationManager {
 		}
 
 		const keys = this.webpush.generateVAPIDKeys();
-		mkdirSync(this.configDir, { recursive: true });
-		writeFileSync(keyFile, JSON.stringify(keys, null, 2));
+		mkdirSync(this.configDir, { recursive: true, mode: 0o700 });
+		writeFileSync(keyFile, JSON.stringify(keys, null, 2), {
+			encoding: "utf8",
+			mode: 0o600,
+		});
+		try {
+			chmodSync(keyFile, 0o600);
+		} catch {
+			// Ignore chmod errors on unsupported filesystems
+		}
 		return keys;
 	}
 

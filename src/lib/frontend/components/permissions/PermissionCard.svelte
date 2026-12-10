@@ -6,10 +6,15 @@
 	import { onDestroy } from "svelte";
 	import type { PermissionRequest } from "../../types.js";
 	import { wsSend } from "../../stores/ws.svelte.js";
+	import {
+		assessPermissionRisk,
+		formatPermissionDetails,
+	} from "../../utils/permission-risk.js";
 	let { request }: { request: PermissionRequest } = $props();
 
 	let resolved = $state<"allow" | "allow_always" | "deny" | null>(null);
 	let showAlwaysOptions = $state(false);
+	let expanded = $state(false);
 	let delivery = $state("");
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	onDestroy(() => clearTimeout(timer));
@@ -30,36 +35,14 @@
 		}, 8000);
 	}
 
-	// Format tool input for display (unchanged logic)
-	const inputDisplay = $derived.by(() => {
-		if (!request.toolInput) return "";
-		const toolInput = request.toolInput;
-		const toolName = request.toolName.toLowerCase();
-
-		if (toolName === "bash" || toolName === "command") {
-			const cmd = toolInput.command ?? toolInput.cmd ?? toolInput.input;
-			if (typeof cmd === "string") return cmd;
-		}
-		if (toolName === "edit" || toolName === "write" || toolName === "read") {
-			const path = toolInput.file_path ?? toolInput.path ?? toolInput.file;
-			if (typeof path === "string") return path;
-		}
-
-		const entries = Object.entries(toolInput).filter(
-			([_, v]) => v !== undefined && v !== null,
-		);
-		if (entries.length === 0) return "";
-		return entries
-			.map(
-				([k, v]) =>
-					`${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`,
-			)
-			.join("\n")
-			.slice(0, 500);
-	});
-
 	const alwaysPatterns = $derived(request.always ?? []);
 	const hasPatterns = $derived(alwaysPatterns.length > 0);
+	const details = $derived(
+		formatPermissionDetails(request.toolName, request.toolInput),
+	);
+	const risk = $derived(
+		assessPermissionRisk(request.toolName, request.toolInput, alwaysPatterns),
+	);
 
 	function handleAllow() { sendDecision("allow"); }
 	function handleAlwaysAllowTool() { sendDecision("allow_always", "tool"); }
@@ -67,12 +50,7 @@
 
 	function handleAlwaysAllow() {
 		if (resolved) return;
-		if (hasPatterns) {
-			showAlwaysOptions = !showAlwaysOptions;
-		} else {
-			// No patterns available — default to tool-level
-			handleAlwaysAllowTool();
-		}
+		showAlwaysOptions = !showAlwaysOptions;
 	}
 
 	function handleDeny() { sendDecision("deny"); }
@@ -83,21 +61,56 @@
 	data-request-id={request.requestId}
 >
 	<div
-		class="permission-card bg-bg-alt border border-border rounded-xl p-3"
+		class="permission-card bg-bg-alt border rounded-xl p-3 {risk.level === 'high' ? 'border-amber-500/60' : 'border-border'}"
 	>
-		<div class="text-base font-medium mb-2 text-text">
-			Permission Required
+		<div class="flex items-center justify-between gap-2 mb-2">
+			<div class="text-base font-medium text-text">
+				Permission Required
+			</div>
+			{#if risk.level === "high"}
+				<span
+					class="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold uppercase tracking-wide bg-error/15 border border-error/40 text-error"
+					data-testid="permission-high-risk-badge"
+				>
+					High Risk
+				</span>
+			{/if}
 		</div>
+
+		{#if risk.level === "high"}
+			<div
+				role="alert"
+				class="mb-2.5 flex flex-wrap items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-300"
+				data-testid="permission-risk-reasons"
+			>
+				{#each risk.reasons as reason}
+					<span class="rounded bg-amber-500/20 px-1.5 py-0.5 font-medium text-amber-200">
+						{reason}
+					</span>
+				{/each}
+			</div>
+		{/if}
 
 		<div class="font-mono text-xs text-accent mb-1 break-all">
 			{request.toolName}
 		</div>
 
-		{#if inputDisplay}
-			<div
-				class="font-mono text-xs text-text-secondary mb-2.5 bg-code-bg rounded-md p-2 max-h-[150px] overflow-y-auto whitespace-pre-wrap break-all"
-			>
-				{inputDisplay}
+		{#if details.fullText}
+			<div class="mb-2.5">
+				<div
+					class="font-mono text-xs text-text-secondary bg-code-bg rounded-md p-2 whitespace-pre-wrap break-all {expanded ? 'max-h-[420px]' : 'max-h-[150px]'} overflow-y-auto"
+				>
+					{details.truncated && !expanded ? details.summary : details.fullText}
+				</div>
+				{#if details.truncated}
+					<button
+						type="button"
+						class="mt-1 text-xs text-accent hover:underline cursor-pointer bg-transparent border-none p-0"
+						onclick={() => { expanded = !expanded; }}
+					>
+						{expanded ? "Collapse" : "Show full details"}
+					</button>
+				{/if}
 			</div>
 		{/if}
 
@@ -114,7 +127,7 @@
 					class="min-h-[48px] flex-1 px-4 py-2 rounded-lg border cursor-pointer font-sans text-sm font-medium bg-success/[0.08] border-success/15 text-success/70 hover:bg-success/15"
 					onclick={handleAlwaysAllow}
 				>
-					Always Allow{hasPatterns ? " \u25BE" : ""}
+					Always Allow &#x25BE;
 				</button>
 				<button
 					class="min-h-[48px] flex-1 px-4 py-2 rounded-lg border border-border cursor-pointer font-sans text-sm font-medium text-error hover:bg-error/[0.08]"
@@ -126,21 +139,36 @@
 
 			{#if showAlwaysOptions}
 				<div class="mt-2 flex flex-col gap-1.5">
-					<div class="text-xs text-text-secondary mb-0.5">Always allow:</div>
-					<button
-						class="w-full text-left px-3 py-2 rounded-lg border border-success/15 cursor-pointer font-sans text-xs font-medium text-success/80 hover:bg-success/[0.06]"
-						onclick={handleAlwaysAllowTool}
-					>
-						All <span class="font-mono">{request.toolName}</span> operations
-					</button>
-					{#each alwaysPatterns as pattern}
+					{#if hasPatterns}
+						<div class="text-xs text-text-secondary mb-0.5">Always allow:</div>
+						{#each alwaysPatterns as pattern}
+							<button
+								class="w-full text-left px-3 py-2 rounded-lg border border-border cursor-pointer font-mono text-xs text-text-secondary hover:bg-success/[0.06] hover:text-success/80 hover:border-success/15 break-all"
+								onclick={() => handleAlwaysAllowPattern(pattern)}
+							>
+								{pattern}
+							</button>
+						{/each}
 						<button
-							class="w-full text-left px-3 py-2 rounded-lg border border-border cursor-pointer font-mono text-xs text-text-secondary hover:bg-success/[0.06] hover:text-success/80 hover:border-success/15 break-all"
-							onclick={() => handleAlwaysAllowPattern(pattern)}
+							class="w-full text-left px-3 py-2 rounded-lg border border-amber-500/30 cursor-pointer font-sans text-xs font-medium text-amber-300 hover:bg-amber-500/10"
+							onclick={handleAlwaysAllowTool}
 						>
-							{pattern}
+							All <span class="font-mono">{request.toolName}</span> operations
 						</button>
-					{/each}
+					{:else}
+						<div
+							role="alert"
+							class="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+						>
+							No narrow pattern was provided. Confirm allowing ALL <span class="font-mono font-semibold">{request.toolName}</span> operations (*)?
+						</div>
+						<button
+							class="w-full text-left px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 cursor-pointer font-sans text-xs font-medium text-amber-200 hover:bg-amber-500/20"
+							onclick={handleAlwaysAllowTool}
+						>
+							All <span class="font-mono">{request.toolName}</span> operations
+						</button>
+					{/if}
 				</div>
 			{/if}
 		{:else}

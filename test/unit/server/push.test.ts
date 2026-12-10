@@ -51,6 +51,10 @@ function makeTmpDir(): string {
 	return mkdtempSync(join(tmpdir(), "push-test-"));
 }
 
+const mockPublicDns = async () => [
+	{ address: "93.184.216.34", family: 4 as const },
+];
+
 function makeSub(
 	endpoint = "https://push.example.com/sub/abc",
 ): PushSubscriptionData {
@@ -84,6 +88,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("generates keys on first init", async () => {
 			const { mock, generateVAPIDKeys } = createMockWebpush();
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -98,6 +103,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("persists keys to vapid.json", async () => {
 			const { mock } = createMockWebpush();
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -116,6 +122,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 
 			// First init creates keys
 			const mgr1 = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -126,6 +133,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 
 			// Second init should load from file
 			const mgr2 = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -138,6 +146,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("uses custom vapidSubject", async () => {
 			const { mock } = createMockWebpush();
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				vapidSubject: "mailto:test@example.com",
 				_webpush: mock,
@@ -153,6 +162,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("returns null before init", () => {
 			const { mock } = createMockWebpush();
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -162,6 +172,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("returns the public key after init", async () => {
 			const { mock } = createMockWebpush();
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -182,6 +193,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 			writeFileSync(keyFile, "this is not valid json {{{");
 
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -205,6 +217,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 			writeFileSync(keyFile, JSON.stringify({ publicKey: "partial-only" }));
 
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -225,6 +238,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("starts with zero subscriptions", async () => {
 			const { mock } = createMockWebpush();
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -235,6 +249,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("addSubscription increments count", async () => {
 			const { mock } = createMockWebpush();
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -247,6 +262,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("addSubscription with different clients", async () => {
 			const { mock } = createMockWebpush();
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -260,6 +276,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("addSubscription replaces existing client subscription", async () => {
 			const { mock } = createMockWebpush();
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -273,6 +290,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("removeSubscription decrements count", async () => {
 			const { mock } = createMockWebpush();
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -286,6 +304,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("removeSubscription with non-existent client is a no-op", async () => {
 			const { mock } = createMockWebpush();
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -298,6 +317,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("ignores subscriptions without an endpoint", async () => {
 			const { mock } = createMockWebpush();
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -315,6 +335,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("sends permission payload with correct title and body", async () => {
 			const { mock, sendNotification } = createMockWebpush();
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -345,6 +366,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("sends completion payload with session info", async () => {
 			const { mock, sendNotification } = createMockWebpush();
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -372,6 +394,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 	it("hides system notification details by default and preserves the recovery link", async () => {
 		const { mock, sendNotification } = createMockWebpush();
 		const manager = new PushNotificationManager({
+			dnsLookup: mockPublicDns,
 			configDir: tmpDir,
 			_webpush: mock,
 		});
@@ -386,17 +409,22 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		});
 
 		const [, payload] = sendNotification.mock.calls[0] ?? [];
-		expect(JSON.parse(payload ?? "{}")).toMatchObject({
+		const parsed = JSON.parse(payload ?? "{}");
+		expect(parsed).toEqual({
+			type: "alert",
 			title: "Conduit",
 			body: "Open Conduit to view this alert.",
-			sessionId: "ses_1",
+			tag: "conduit-alert",
 		});
+		expect(parsed.sessionId).toBeUndefined();
+		expect(parsed.slug).toBeUndefined();
 		expect(manager.listNotifications()[0]).toMatchObject({
 			body: "Private project",
 		});
 		manager.clearNotificationHistory();
 
 		const restarted = new PushNotificationManager({
+			dnsLookup: mockPublicDns,
 			configDir: tmpDir,
 			_webpush: mock,
 		});
@@ -410,6 +438,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("sends error payload with error summary", async () => {
 			const { mock, sendNotification } = createMockWebpush();
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -440,6 +469,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("sends to every subscribed client", async () => {
 			const { mock, sendNotification } = createMockWebpush();
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -460,6 +490,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("sends to zero clients without error", async () => {
 			const { mock, sendNotification } = createMockWebpush();
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -478,6 +509,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("sends only to the specified client", async () => {
 			const { mock, sendNotification } = createMockWebpush();
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -497,6 +529,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("does nothing for non-existent client", async () => {
 			const { mock, sendNotification } = createMockWebpush();
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -515,6 +548,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 			sendNotification.mockRejectedValueOnce({ statusCode: 410 });
 
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -532,6 +566,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 			sendNotification.mockRejectedValueOnce({ statusCode: 404 });
 
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -547,6 +582,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 			sendNotification.mockRejectedValueOnce({ statusCode: 403 });
 
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -562,6 +598,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 			sendNotification.mockRejectedValueOnce({ statusCode: 500 });
 
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -580,6 +617,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 				.mockResolvedValueOnce({ statusCode: 201 }); // client-3 ok
 
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -598,6 +636,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 			sendNotification.mockRejectedValueOnce({ statusCode: 410 });
 
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -615,6 +654,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("throws if sendToAll called before init", async () => {
 			const { mock } = createMockWebpush();
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -628,6 +668,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("throws if sendTo called before init", async () => {
 			const { mock } = createMockWebpush();
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -645,6 +686,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("passes vapidDetails to sendNotification", async () => {
 			const { mock, sendNotification } = createMockWebpush();
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				vapidSubject: "mailto:custom@example.com",
 				_webpush: mock,
@@ -675,6 +717,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 
 			// First instance: init + add subscriptions
 			const mgr1 = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -685,6 +728,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 
 			// Second instance: should load subscriptions from disk
 			const mgr2 = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -697,6 +741,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 
 			// First instance with key_1
 			const mgr1 = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -718,6 +763,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 
 			// Second instance loads different VAPID key — subscriptions should be cleared
 			const mgr2 = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -728,6 +774,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("keeps recent alerts after restart even without a push subscription", async () => {
 			const { mock, sendNotification } = createMockWebpush();
 			const first = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -741,6 +788,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 			});
 
 			const restarted = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -758,6 +806,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("restores subscriptions without sending silent notifications", async () => {
 			const { mock, sendNotification } = createMockWebpush();
 			const first = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -765,6 +814,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 			first.addSubscription("client-1", makeSub());
 
 			const restarted = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -777,6 +827,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("saves subscriptions to push-subs.json on addSubscription", async () => {
 			const { mock } = createMockWebpush();
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -795,6 +846,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("saves subscriptions to push-subs.json on removeSubscription", async () => {
 			const { mock } = createMockWebpush();
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -812,6 +864,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 			const { mock } = createMockWebpush();
 			// No push-subs.json in tmpDir — should not throw
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -827,6 +880,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 			writeFileSync(subFile, "not valid json {{{");
 
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -837,6 +891,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("saves after sendToAll removes dead subscriptions", async () => {
 			const { mock, sendNotification } = createMockWebpush();
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -861,6 +916,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		it("saves after sendTo removes a dead subscription", async () => {
 			const { mock, sendNotification } = createMockWebpush();
 			const mgr = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -879,6 +935,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 			const { mock } = createMockWebpush();
 
 			const mgr1 = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});
@@ -890,6 +947,7 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 
 			// Second instance should have the keys intact
 			const mgr2 = new PushNotificationManager({
+				dnsLookup: mockPublicDns,
 				configDir: tmpDir,
 				_webpush: mock,
 			});

@@ -105,12 +105,23 @@ export class PermissionBridge {
 
 	/** Check for timed-out permissions and return their IDs */
 	checkTimeouts(): string[] {
+		return this.checkTimeoutsDetailed().map((entry) => entry.requestId);
+	}
+
+	/** Check for timed-out permissions and return their request and session IDs */
+	checkTimeoutsDetailed(): Array<{
+		requestId: PermissionId;
+		sessionId: string;
+	}> {
 		const now = this.now();
-		const timedOut: string[] = [];
+		const timedOut: Array<{ requestId: PermissionId; sessionId: string }> = [];
 
 		for (const [id, entry] of this.pending) {
 			if (now - entry.timestamp >= this.timeoutMs) {
-				timedOut.push(id);
+				timedOut.push({
+					requestId: entry.requestId,
+					sessionId: entry.sessionId,
+				});
 				this.pending.delete(id);
 			}
 		}

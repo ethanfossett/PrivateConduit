@@ -5,7 +5,12 @@ import type {
 	AuthResponse,
 	AuthStatusResponse,
 } from "../../shared-types.js";
-import { getClientIp, parseCookies, readBody } from "../http-utils.js";
+import {
+	BodyTooLargeError,
+	getClientIp,
+	parseCookies,
+	readBody,
+} from "../http-utils.js";
 import { isHttpsRequest } from "../origin.js";
 
 export function getSessionCookieName(): string {
@@ -42,7 +47,27 @@ export async function handleAuthLogin(
 	sessionCookieName: string,
 	isTls: boolean,
 ): Promise<void> {
-	const body = await readBody(req);
+	let body: string;
+	try {
+		body = await readBody(req);
+	} catch (err) {
+		if (err instanceof BodyTooLargeError) {
+			res.writeHead(413, {
+				"Content-Type": "application/json",
+				Connection: "close",
+			});
+			res.end(
+				JSON.stringify({
+					error: {
+						code: "BODY_TOO_LARGE",
+						message: "Request body too large",
+					},
+				} satisfies ApiError),
+			);
+			return;
+		}
+		throw err;
+	}
 	let pin: string;
 
 	try {

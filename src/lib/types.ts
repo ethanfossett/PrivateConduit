@@ -1,6 +1,7 @@
 // ─── Shared Types ───────────────────────────────────────────────────────────
 // Canonical type definitions for conduit, derived from ticket specs.
 
+import type { SandboxPosture } from "./instance/sandbox-posture.js";
 import type { Logger } from "./logger.js";
 import type { KnownOpenCodeEvent } from "./relay/opencode-events.js";
 import type { PushNotificationManager } from "./server/push.js";
@@ -28,6 +29,15 @@ export type {
 	ToolStatus,
 	UsageInfo,
 } from "./shared-types.js";
+
+declare module "./shared-types.js" {
+	interface OpenCodeInstance {
+		/** Configured environment variable key names (browser-safe DTO — values never sent). */
+		envKeys?: string[];
+		/** Runtime sandbox posture metadata (bwrap vs host). */
+		sandbox?: SandboxPosture;
+	}
+}
 
 /** OpenCode SSE event shape — structural base for all events */
 export interface BaseOpenCodeEvent {

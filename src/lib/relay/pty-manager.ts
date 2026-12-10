@@ -8,6 +8,13 @@ import type { PtyStatus } from "../shared-types.js";
 
 const DEFAULT_SCROLLBACK_MAX = 50 * 1024; // 50 KB per terminal (matches claude-relay)
 const WS_OPEN = 1;
+const MIN_PTY_DIM = 1;
+const MAX_PTY_DIM = 500;
+
+function clampDimension(value: number, fallback: number): number {
+	if (!Number.isFinite(value)) return fallback;
+	return Math.max(MIN_PTY_DIM, Math.min(MAX_PTY_DIM, Math.floor(value)));
+}
 
 export interface PtyUpstream {
 	readyState: number;
@@ -90,7 +97,12 @@ export class PtyManager {
 
 	setDimensions(ptyId: string, cols: number, rows: number): void {
 		const session = this.sessions.get(ptyId);
-		if (session) session.size = { cols, rows };
+		if (session) {
+			session.size = {
+				cols: clampDimension(cols, 80),
+				rows: clampDimension(rows, 24),
+			};
+		}
 	}
 
 	appendScrollback(ptyId: string, text: string): void {
@@ -130,8 +142,8 @@ export class PtyManager {
 				// Legacy raw input restores the dimensions captured at attach time.
 				const header = Buffer.alloc(5);
 				header[0] = 1;
-				header.writeUInt16BE(session.size?.cols ?? 80, 1);
-				header.writeUInt16BE(session.size?.rows ?? 24, 3);
+				header.writeUInt16BE(clampDimension(session.size?.cols ?? 80, 80), 1);
+				header.writeUInt16BE(clampDimension(session.size?.rows ?? 24, 24), 3);
 				session.upstream.send(Buffer.concat([header, Buffer.from(data)]));
 			} else {
 				session.upstream.send(data);

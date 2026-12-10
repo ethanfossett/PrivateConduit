@@ -9,6 +9,7 @@
 import { mapQuestionFields } from "../bridges/question-bridge.js";
 import { formatErrorDetail, RelayError } from "../errors.js";
 import { filterAgents, getSessionInputDraft } from "../handlers/index.js";
+import { sanitizeInstanceForClient } from "../instance/instance-manager.js";
 import type { OpenCodeClient } from "../instance/opencode-client.js";
 import type { Logger } from "../logger.js";
 import type { MessageCache } from "../relay/message-cache.js";
@@ -182,6 +183,7 @@ export async function handleClientConnected(
 			requestId: perm.requestId,
 			toolName: perm.toolName,
 			toolInput: perm.toolInput,
+			always: perm.always ?? [],
 		});
 		sentPermissionIds.add(perm.requestId);
 	}
@@ -218,6 +220,7 @@ export async function handleClientConnected(
 					requestId: perm.requestId,
 					toolName: perm.toolName,
 					toolInput: perm.toolInput,
+					always: perm.always ?? [],
 				});
 			}
 		}
@@ -453,7 +456,7 @@ export async function handleClientConnected(
 
 	// ── Instance list ─────────────────────────────────────────────────────
 	if (deps.getInstances) {
-		const instances = deps.getInstances();
+		const instances = deps.getInstances().map(sanitizeInstanceForClient);
 		wsHandler.sendTo(clientId, { type: "instance_list", instances });
 	}
 }

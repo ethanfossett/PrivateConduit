@@ -2,6 +2,10 @@
 
 import ignore, { type Ignore } from "ignore";
 import { RelayError } from "../errors.js";
+import {
+	isSensitiveFilePath,
+	resolveContainedPath,
+} from "../server/path-containment.js";
 import type { PayloadMap } from "./payloads.js";
 import type { HandlerDeps } from "./types.js";
 
@@ -34,20 +38,33 @@ export async function handleGetFileList(
 	payload: PayloadMap["get_file_list"],
 ): Promise<void> {
 	const dirPath = payload.path ?? ".";
+	const contained = resolveContainedPath(deps.config.projectDir, dirPath);
+	if (!contained.ok) {
+		const notFound = contained.reason === "Path does not exist";
+		deps.wsHandler.sendTo(clientId, {
+			type: "error",
+			code: notFound ? "FILE_NOT_FOUND" : "FORBIDDEN_PATH",
+			message: contained.reason,
+			statusCode: notFound ? 404 : 403,
+		});
+		return;
+	}
+
+	const safePath = contained.relativePath;
 	const [files, ig] = await Promise.all([
-		deps.client.listDirectory(dirPath),
+		deps.client.listDirectory(safePath),
 		loadGitignore(deps),
 	]);
 
 	const filtered = files.filter((f) => {
 		if (ALWAYS_SKIP.has(f.name)) return false;
-		const rel = dirPath === "." ? f.name : `${dirPath}/${f.name}`;
+		const rel = safePath === "." ? f.name : `${safePath}/${f.name}`;
 		return !ig.ignores(rel);
 	});
 
 	deps.wsHandler.sendTo(clientId, {
 		type: "file_list",
-		path: dirPath,
+		path: safePath,
 		entries: filtered as Array<{
 			name: string;
 			type: "file" | "directory";
@@ -62,16 +79,41 @@ export async function handleGetFileContent(
 	payload: PayloadMap["get_file_content"],
 ): Promise<void> {
 	const { path: filePath } = payload;
-	if (filePath) {
-		const result = await deps.client.getFileContent(filePath);
-		const binary = (result as { binary?: boolean }).binary;
+	if (!filePath) return;
+
+	const contained = resolveContainedPath(deps.config.projectDir, filePath);
+	if (!contained.ok) {
+		const notFound = contained.reason === "Path does not exist";
 		deps.wsHandler.sendTo(clientId, {
-			type: "file_content",
-			path: filePath,
-			content: (result as { content: string }).content ?? "",
-			...(binary != null && { binary }),
+			type: "error",
+			code: notFound ? "FILE_NOT_FOUND" : "FORBIDDEN_PATH",
+			message: contained.reason,
+			statusCode: notFound ? 404 : 403,
 		});
+		return;
 	}
+
+	if (
+		process.env["CONDUIT_ALLOW_SENSITIVE_FILES"] !== "1" &&
+		isSensitiveFilePath(contained.relativePath)
+	) {
+		deps.wsHandler.sendTo(clientId, {
+			type: "error",
+			code: "SENSITIVE_FILE_BLOCKED",
+			message: "Access to sensitive file is blocked",
+			statusCode: 403,
+		});
+		return;
+	}
+
+	const result = await deps.client.getFileContent(contained.relativePath);
+	const binary = (result as { binary?: boolean }).binary;
+	deps.wsHandler.sendTo(clientId, {
+		type: "file_content",
+		path: contained.relativePath,
+		content: binary ? "" : ((result as { content: string }).content ?? ""),
+		...(binary != null && { binary }),
+	});
 }
 
 export async function handleSaveFile(
@@ -89,15 +131,43 @@ export async function handleSaveFile(
 		);
 		return;
 	}
+
+	const contained = resolveContainedPath(deps.config.projectDir, filePath, {
+		allowMissing: true,
+	});
+	if (!contained.ok) {
+		deps.wsHandler.sendTo(clientId, {
+			type: "error",
+			code: "FORBIDDEN_PATH",
+			message: contained.reason,
+			statusCode: 403,
+		});
+		return;
+	}
+
+	if (
+		process.env["CONDUIT_ALLOW_SENSITIVE_FILES"] !== "1" &&
+		isSensitiveFilePath(contained.relativePath)
+	) {
+		deps.wsHandler.sendTo(clientId, {
+			type: "error",
+			code: "SENSITIVE_FILE_BLOCKED",
+			message: "Access to sensitive file is blocked",
+			statusCode: 403,
+		});
+		return;
+	}
+
+	const safePath = contained.relativePath;
 	try {
-		const result = await deps.client.writeFile(filePath, content);
+		const result = await deps.client.writeFile(safePath, content);
 		deps.wsHandler.broadcast({
 			type: "file_saved",
-			path: result.path || filePath,
+			path: result.path || safePath,
 		});
-		deps.log.info(`client=${clientId} Saved file: ${filePath}`);
+		deps.log.info(`client=${clientId} Saved file: ${safePath}`);
 	} catch (err) {
-		deps.log.warn(`Save failed for ${filePath}: ${err}`);
+		deps.log.warn(`Save failed for ${safePath}: ${err}`);
 		deps.wsHandler.sendTo(
 			clientId,
 			RelayError.fromCaught(err, "FILE_WRITE_FAILED").toMessage(),

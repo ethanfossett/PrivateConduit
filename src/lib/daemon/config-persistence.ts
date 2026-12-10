@@ -4,8 +4,14 @@
 // ~/.conduit/crash.json. Uses atomic writes (tmp + rename) for
 // daemon.json to prevent corruption.
 
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { rename, writeFile } from "node:fs/promises";
+import {
+	chmodSync,
+	mkdirSync,
+	readFileSync,
+	unlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { chmod, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { DEFAULT_CONFIG_DIR } from "../env.js";
@@ -63,7 +69,7 @@ function resolveDir(configDir?: string): string {
 }
 
 function ensureDir(dir: string): void {
-	mkdirSync(dir, { recursive: true });
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
 }
 
 function safeUnlink(filePath: string): void {
@@ -105,7 +111,11 @@ export async function saveDaemonConfig(
 	ensureDir(dir);
 	const tmpPath = join(dir, `.daemon.json.tmp.${process.pid}.${Date.now()}`);
 	const finalPath = join(dir, "daemon.json");
-	await writeFile(tmpPath, JSON.stringify(config, null, 2), "utf-8");
+	await writeFile(tmpPath, JSON.stringify(config, null, 2), {
+		encoding: "utf-8",
+		mode: 0o600,
+	});
+	await chmod(tmpPath, 0o600);
 	await rename(tmpPath, finalPath);
 }
 
@@ -135,7 +145,12 @@ export function writeCrashInfo(info: CrashInfo, configDir?: string): void {
 	try {
 		const dir = resolveDir(configDir);
 		ensureDir(dir);
-		writeFileSync(join(dir, "crash.json"), JSON.stringify(info), "utf-8");
+		const crashPath = join(dir, "crash.json");
+		writeFileSync(crashPath, JSON.stringify(info), {
+			encoding: "utf-8",
+			mode: 0o600,
+		});
+		chmodSync(crashPath, 0o600);
 	} catch {
 		// Non-critical — log warning in production, silently ignore here
 	}
@@ -183,5 +198,9 @@ export function syncRecentProjects(
 	}
 
 	// Write back
-	writeFileSync(recentPath, serializeRecent(merged), "utf-8");
+	writeFileSync(recentPath, serializeRecent(merged), {
+		encoding: "utf-8",
+		mode: 0o600,
+	});
+	chmodSync(recentPath, 0o600);
 }

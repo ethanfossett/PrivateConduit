@@ -6,6 +6,10 @@ import {
 	loadRelaySettings,
 	pruneSessionSettings,
 } from "../relay/relay-settings.js";
+import {
+	isValidSessionId,
+	validateWorkspaceDirectory,
+} from "../server/path-containment.js";
 import { SearchCancelledError } from "../session/session-manager.js";
 import { resolveSessionModel } from "../session/session-model.js";
 import {
@@ -153,6 +157,7 @@ async function sendSessionMetadata(
 					requestId: perm.requestId,
 					toolName: perm.toolName,
 					toolInput: perm.toolInput,
+					always: perm.always ?? [],
 				});
 				sentPermissionIds.add(perm.requestId);
 			}
@@ -171,6 +176,7 @@ async function sendSessionMetadata(
 						metadata:
 							(p as { metadata?: Record<string, unknown> }).metadata ?? {},
 					},
+					always: (p as { always?: string[] }).always ?? [],
 				});
 			}
 		})().catch((err) =>
@@ -360,6 +366,15 @@ export async function handleDeleteSession(
 ): Promise<void> {
 	const { sessionId: id } = payload;
 	if (!id) return;
+	if (!isValidSessionId(id)) {
+		deps.wsHandler.sendTo(
+			clientId,
+			new RelayError("Invalid sessionId", {
+				code: "INVALID_REQUEST",
+			}).toMessage(),
+		);
+		return;
+	}
 
 	// Find ALL clients viewing this session before deletion
 	const viewers = deps.wsHandler.getClientsForSession(id);
@@ -502,6 +517,15 @@ export async function handleMoveSession(
 ): Promise<void> {
 	const { sessionId: id, directory } = payload;
 	if (!id) return;
+	if (!isValidSessionId(id)) {
+		deps.wsHandler.sendTo(
+			clientId,
+			new RelayError("Invalid sessionId", {
+				code: "INVALID_REQUEST",
+			}).toMessage(),
+		);
+		return;
+	}
 	if (!directory || typeof directory !== "string") {
 		deps.wsHandler.sendTo(
 			clientId,
@@ -511,20 +535,38 @@ export async function handleMoveSession(
 		);
 		return;
 	}
+	const registeredDirs = [
+		deps.config.projectDir,
+		...(deps.config.getProjects?.().map((p) => p.directory) ?? []),
+	].filter(Boolean);
+	const validation = validateWorkspaceDirectory(directory, {
+		registeredDirs,
+		mustExist: false,
+	});
+	if (!validation.ok) {
+		deps.wsHandler.sendTo(
+			clientId,
+			new RelayError(validation.reason, {
+				code: "FORBIDDEN_PATH",
+			}).toMessage(),
+		);
+		return;
+	}
+	const targetDirectory = validation.resolvedPath;
 	try {
-		await deps.client.moveSession(id, directory);
+		await deps.client.moveSession(id, targetDirectory);
 		deps.overrides.clearSession(id);
 		deps.sessionMgr.clearPaginationCursor(id);
 		deps.wsHandler.broadcast({
 			type: "session_moved",
 			sessionId: id,
-			directory,
+			directory: targetDirectory,
 		});
 		// Refresh the session list so the moved session's location is current.
 		await deps.sessionMgr.sendDualSessionLists((msg) =>
 			deps.wsHandler.broadcast(msg),
 		);
-		deps.log.info(`client=${clientId} Moved: ${id} → ${directory}`);
+		deps.log.info(`client=${clientId} Moved: ${id} → ${targetDirectory}`);
 	} catch (err) {
 		deps.log.warn(`Move failed for ${id}: ${err}`);
 		deps.wsHandler.sendTo(

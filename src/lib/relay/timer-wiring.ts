@@ -5,6 +5,8 @@
 // Extracted from createProjectRelay() — all closure captures are explicit params.
 
 import type { PermissionBridge } from "../bridges/permission-bridge.js";
+import type { OpenCodeClient } from "../instance/opencode-client.js";
+import type { Logger } from "../logger.js";
 import type { RateLimiter } from "../server/rate-limiter.js";
 import type { WebSocketHandler } from "../server/ws-handler.js";
 import type { PermissionId } from "../shared-types.js";
@@ -15,6 +17,8 @@ export interface TimerWiringDeps {
 	permissionBridge: PermissionBridge;
 	rateLimiter: RateLimiter;
 	wsHandler: WebSocketHandler;
+	client?: Pick<OpenCodeClient, "replyPermission">;
+	log?: Pick<Logger, "warn">;
 }
 
 // ─── Return type ─────────────────────────────────────────────────────────────
@@ -32,11 +36,30 @@ export function wireTimers(deps: TimerWiringDeps): TimerWiringResult {
 	// ── Permission/question timeout checks ──────────────────────────────────
 
 	const timeoutTimer = setInterval(() => {
-		const timedOutPerms = permissionBridge.checkTimeouts();
-		for (const id of timedOutPerms) {
+		const timedOutPerms =
+			typeof permissionBridge.checkTimeoutsDetailed === "function"
+				? permissionBridge.checkTimeoutsDetailed()
+				: permissionBridge.checkTimeouts().map((id) => ({
+						requestId: id as PermissionId,
+						sessionId: "",
+					}));
+		for (const { requestId, sessionId } of timedOutPerms) {
+			if (deps.client && sessionId) {
+				void deps.client
+					.replyPermission({
+						id: requestId,
+						sessionId,
+						decision: "reject",
+					})
+					.catch((err) => {
+						deps.log?.warn(
+							`Failed to reject timed-out permission ${requestId} (session=${sessionId}): ${err}`,
+						);
+					});
+			}
 			wsHandler.broadcast({
 				type: "permission_resolved",
-				requestId: id as PermissionId,
+				requestId,
 				decision: "timeout",
 			});
 		}

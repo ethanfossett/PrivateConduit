@@ -13,7 +13,6 @@ import { formatErrorDetail, RelayError } from "../errors.js";
 import { dispatchMessage, type HandlerDeps } from "../handlers/index.js";
 import type { OpenCodeClient } from "../instance/opencode-client.js";
 import type { Logger } from "../logger.js";
-import { type LogLevel, setLogLevel } from "../logger.js";
 import { ClientMessageQueue } from "../server/client-message-queue.js";
 import { RateLimiter } from "../server/rate-limiter.js";
 import type { WebSocketHandler } from "../server/ws-handler.js";
@@ -192,20 +191,9 @@ export function wireHandlerDeps(
 			}
 		}
 
-		// Handle log level changes directly (no queue needed, synchronous)
+		// Ignore client attempts to mutate global server log level
 		if (handler === "set_log_level") {
-			const level = payload["level"];
-			const validLevels = new Set([
-				"debug",
-				"verbose",
-				"info",
-				"warn",
-				"error",
-			]);
-			if (typeof level === "string" && validLevels.has(level)) {
-				setLogLevel(level as LogLevel);
-				wsLog.info(`Log level changed to ${level} by client ${clientId}`);
-			}
+			wsLog.warn(`Ignoring client set_log_level request from ${clientId}`);
 			return;
 		}
 

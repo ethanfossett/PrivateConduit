@@ -516,6 +516,7 @@ describe("Ticket 8.2 — TLS Certificate Management", () => {
 
 			expect(mockFs.mkdirSync).toHaveBeenCalledWith("/tmp/test-relay/certs", {
 				recursive: true,
+				mode: 0o700,
 			});
 		});
 

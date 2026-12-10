@@ -1,6 +1,6 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleListDirectories } from "../../../src/lib/handlers/settings.js";
 import { createMockHandlerDeps } from "../../helpers/mock-factories.js";
 
@@ -12,8 +12,24 @@ function lastSent(deps: ReturnType<typeof createMockHandlerDeps>): any {
 	return calls[calls.length - 1]?.[1];
 }
 
+const origAllowedRoots = process.env["CONDUIT_ALLOWED_ROOTS"];
+
+beforeEach(() => {
+	vi.clearAllMocks();
+	delete process.env["CONDUIT_ALLOWED_ROOTS"];
+});
+
+afterEach(() => {
+	if (origAllowedRoots === undefined) {
+		delete process.env["CONDUIT_ALLOWED_ROOTS"];
+	} else {
+		process.env["CONDUIT_ALLOWED_ROOTS"] = origAllowedRoots;
+	}
+});
+
 describe("handleListDirectories", () => {
-	it("returns directories matching prefix", async () => {
+	it("returns directories matching prefix within an allowed root", async () => {
+		process.env["CONDUIT_ALLOWED_ROOTS"] = "/Users/me";
 		const deps = createMockHandlerDeps();
 		vi.mocked(fs.readdir).mockResolvedValue([
 			{ name: "personal", isDirectory: () => true, isFile: () => false },
@@ -32,7 +48,8 @@ describe("handleListDirectories", () => {
 		expect(msg.entries).toEqual(["/Users/me/personal/"]);
 	});
 
-	it("returns all directories when prefix is empty (trailing slash)", async () => {
+	it("returns all non-hidden directories when prefix is empty (trailing slash)", async () => {
+		process.env["CONDUIT_ALLOWED_ROOTS"] = "/project";
 		const deps = createMockHandlerDeps();
 		vi.mocked(fs.readdir).mockResolvedValue([
 			{ name: "src", isDirectory: () => true, isFile: () => false },
@@ -47,7 +64,8 @@ describe("handleListDirectories", () => {
 		expect(msg.entries).toEqual(["/project/src/", "/project/docs/"]);
 	});
 
-	it("includes hidden dirs when prefix starts with dot", async () => {
+	it("includes hidden dirs when prefix starts with dot inside an allowed root", async () => {
+		process.env["CONDUIT_ALLOWED_ROOTS"] = "/project";
 		const deps = createMockHandlerDeps();
 		vi.mocked(fs.readdir).mockResolvedValue([
 			{ name: ".git", isDirectory: () => true, isFile: () => false },
@@ -62,35 +80,62 @@ describe("handleListDirectories", () => {
 		expect(msg.entries).toEqual(["/project/.git/", "/project/.config/"]);
 	});
 
-	it("returns empty entries for non-existent directory", async () => {
+	it("returns empty entries for non-existent/out-of-allowlist directory without calling readdir", async () => {
+		process.env["CONDUIT_ALLOWED_ROOTS"] = "/project";
 		const deps = createMockHandlerDeps();
-		vi.mocked(fs.readdir).mockRejectedValue(
-			Object.assign(new Error("ENOENT"), { code: "ENOENT" }),
-		);
 
 		await handleListDirectories(deps, "c1", { path: "/nonexistent/foo" });
 
+		expect(fs.readdir).not.toHaveBeenCalled();
 		const msg = lastSent(deps);
 		expect(msg.type).toBe("directory_list");
 		expect(msg.entries).toEqual([]);
 	});
 
-	it("resolves ~ to home directory", async () => {
+	it("resolves ~ and returns only segments leading to allowed roots without calling readdir on $HOME", async () => {
+		const home = os.homedir();
+		process.env["CONDUIT_ALLOWED_ROOTS"] = `${home}/src:${home}/Projects`;
 		const deps = createMockHandlerDeps();
-		vi.mocked(fs.readdir).mockResolvedValue([
-			{ name: "src", isDirectory: () => true, isFile: () => false },
-			// biome-ignore lint/suspicious/noExplicitAny: mock Dirent objects
-		] as any);
 
 		await handleListDirectories(deps, "c1", { path: "~/s" });
 
-		const home = os.homedir();
-		expect(fs.readdir).toHaveBeenCalledWith(home, { withFileTypes: true });
+		expect(fs.readdir).not.toHaveBeenCalled();
 		const msg = lastSent(deps);
 		expect(msg.entries).toEqual([`${home}/src/`]);
 	});
 
+	it("never leaks sibling directories or dotfiles when browsing ~/", async () => {
+		const home = os.homedir();
+		process.env["CONDUIT_ALLOWED_ROOTS"] = `${home}/Projects`;
+		const deps = createMockHandlerDeps();
+
+		await handleListDirectories(deps, "c1", { path: "~/" });
+
+		expect(fs.readdir).not.toHaveBeenCalled();
+		const msg = lastSent(deps);
+		expect(msg.entries).toEqual([`${home}/Projects/`]);
+	});
+
+	it("blocks hard-blocked system and sensitive directories without calling readdir", async () => {
+		process.env["CONDUIT_ALLOWED_ROOTS"] = "/project";
+		const deps = createMockHandlerDeps();
+
+		for (const blocked of [
+			"/etc/",
+			"/root/",
+			"/proc/",
+			"~/.ssh/",
+			"/var/run/",
+		]) {
+			vi.clearAllMocks();
+			await handleListDirectories(deps, "c1", { path: blocked });
+			expect(fs.readdir, blocked).not.toHaveBeenCalled();
+			expect(lastSent(deps).entries, blocked).toEqual([]);
+		}
+	});
+
 	it("caps results at 50", async () => {
+		process.env["CONDUIT_ALLOWED_ROOTS"] = "/test";
 		const deps = createMockHandlerDeps();
 		const entries = Array.from({ length: 60 }, (_, i) => ({
 			name: `dir${String(i).padStart(3, "0")}`,
@@ -106,15 +151,16 @@ describe("handleListDirectories", () => {
 		expect(msg.entries).toHaveLength(50);
 	});
 
-	it("returns empty for empty path", async () => {
+	it("returns empty for empty path or NUL bytes without calling readdir", async () => {
+		process.env["CONDUIT_ALLOWED_ROOTS"] = "/project";
 		const deps = createMockHandlerDeps();
-		vi.mocked(fs.readdir).mockRejectedValue(
-			Object.assign(new Error("ENOENT"), { code: "ENOENT" }),
-		);
 
 		await handleListDirectories(deps, "c1", { path: "" });
+		expect(fs.readdir).not.toHaveBeenCalled();
+		expect(lastSent(deps).entries).toEqual([]);
 
-		const msg = lastSent(deps);
-		expect(msg.entries).toEqual([]);
+		await handleListDirectories(deps, "c1", { path: "/project/\0bad" });
+		expect(fs.readdir).not.toHaveBeenCalled();
+		expect(lastSent(deps).entries).toEqual([]);
 	});
 });

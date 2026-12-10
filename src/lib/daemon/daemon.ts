@@ -2,11 +2,11 @@
 // Background daemon that persists across terminal sessions. Manages the HTTP
 // server, multiple projects, and communicates with CLI via Unix socket IPC.
 
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import type { Server as HttpServer } from "node:http";
 import type { Server as NetServer, Socket } from "node:net";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AuthManager } from "../auth.js";
 import {
@@ -27,7 +27,14 @@ import {
 } from "../constants.js";
 import { DEFAULT_CONFIG_DIR, DEFAULT_PORT } from "../env.js";
 import { formatErrorDetail } from "../errors.js";
-import { InstanceManager } from "../instance/instance-manager.js";
+import {
+	InstanceManager,
+	isLoopbackUrl,
+} from "../instance/instance-manager.js";
+import {
+	detectSandboxPosture,
+	type SandboxPosture,
+} from "../instance/sandbox-posture.js";
 import {
 	createLogger,
 	type LogFormat,
@@ -39,6 +46,10 @@ import {
 import type { ProjectRelay } from "../relay/relay-stack.js";
 import { RequestRouter } from "../server/http-router.js";
 import { isAllowedWsOrigin } from "../server/origin.js";
+import {
+	isHardBlockedPath,
+	validateWorkspaceDirectory,
+} from "../server/path-containment.js";
 import type { PushNotificationManager } from "../server/push.js";
 import type { OpenCodeInstance, StoredProject } from "../types.js";
 import { generateSlug } from "../utils.js";
@@ -85,7 +96,7 @@ import {
 	removeSignalHandlers,
 } from "./signal-handlers.js";
 import { StorageMonitor } from "./storage-monitor.js";
-import { VersionChecker } from "./version-check.js";
+import { isVersionCheckEnabled, VersionChecker } from "./version-check.js";
 import { createCodeWorktree, readCodeReview } from "./workstation-git.js";
 
 /**
@@ -156,6 +167,8 @@ export interface DaemonStatus {
 	pinEnabled: boolean;
 	tlsEnabled: boolean;
 	keepAwake: boolean;
+	/** Runtime sandbox posture metadata (bwrap vs host). */
+	sandbox?: SandboxPosture;
 	projects: Array<{
 		slug: string;
 		directory: string;
@@ -267,7 +280,9 @@ export class Daemon {
 		this.logPath = options?.logPath ?? join(configDir, "daemon.log");
 		this.pidPath = options?.pidPath ?? join(configDir, "daemon.pid");
 		this.pinHash = options?.pinHash ?? null;
-		this.auth = new AuthManager();
+		this.auth = new AuthManager({
+			statePath: join(configDir, "auth-cookies.json"),
+		});
 		if (this.pinHash) {
 			this.auth.setPinHash(this.pinHash);
 		}
@@ -317,12 +332,14 @@ export class Daemon {
 
 		this.instanceManager.setHealthChecker(
 			async (port: number, instance: OpenCodeInstance) => {
+				const healthUrl = `http://localhost:${port}/health`;
 				const password =
-					instance.env?.["OPENCODE_SERVER_PASSWORD"] ?? globalPassword;
+					instance.env?.["OPENCODE_SERVER_PASSWORD"] ??
+					(isLoopbackUrl(healthUrl) ? globalPassword : undefined);
 				if (!password) {
 					// No auth configured — bare health check
 					try {
-						const res = await fetch(`http://localhost:${port}/health`);
+						const res = await fetch(healthUrl);
 						return res.ok;
 					} catch {
 						return false;
@@ -334,7 +351,7 @@ export class Daemon {
 					"base64",
 				);
 				try {
-					const res = await fetch(`http://localhost:${port}/health`, {
+					const res = await fetch(healthUrl, {
 						headers: {
 							Authorization: `Basic ${encoded}`,
 						},
@@ -384,9 +401,9 @@ export class Daemon {
 		const startupT0 = Date.now();
 		const elapsed = () => `${Date.now() - startupT0}ms`;
 
-		// Ensure config directory exists
+		// Ensure config directory exists with owner-only permissions
 		if (!existsSync(this.configDir)) {
-			mkdirSync(this.configDir, { recursive: true });
+			mkdirSync(this.configDir, { recursive: true, mode: 0o700 });
 		}
 
 		// Record crash for crash-counter tracking
@@ -728,14 +745,13 @@ export class Daemon {
 			...(this.tlsCerts?.caCertDer != null && {
 				caCertDer: this.tlsCerts.caCertDer,
 			}),
-			authExemptPaths: [
-				"/setup",
-				"/health",
-				"/api/status",
-				"/api/setup-info",
-				"/api/themes",
-			],
-			getHealthResponse: () => this.getStatus(),
+			authExemptPaths: ["/setup", "/health", "/api/setup-info", "/api/themes"],
+			getHealthResponse: () => ({
+				ok: true,
+				status: "ok",
+				pinEnabled: this.pinHash !== null,
+			}),
+			getStatusResponse: () => this.getStatus(),
 		});
 
 		// Start HTTP server
@@ -877,9 +893,9 @@ export class Daemon {
 					}
 				}
 
-				// Broadcast updated instance list to all clients
+				// Broadcast updated instance list to all clients (sanitized — no env values)
 				if (result.discovered.length > 0 || result.lost.length > 0) {
-					const instances = this.instanceManager.getInstances();
+					const instances = this.instanceManager.getSanitizedInstances();
 					this.registry.broadcastToAll({
 						type: "instance_list",
 						instances,
@@ -966,9 +982,9 @@ export class Daemon {
 		clearCrashInfo(this.configDir);
 		await saveDaemonConfig(this.buildConfig(), this.configDir);
 
-		// Start version checker (non-fatal if it fails)
+		// Start version checker (opt-in only — zero unsolicited npm polling by default)
 		this.versionChecker = new VersionChecker(this.serviceRegistry, {
-			enabled: !process.argv.includes("--no-update"),
+			enabled: isVersionCheckEnabled(),
 		});
 		this.versionChecker.on("update_available", ({ latest }) => {
 			// Broadcast to all connected browsers
@@ -1116,12 +1132,48 @@ export class Daemon {
 		slug?: string,
 		instanceId?: string,
 	): Promise<StoredProject> {
+		if (!directory || directory.includes("\0")) {
+			throw new Error("Invalid project directory");
+		}
 		// Expand ~ to home directory
 		if (directory.startsWith("~/") || directory === "~") {
 			directory = directory.replace(/^~/, homedir());
 		}
-		// Normalize to absolute path with no trailing slash
+		// Normalize and canonicalize symlinks when the target exists on disk
 		directory = resolve(directory);
+		try {
+			directory = realpathSync(directory);
+		} catch {
+			// Directory may not exist yet in synthetic tests — keep resolved path
+		}
+
+		// Allow daemon-managed worktrees under <configDir>/worktrees, otherwise
+		// enforce hard-blocked system/credential roots and explicit CONDUIT_ALLOWED_ROOTS.
+		const worktreesRoot = (() => {
+			const base = resolve(join(this.configDir, "worktrees"));
+			try {
+				return realpathSync(base);
+			} catch {
+				return base;
+			}
+		})();
+		const isManagedWorktree =
+			directory === worktreesRoot || directory.startsWith(worktreesRoot + sep);
+
+		if (!isManagedWorktree) {
+			if (isHardBlockedPath(directory)) {
+				throw new Error(`Project directory is blocked: ${directory}`);
+			}
+			if (process.env["CONDUIT_ALLOWED_ROOTS"]?.trim()) {
+				const check = validateWorkspaceDirectory(directory, {
+					registeredDirs: this.getProjects().map((p) => p.directory),
+					mustExist: false,
+				});
+				if (!check.ok) {
+					throw new Error(check.reason);
+				}
+			}
+		}
 
 		// Un-dismiss: explicit add overrides a prior removal
 		this.dismissedPaths.delete(directory);
@@ -1319,6 +1371,7 @@ export class Daemon {
 			pinEnabled: this.pinHash !== null,
 			tlsEnabled: this.tlsEnabled,
 			keepAwake: this.keepAwake,
+			sandbox: detectSandboxPosture(),
 			projects: Array.from(this.registry.slugs()).map((slug) => {
 				// biome-ignore lint/style/noNonNullAssertion: slug comes from registry.slugs(), entry is guaranteed
 				const entry = this.registry.get(slug)!;
@@ -1417,7 +1470,7 @@ export class Daemon {
 					this.registry.updateProject(slug, { title });
 					this.persistConfig();
 				},
-				getInstances: () => this.getInstances(),
+				getInstances: () => this.instanceManager.getSanitizedInstances(),
 				addInstance: (id, config) =>
 					this.instanceManager.addInstance(id, config),
 				removeInstance: (id) => this.instanceManager.removeInstance(id),

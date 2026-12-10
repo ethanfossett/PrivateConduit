@@ -80,7 +80,7 @@ async function sendPrompt(
 		return false;
 	}
 	deps.log.info(
-		`client=${clientId} session=${activeId} → ${text.slice(0, 80)}${text.length > 80 ? "…" : ""}`,
+		`client=${clientId} session=${activeId} → prompt len=${text.length} images=${images?.length ?? 0} files=${files?.length ?? 0}`,
 	);
 
 	// Record user message to cache (identical to claude-relay pattern)
@@ -278,7 +278,9 @@ async function runCommand(
 	}
 
 	const display = `/${name}${text ? ` ${text}` : ""}`;
-	deps.log.info(`client=${clientId} session=${activeId} → command ${display}`);
+	deps.log.info(
+		`client=${clientId} session=${activeId} → command /${name} argsLen=${text.length}`,
+	);
 
 	// Mirror handleMessage's bookkeeping so other tabs see the command and the
 	// SSE echo of the resulting user message is suppressed.

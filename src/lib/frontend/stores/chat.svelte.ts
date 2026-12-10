@@ -1034,9 +1034,8 @@ function flushAssistantRender(): void {
 	if (!chatState.currentAssistantText) return;
 
 	const rawText = chatState.currentAssistantText;
-	const html =
-		chatState.loadLifecycle === "loading" ? rawText : renderMarkdown(rawText);
 	const isReplay = chatState.loadLifecycle === "loading";
+	const html = isReplay ? "" : renderMarkdown(rawText);
 
 	const { messages, found } = updateLastMessage(
 		getMessages(),
@@ -1053,9 +1052,9 @@ function flushAssistantRender(): void {
 }
 
 // ─── Deferred Markdown Rendering ────────────────────────────────────────────
-// After replay completes, messages marked with `needsRender` have raw text
-// in their `html` field. renderDeferredMarkdown processes them in batches
-// via requestIdleCallback/setTimeout to avoid blocking the main thread.
+// After replay completes, messages marked with `needsRender` keep `html: ""`
+// (never raw unescaped text) until renderDeferredMarkdown processes them in
+// batches via requestIdleCallback/setTimeout to avoid blocking the main thread.
 
 let deferredGeneration = 0;
 

@@ -2,9 +2,10 @@
 // Extracted from http-router.ts — handles static asset serving with content-hash
 // cache control, SPA fallback, and directory traversal prevention.
 
-import { readFile, stat } from "node:fs/promises";
+import { realpathSync } from "node:fs";
+import { readFile, realpath, stat } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
-import { extname, join, resolve } from "node:path";
+import { extname, join, resolve, sep } from "node:path";
 
 // ─── MIME types ──────────────────────────────────────────────────────────────
 
@@ -37,6 +38,27 @@ export function getCacheControl(filePath: string): string {
 		: "public, max-age=0, must-revalidate";
 }
 
+// ─── Containment Helpers ─────────────────────────────────────────────────────
+
+function resolveStaticRoot(staticDir: string): string {
+	try {
+		return realpathSync(staticDir);
+	} catch {
+		return resolve(staticDir);
+	}
+}
+
+function isWithinRoot(candidate: string, root: string): boolean {
+	if (candidate === root) return true;
+	const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
+	return candidate.startsWith(prefix);
+}
+
+function isStrictlyInsideRoot(candidate: string, root: string): boolean {
+	const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
+	return candidate.startsWith(prefix);
+}
+
 // ─── File Serving ───────────────────────────────────────────────────────────
 
 /** Serve a static file with SPA fallback. */
@@ -47,9 +69,16 @@ export async function serveStaticFile(
 ): Promise<void> {
 	if (!filePath || filePath === "") filePath = "index.html";
 
-	// Prevent directory traversal
-	const resolved = resolve(staticDir, filePath);
-	if (!resolved.startsWith(resolve(staticDir))) {
+	if (filePath.includes("\0")) {
+		res.writeHead(403, { "Content-Type": "text/plain" });
+		res.end("Forbidden");
+		return;
+	}
+
+	// Prevent directory traversal (including sibling-prefix bypasses like /static-secret)
+	const root = resolveStaticRoot(staticDir);
+	const resolved = resolve(root, filePath);
+	if (!isWithinRoot(resolved, root)) {
 		res.writeHead(403, { "Content-Type": "text/plain" });
 		res.end("Forbidden");
 		return;
@@ -57,12 +86,23 @@ export async function serveStaticFile(
 
 	try {
 		const fileStat = await stat(resolved);
+		const realTarget = await realpath(resolved);
+		if (!isWithinRoot(realTarget, root)) {
+			res.writeHead(403, { "Content-Type": "text/plain" });
+			res.end("Forbidden");
+			return;
+		}
 		if (fileStat.isDirectory()) {
 			return serveStaticFile(staticDir, res, join(filePath, "index.html"));
 		}
+		if (!isStrictlyInsideRoot(realTarget, root)) {
+			res.writeHead(403, { "Content-Type": "text/plain" });
+			res.end("Forbidden");
+			return;
+		}
 
-		const content = await readFile(resolved);
-		const ext = extname(resolved).toLowerCase();
+		const content = await readFile(realTarget);
+		const ext = extname(realTarget).toLowerCase();
 		const contentType = MIME_TYPES[ext] ?? "application/octet-stream";
 
 		res.writeHead(200, {
@@ -76,14 +116,17 @@ export async function serveStaticFile(
 		if ((err as NodeJS.ErrnoException).code === "ENOENT") {
 			if (filePath !== "index.html") {
 				try {
-					const indexPath = resolve(staticDir, "index.html");
-					const content = await readFile(indexPath);
-					res.writeHead(200, {
-						"Content-Type": "text/html; charset=utf-8",
-						"Cache-Control": "public, max-age=0, must-revalidate",
-					});
-					res.end(content);
-					return;
+					const indexPath = resolve(root, "index.html");
+					const realIndex = await realpath(indexPath);
+					if (isStrictlyInsideRoot(realIndex, root)) {
+						const content = await readFile(realIndex);
+						res.writeHead(200, {
+							"Content-Type": "text/html; charset=utf-8",
+							"Cache-Control": "public, max-age=0, must-revalidate",
+						});
+						res.end(content);
+						return;
+					}
 				} catch {
 					// index.html also doesn't exist
 				}
@@ -102,13 +145,17 @@ export async function tryServeStatic(
 	res: ServerResponse,
 	filePath: string,
 ): Promise<boolean> {
-	const resolved = resolve(staticDir, filePath);
-	if (!resolved.startsWith(resolve(staticDir))) return false;
+	if (!filePath || filePath.includes("\0")) return false;
+	const root = resolveStaticRoot(staticDir);
+	const resolved = resolve(root, filePath);
+	if (!isWithinRoot(resolved, root)) return false;
 	try {
 		const s = await stat(resolved);
 		if (!s.isFile()) return false;
-		const content = await readFile(resolved);
-		const ext = extname(resolved).toLowerCase();
+		const realTarget = await realpath(resolved);
+		if (!isStrictlyInsideRoot(realTarget, root)) return false;
+		const content = await readFile(realTarget);
+		const ext = extname(realTarget).toLowerCase();
 		const contentType = MIME_TYPES[ext] ?? "application/octet-stream";
 		res.writeHead(200, {
 			"Content-Type": contentType,

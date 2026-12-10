@@ -22,7 +22,7 @@ export interface VersionCheckOptions {
 	checkInterval?: number;
 	/** npm registry URL (default: "https://registry.npmjs.org") */
 	registryUrl?: string;
-	/** Set to false to disable checking entirely (e.g. --no-update) */
+	/** Set to true to enable periodic update checks (default: false — opt-in only) */
 	enabled?: boolean;
 	/** Injectable fetch for testing */
 	_fetch?: typeof globalThis.fetch;
@@ -38,6 +38,23 @@ export type VersionCheckEvents = {
 	update_available: [{ current: string; latest: string }];
 	check_error: [{ error: Error }];
 };
+
+// ─── Opt-in Policy ─────────────────────────────────────────────────────────────
+
+/**
+ * Determine whether automatic npm update checks are explicitly enabled.
+ * Disabled by default (zero phone-home). Enabled only when
+ * `CONDUIT_CHECK_UPDATES=1` or `--check-updates` is set AND `--no-update` is absent.
+ */
+export function isVersionCheckEnabled(
+	argv: readonly string[] = process.argv,
+	env: NodeJS.ProcessEnv = process.env,
+): boolean {
+	if (argv.includes("--no-update")) return false;
+	return (
+		env["CONDUIT_CHECK_UPDATES"] === "1" || argv.includes("--check-updates")
+	);
+}
 
 // ─── Semver comparison ─────────────────────────────────────────────────────────
 
@@ -208,7 +225,7 @@ export class VersionChecker extends TrackedService<VersionCheckEvents> {
 		this.currentVersion = options?.currentVersion ?? getVersion();
 		this.checkInterval = options?.checkInterval ?? DEFAULT_CHECK_INTERVAL;
 		this.registryUrl = options?.registryUrl ?? DEFAULT_REGISTRY_URL;
-		this.enabled = options?.enabled ?? true;
+		this.enabled = options?.enabled ?? false;
 		this.fetchFn = options?._fetch;
 	}
 

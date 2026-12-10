@@ -8,6 +8,7 @@ import { ServiceRegistry } from "../../../src/lib/daemon/service-registry.js";
 import {
 	fetchLatestVersion,
 	isNewer,
+	isVersionCheckEnabled,
 	VersionChecker,
 } from "../../../src/lib/daemon/version-check.js";
 
@@ -308,6 +309,7 @@ describe("Ticket 3.4 — VersionChecker.start() / stop()", () => {
 		const checker = new VersionChecker(new ServiceRegistry(), {
 			currentVersion: "1.0.0",
 			checkInterval: 60_000,
+			enabled: true,
 			_fetch: fetcher,
 		});
 
@@ -330,6 +332,7 @@ describe("Ticket 3.4 — VersionChecker.start() / stop()", () => {
 		const checker = new VersionChecker(new ServiceRegistry(), {
 			currentVersion: "1.0.0",
 			checkInterval: 60_000,
+			enabled: true,
 			_fetch: fetcher,
 		});
 
@@ -355,6 +358,7 @@ describe("Ticket 3.4 — VersionChecker.start() / stop()", () => {
 		const checker = new VersionChecker(new ServiceRegistry(), {
 			currentVersion: "1.0.0",
 			checkInterval: 60_000,
+			enabled: true,
 			_fetch: fetcher,
 		});
 
@@ -373,6 +377,7 @@ describe("Ticket 3.4 — VersionChecker.start() / stop()", () => {
 		const fetcher = mockFetchOk("1.0.0");
 		const checker = new VersionChecker(new ServiceRegistry(), {
 			currentVersion: "1.0.0",
+			enabled: true,
 			_fetch: fetcher,
 		});
 
@@ -431,6 +436,69 @@ describe("Ticket 3.4 — enabled: false (--no-update)", () => {
 		await vi.advanceTimersByTimeAsync(10_000);
 
 		expect(fetcher).not.toHaveBeenCalled();
+	});
+
+	it("makes zero network calls by default when enabled is omitted", async () => {
+		const fetcher = mockFetchOk("2.0.0");
+		const checker = new VersionChecker(new ServiceRegistry(), {
+			currentVersion: "1.0.0",
+			checkInterval: 1_000,
+			_fetch: fetcher,
+		});
+
+		checker.start();
+		await vi.advanceTimersByTimeAsync(10_000);
+
+		expect(fetcher).not.toHaveBeenCalled();
+	});
+});
+
+// ─── isVersionCheckEnabled() ──────────────────────────────────────────────────
+
+describe("isVersionCheckEnabled()", () => {
+	it("returns false by default", () => {
+		expect(isVersionCheckEnabled(["node", "conduit"], {})).toBe(false);
+	});
+
+	it("returns true when CONDUIT_CHECK_UPDATES=1", () => {
+		expect(
+			isVersionCheckEnabled(["node", "conduit"], {
+				CONDUIT_CHECK_UPDATES: "1",
+			}),
+		).toBe(true);
+	});
+
+	it("returns false for non-'1' CONDUIT_CHECK_UPDATES values", () => {
+		expect(
+			isVersionCheckEnabled(["node", "conduit"], {
+				CONDUIT_CHECK_UPDATES: "true",
+			}),
+		).toBe(false);
+		expect(
+			isVersionCheckEnabled(["node", "conduit"], {
+				CONDUIT_CHECK_UPDATES: "0",
+			}),
+		).toBe(false);
+	});
+
+	it("returns true when --check-updates is present", () => {
+		expect(
+			isVersionCheckEnabled(["node", "conduit", "--check-updates"], {}),
+		).toBe(true);
+	});
+
+	it("returns false when --no-update overrides env or --check-updates", () => {
+		expect(
+			isVersionCheckEnabled(["node", "conduit", "--no-update"], {
+				CONDUIT_CHECK_UPDATES: "1",
+			}),
+		).toBe(false);
+		expect(
+			isVersionCheckEnabled(
+				["node", "conduit", "--check-updates", "--no-update"],
+				{},
+			),
+		).toBe(false);
 	});
 });
 
@@ -500,6 +568,7 @@ describe("Ticket 3.4 — Error resilience (AC6)", () => {
 		const checker = new VersionChecker(new ServiceRegistry(), {
 			currentVersion: "1.0.0",
 			checkInterval: 60_000,
+			enabled: true,
 			_fetch: fetcher,
 		});
 
@@ -532,6 +601,7 @@ describe("Ticket 3.4 — Error resilience (AC6)", () => {
 		const checker = new VersionChecker(new ServiceRegistry(), {
 			currentVersion: "1.0.0",
 			checkInterval: 60_000,
+			enabled: true,
 			_fetch: fetcher,
 		});
 
@@ -559,6 +629,7 @@ describe("Ticket 3.4 — Error resilience (AC6)", () => {
 		const checker = new VersionChecker(new ServiceRegistry(), {
 			currentVersion: "1.0.0",
 			checkInterval: 60_000,
+			enabled: true,
 			_fetch: fetcher,
 		});
 
@@ -591,6 +662,7 @@ describe("Ticket 3.4 — Error resilience (AC6)", () => {
 		const checker = new VersionChecker(new ServiceRegistry(), {
 			currentVersion: "1.0.0",
 			checkInterval: 60_000,
+			enabled: true,
 			_fetch: fetcher,
 		});
 
@@ -634,6 +706,7 @@ describe("Ticket 3.4 — TrackedService drain() integration", () => {
 		const checker = new VersionChecker(registry, {
 			currentVersion: "1.0.0",
 			checkInterval: 60_000,
+			enabled: true,
 			_fetch: fetcher,
 		});
 
@@ -680,6 +753,7 @@ describe("Ticket 3.4 — TrackedService drain() integration", () => {
 		const checker = new VersionChecker(registry, {
 			currentVersion: "1.0.0",
 			checkInterval: 300_000,
+			enabled: true,
 			_fetch: fetcher,
 		});
 

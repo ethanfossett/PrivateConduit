@@ -16,6 +16,10 @@ import { DEFAULT_OPENCODE_URL } from "../constants.js";
 import { ENV } from "../env.js";
 import { OpenCodeApiError, OpenCodeConnectionError } from "../errors.js";
 import { createLogger } from "../logger.js";
+import {
+	resolveContainedPath,
+	validatePromptFileUri,
+} from "../server/path-containment.js";
 import type {
 	CredentialCreateInput,
 	CredentialEntry,
@@ -31,11 +35,43 @@ import type {
 	ServerInfo,
 	SkillInfo,
 } from "../shared-types.js";
+import { isLoopbackUrl } from "./instance-manager.js";
 
 const log = createLogger("opencode-client");
 
 /** Every v2 endpoint lives under this prefix. */
 const API_PREFIX = "/api";
+
+/** Maximum file size returned by getFileContent (1 MiB). */
+export const MAX_FILE_READ_BYTES = 1024 * 1024;
+
+/** Encode a single URL path segment safely. */
+function enc(segment: string): string {
+	return encodeURIComponent(segment);
+}
+
+/** Detect binary content via NUL bytes or non-printable control-byte density. */
+function isBinaryBuffer(buf: Uint8Array): boolean {
+	if (buf.length === 0) return false;
+	const sampleLen = Math.min(buf.length, 8192);
+	let suspicious = 0;
+	for (let i = 0; i < sampleLen; i++) {
+		const b = buf[i];
+		if (b === 0) return true;
+		// Allow tab (9), LF (10), CR (13), ESC (27); flag other C0 controls
+		if (
+			b !== undefined &&
+			b < 32 &&
+			b !== 9 &&
+			b !== 10 &&
+			b !== 13 &&
+			b !== 27
+		) {
+			suspicious++;
+		}
+	}
+	return suspicious / sampleLen > 0.1;
+}
 
 // ─── Types (conduit-facing, unchanged) ───────────────────────────────────────
 
@@ -757,8 +793,12 @@ export class OpenCodeClient {
 			Accept: "application/json",
 		};
 
-		// HTTP Basic Auth from options or env vars
-		const password = options.auth?.password ?? ENV.opencodePassword;
+		// HTTP Basic Auth: explicit options.auth is always honoured; host env
+		// password (OPENCODE_SERVER_PASSWORD) is ONLY sent to loopback targets
+		// so a remote/untrusted instance URL can never exfiltrate host credentials.
+		const password =
+			options.auth?.password ??
+			(isLoopbackUrl(this.baseUrl) ? ENV.opencodePassword : undefined);
 		const username = options.auth?.username ?? ENV.opencodeUsername;
 		if (password) {
 			const encoded = Buffer.from(`${username}:${password}`).toString("base64");
@@ -914,7 +954,7 @@ export class OpenCodeClient {
 	}
 
 	async getSession(sessionId: string): Promise<SessionDetail> {
-		const res = await this.get(`/session/${sessionId}`);
+		const res = await this.get(`/session/${enc(sessionId)}`);
 		return mapSession(unwrapData<V2SessionInfo>(res));
 	}
 
@@ -930,7 +970,7 @@ export class OpenCodeClient {
 	}
 
 	async deleteSession(sessionId: string): Promise<void> {
-		await this.delete(`/session/${sessionId}`);
+		await this.delete(`/session/${enc(sessionId)}`);
 	}
 
 	async updateSession(
@@ -942,7 +982,7 @@ export class OpenCodeClient {
 		if (updates.archived !== undefined) {
 			body["metadata"] = { archived: updates.archived };
 		}
-		await this.patch(`/session/${sessionId}`, body);
+		await this.patch(`/session/${enc(sessionId)}`, body);
 		return this.getSession(sessionId);
 	}
 
@@ -967,18 +1007,20 @@ export class OpenCodeClient {
 	// ─── Messages ────────────────────────────────────────────────────────────
 
 	async getMessages(sessionId: string): Promise<Message[]> {
-		const res = await this.get(`/session/${sessionId}/message`);
+		const res = await this.get(`/session/${enc(sessionId)}/message`);
 		return mapMessages(unwrapList<V2Message>(res), sessionId);
 	}
 
 	async getMessage(sessionId: string, messageId: string): Promise<Message> {
-		const res = await this.get(`/session/${sessionId}/message/${messageId}`);
+		const res = await this.get(
+			`/session/${enc(sessionId)}/message/${enc(messageId)}`,
+		);
 		const msg = mapMessage(unwrapData<V2Message>(res), sessionId);
 		if (!msg) {
 			throw new OpenCodeApiError(
-				`GET /api/session/${sessionId}/message/${messageId} returned malformed message`,
+				`GET /api/session/${enc(sessionId)}/message/${enc(messageId)} returned malformed message`,
 				{
-					endpoint: `/session/${sessionId}/message/${messageId}`,
+					endpoint: `/session/${enc(sessionId)}/message/${enc(messageId)}`,
 					responseStatus: 200,
 				},
 			);
@@ -995,7 +1037,7 @@ export class OpenCodeClient {
 		if (options?.limit) params.set("limit", String(options.limit));
 		if (options?.before) params.set("cursor", options.before);
 		const query = params.toString();
-		const path = `/session/${sessionId}/message${query ? `?${query}` : ""}`;
+		const path = `/session/${enc(sessionId)}/message${query ? `?${query}` : ""}`;
 		const res = await this.get(path);
 		return mapMessages(unwrapList<V2Message>(res), sessionId);
 	}
@@ -1007,12 +1049,12 @@ export class OpenCodeClient {
 	): Promise<void> {
 		const ref: V2ModelRef = { providerID: model.providerID, id: model.modelID };
 		if (model.variant !== undefined) ref.variant = model.variant;
-		await this.post(`/session/${sessionId}/model`, { model: ref });
+		await this.post(`/session/${enc(sessionId)}/model`, { model: ref });
 	}
 
 	/** Switch the session's active agent (v2 persists this on the session). */
 	async switchAgent(sessionId: string, agent: string): Promise<void> {
-		await this.post(`/session/${sessionId}/agent`, { agent });
+		await this.post(`/session/${enc(sessionId)}/agent`, { agent });
 	}
 
 	/**
@@ -1054,7 +1096,7 @@ export class OpenCodeClient {
 		// only inject when the prompt actually changed.
 		if (prompt.system) {
 			if (this.injectedSystemPrompts.get(sessionId) !== prompt.system) {
-				await this.post(`/session/${sessionId}/synthetic`, {
+				await this.post(`/session/${enc(sessionId)}/synthetic`, {
 					text: prompt.system,
 					resume: false,
 				});
@@ -1068,10 +1110,20 @@ export class OpenCodeClient {
 		// `uri` (data: URI for inline bytes, file: URI for on-disk paths) plus
 		// an optional display name. Legacy `images` data-URLs are folded into
 		// the same list; entries are deduplicated by URI.
+		const projectDir = this.headers["x-opencode-directory"];
 		const files: PromptFileAttachment[] = [];
 		const seenUris = new Set<string>();
 		const pushFile = (file: PromptFileAttachment | undefined) => {
 			if (!file?.uri || seenUris.has(file.uri)) return;
+			if (projectDir) {
+				const check = validatePromptFileUri(file.uri, projectDir);
+				if (!check.ok) {
+					throw new OpenCodeApiError(check.reason, {
+						endpoint: `/session/${enc(sessionId)}/prompt`,
+						responseStatus: 403,
+					});
+				}
+			}
 			seenUris.add(file.uri);
 			files.push(file);
 		};
@@ -1088,12 +1140,19 @@ export class OpenCodeClient {
 		if (files.length > 0) body["files"] = files;
 		if (prompt.delivery) body["delivery"] = prompt.delivery;
 		if (prompt.resume !== undefined) body["resume"] = prompt.resume;
-		log.debug("prompt body:", JSON.stringify({ ...body, files: files.length }));
-		await this.post(`/session/${sessionId}/prompt`, body);
+		log.debug(
+			{
+				textLen: (prompt.text ?? "").length,
+				files: files.length,
+				delivery: prompt.delivery,
+			},
+			"sending prompt",
+		);
+		await this.post(`/session/${enc(sessionId)}/prompt`, body);
 	}
 
 	async abortSession(sessionId: string): Promise<void> {
-		await this.post(`/session/${sessionId}/interrupt`, {});
+		await this.post(`/session/${enc(sessionId)}/interrupt`, {});
 	}
 
 	// ─── Permissions ─────────────────────────────────────────────────────────
@@ -1123,7 +1182,7 @@ export class OpenCodeClient {
 			);
 		}
 		await this.post(
-			`/session/${options.sessionId}/permission/${options.id}/reply`,
+			`/session/${enc(options.sessionId)}/permission/${enc(options.id)}/reply`,
 			{ decision: options.decision },
 		);
 	}
@@ -1152,7 +1211,7 @@ export class OpenCodeClient {
 
 	/** Read a session's permission ruleset (v2 GET /api/session/{id}). */
 	async getSessionPermissions(sessionId: string): Promise<PermissionRule[]> {
-		const res = await this.get(`/session/${sessionId}`);
+		const res = await this.get(`/session/${enc(sessionId)}`);
 		const data = unwrapData<{ permissions?: PermissionRule[] }>(res);
 		return Array.isArray(data?.permissions) ? data.permissions : [];
 	}
@@ -1162,7 +1221,7 @@ export class OpenCodeClient {
 		sessionId: string,
 		permissions: PermissionRule[],
 	): Promise<void> {
-		await this.patch(`/session/${sessionId}`, { permissions });
+		await this.patch(`/session/${enc(sessionId)}`, { permissions });
 	}
 
 	/**
@@ -1237,9 +1296,12 @@ export class OpenCodeClient {
 			form as { fields?: V2FormField[] } | undefined,
 			options.answers,
 		);
-		await this.post(`/session/${options.sessionId}/form/${options.id}/reply`, {
-			answer,
-		});
+		await this.post(
+			`/session/${enc(options.sessionId)}/form/${enc(options.id)}/reply`,
+			{
+				answer,
+			},
+		);
 	}
 
 	async rejectQuestion(id: string, sessionId?: string): Promise<void> {
@@ -1249,7 +1311,7 @@ export class OpenCodeClient {
 				{ endpoint: "/form", responseStatus: 400 },
 			);
 		}
-		await this.delete(`/session/${sessionId}/form/${id}`);
+		await this.delete(`/session/${enc(sessionId)}/form/${enc(id)}`);
 	}
 
 	// ─── Discovery ───────────────────────────────────────────────────────────
@@ -1363,7 +1425,7 @@ export class OpenCodeClient {
 	): Promise<void> {
 		const body: Record<string, unknown> = { id: skillId };
 		if (options?.resume !== undefined) body["resume"] = options.resume;
-		await this.post(`/experimental/session/${sessionId}/skill`, body);
+		await this.post(`/experimental/session/${enc(sessionId)}/skill`, body);
 	}
 
 	// ─── Project ─────────────────────────────────────────────────────────────
@@ -1393,7 +1455,7 @@ export class OpenCodeClient {
 	): Promise<SessionDetail> {
 		const body: Record<string, unknown> = {};
 		if (options.messageID) body["before"] = options.messageID;
-		const res = await this.post(`/session/${sessionId}/fork`, body);
+		const res = await this.post(`/session/${enc(sessionId)}/fork`, body);
 		return mapSession(unwrapData<V2SessionInfo>(res));
 	}
 
@@ -1411,12 +1473,12 @@ export class OpenCodeClient {
 	): Promise<void> {
 		const body: Record<string, unknown> = { messageID: messageId };
 		if (options?.files !== undefined) body["files"] = options.files;
-		await this.post(`/session/${sessionId}/revert/stage`, body);
+		await this.post(`/session/${enc(sessionId)}/revert/stage`, body);
 	}
 
 	/** Apply a staged revert (v2 POST /revert/commit). */
 	async commitRevert(sessionId: string): Promise<void> {
-		await this.post(`/session/${sessionId}/revert/commit`, {});
+		await this.post(`/session/${enc(sessionId)}/revert/commit`, {});
 		// The revert may have truncated the synthetic system-prompt input, so
 		// allow it to be injected again on the next message.
 		this.injectedSystemPrompts.delete(sessionId);
@@ -1424,7 +1486,7 @@ export class OpenCodeClient {
 
 	/** Clear a staged-but-uncommitted revert (v2 DELETE /revert). */
 	async clearRevert(sessionId: string): Promise<void> {
-		await this.delete(`/session/${sessionId}/revert`);
+		await this.delete(`/session/${enc(sessionId)}/revert`);
 		this.injectedSystemPrompts.delete(sessionId);
 	}
 
@@ -1444,25 +1506,25 @@ export class OpenCodeClient {
 		if (options.skills && options.skills.length > 0)
 			body["skills"] = options.skills;
 		if (options.delivery) body["delivery"] = options.delivery;
-		await this.post(`/session/${sessionId}/command`, body);
+		await this.post(`/session/${enc(sessionId)}/command`, body);
 	}
 
 	async summarizeSession(sessionId: string): Promise<void> {
-		await this.post(`/session/${sessionId}/compact`, {});
+		await this.post(`/session/${enc(sessionId)}/compact`, {});
 	}
 
 	// ─── Session Inbox (queue vs steer) ───────────────────────────────────────
 
 	/** List durable enqueued work not yet delivered (GET /session/{id}/inbox). */
 	async listSessionInbox(sessionId: string): Promise<V2InboxItem[]> {
-		const res = await this.get(`/session/${sessionId}/inbox`);
+		const res = await this.get(`/session/${enc(sessionId)}/inbox`);
 		return unwrapList<V2InboxItem>(res);
 	}
 
 	/** Cancel a queued inbox item (DELETE .../inbox/{inboxID}). */
 	async cancelInboxItem(sessionId: string, inboxId: string): Promise<void> {
 		await this.delete(
-			`/session/${sessionId}/inbox/${encodeURIComponent(inboxId)}`,
+			`/session/${enc(sessionId)}/inbox/${encodeURIComponent(inboxId)}`,
 		);
 	}
 
@@ -1473,7 +1535,7 @@ export class OpenCodeClient {
 		delivery: "steer" | "queue",
 	): Promise<void> {
 		await this.patch(
-			`/session/${sessionId}/inbox/${encodeURIComponent(inboxId)}`,
+			`/session/${enc(sessionId)}/inbox/${encodeURIComponent(inboxId)}`,
 			{ delivery },
 		);
 	}
@@ -1483,7 +1545,7 @@ export class OpenCodeClient {
 	 * Changing directories makes the session continue work in a new location.
 	 */
 	async moveSession(sessionId: string, directory: string): Promise<void> {
-		await this.post(`/session/${sessionId}/move`, { directory });
+		await this.post(`/session/${enc(sessionId)}/move`, { directory });
 	}
 
 	async getSessionDiff(
@@ -1494,7 +1556,7 @@ export class OpenCodeClient {
 		if (messageId) params.set("from", messageId);
 		const query = params.toString();
 		const res = await this.get(
-			`/session/${sessionId}/diff${query ? `?${query}` : ""}`,
+			`/session/${enc(sessionId)}/diff${query ? `?${query}` : ""}`,
 		);
 		const diffs = unwrapList<V2FileDiff>(res).map((d) => ({
 			path: d.file,
@@ -1510,7 +1572,9 @@ export class OpenCodeClient {
 
 	/** List a session's persistent terminals (running and exited). */
 	async listSessionTerminals(sessionId: string): Promise<PersistentPtyInfo[]> {
-		const res = await this.get(`/experimental/session/${sessionId}/terminal`);
+		const res = await this.get(
+			`/experimental/session/${enc(sessionId)}/terminal`,
+		);
 		return unwrapList<V2PersistentPty>(res);
 	}
 
@@ -1523,7 +1587,7 @@ export class OpenCodeClient {
 		input: PersistentPtyCreateInput,
 	): Promise<PersistentPtyInfo> {
 		const res = await this.post(
-			`/experimental/session/${sessionId}/terminal`,
+			`/experimental/session/${enc(sessionId)}/terminal`,
 			input,
 		);
 		return unwrapData<V2PersistentPty>(res);
@@ -1531,7 +1595,7 @@ export class OpenCodeClient {
 
 	/** Fetch a persistent PTY's info by id. */
 	async getPersistentPty(ptyId: string): Promise<PersistentPtyInfo> {
-		const res = await this.get(`/experimental/persistent-pty/${ptyId}`);
+		const res = await this.get(`/experimental/persistent-pty/${enc(ptyId)}`);
 		return unwrapData<V2PersistentPty>(res);
 	}
 
@@ -1544,7 +1608,7 @@ export class OpenCodeClient {
 		size: { cols: number; rows: number },
 		attachmentID?: string,
 	): Promise<PersistentPtyInfo> {
-		const res = await this.put(`/experimental/persistent-pty/${ptyId}`, {
+		const res = await this.put(`/experimental/persistent-pty/${enc(ptyId)}`, {
 			size,
 			...(attachmentID && { attachmentID }),
 		});
@@ -1553,7 +1617,7 @@ export class OpenCodeClient {
 
 	/** Delete (shut down) a persistent terminal. */
 	async deletePersistentPty(ptyId: string): Promise<void> {
-		await this.delete(`/experimental/persistent-pty/${ptyId}`);
+		await this.delete(`/experimental/persistent-pty/${enc(ptyId)}`);
 	}
 
 	/** Fetch a persistent PTY's screen snapshot (text + cursor + checkpoint). */
@@ -1561,7 +1625,7 @@ export class OpenCodeClient {
 		ptyId: string,
 	): Promise<PersistentPtySnapshot> {
 		const res = await this.get(
-			`/experimental/persistent-pty/${ptyId}/snapshot`,
+			`/experimental/persistent-pty/${enc(ptyId)}/snapshot`,
 		);
 		return unwrapData<PersistentPtySnapshot>(res);
 	}
@@ -1576,7 +1640,7 @@ export class OpenCodeClient {
 	): Promise<PersistentPtyReadResult | null> {
 		const query = lines !== undefined ? `?lines=${lines}` : "";
 		const res = await this.get(
-			`/experimental/session/${sessionId}/terminal/read${query}`,
+			`/experimental/session/${enc(sessionId)}/terminal/read${query}`,
 		);
 		const data = unwrapData<PersistentPtyReadResult | null>(res);
 		return data ?? null;
@@ -1598,19 +1662,42 @@ export class OpenCodeClient {
 	}
 
 	async deletePty(ptyId: string): Promise<void> {
-		await this.delete(`/pty/${ptyId}`);
+		await this.delete(`/pty/${enc(ptyId)}`);
 	}
 
 	async resizePty(ptyId: string, cols: number, rows: number): Promise<void> {
-		await this.put(`/pty/${ptyId}`, { size: { cols, rows } });
+		await this.put(`/pty/${enc(ptyId)}`, { size: { cols, rows } });
 	}
 
 	// ─── Files ──────────────────────────────────────────────────────────────
 
+	private assertContainedFilePath(
+		path: string,
+		endpoint: string,
+		allowMissing = false,
+	): string {
+		if (!path || path.includes("\0")) {
+			throw new OpenCodeApiError("Invalid file path", {
+				endpoint,
+				responseStatus: 400,
+			});
+		}
+		const projectDir = this.headers["x-opencode-directory"];
+		if (!projectDir) return path;
+		const check = resolveContainedPath(projectDir, path, { allowMissing });
+		if (!check.ok) {
+			throw new OpenCodeApiError(check.reason, {
+				endpoint,
+				responseStatus: 403,
+			});
+		}
+		return check.relativePath;
+	}
+
 	async listDirectory(
 		path?: string,
 	): Promise<Array<{ name: string; type: string; size?: number }>> {
-		const dirPath = path || ".";
+		const dirPath = this.assertContainedFilePath(path || ".", "/fs/list");
 		const res = await this.get(`/fs/list?path=${encodeURIComponent(dirPath)}`);
 		return unwrapList<V2FileSystemEntry>(res).map((e) => ({
 			name: e.path.split("/").pop() ?? e.path,
@@ -1621,23 +1708,105 @@ export class OpenCodeClient {
 	async getFileContent(
 		path: string,
 	): Promise<{ content: string; binary?: boolean }> {
-		const url = `${this.baseUrl}${API_PREFIX}/fs/read/${path
+		const safePath = this.assertContainedFilePath(path, "/fs/read");
+		const url = `${this.baseUrl}${API_PREFIX}/fs/read/${safePath
 			.split("/")
 			.map(encodeURIComponent)
 			.join("/")}`;
 		const res = await fetch(url, { headers: this.headers });
 		if (!res.ok) {
 			throw new OpenCodeApiError(
-				`GET /api/fs/read/${path} failed with ${res.status}`,
+				`GET /api/fs/read/${safePath} failed with ${res.status}`,
 				{
-					endpoint: `/fs/read/${path}`,
+					endpoint: `/fs/read/${safePath}`,
 					responseStatus: res.status,
 				},
 			);
 		}
-		const text = await res.text();
-		const binary = text.includes("\u0000");
-		return { content: text, binary };
+		const contentLengthHeader = res.headers?.get?.("content-length");
+		if (contentLengthHeader) {
+			const declaredBytes = Number.parseInt(contentLengthHeader, 10);
+			if (
+				Number.isFinite(declaredBytes) &&
+				declaredBytes > MAX_FILE_READ_BYTES
+			) {
+				await res.body?.cancel?.().catch(() => {});
+				throw new OpenCodeApiError(
+					`File exceeds maximum size limit (${MAX_FILE_READ_BYTES} bytes)`,
+					{
+						endpoint: `/fs/read/${safePath}`,
+						responseStatus: 413,
+					},
+				);
+			}
+		}
+
+		let bytes: Uint8Array;
+		if (res.body && typeof res.body.getReader === "function") {
+			const reader = res.body.getReader();
+			const chunks: Uint8Array[] = [];
+			let total = 0;
+			try {
+				for (;;) {
+					const { done, value } = await reader.read();
+					if (done) break;
+					if (value) {
+						total += value.byteLength;
+						if (total > MAX_FILE_READ_BYTES) {
+							await reader.cancel().catch(() => {});
+							throw new OpenCodeApiError(
+								`File exceeds maximum size limit (${MAX_FILE_READ_BYTES} bytes)`,
+								{
+									endpoint: `/fs/read/${safePath}`,
+									responseStatus: 413,
+								},
+							);
+						}
+						chunks.push(value);
+					}
+				}
+			} finally {
+				reader.releaseLock();
+			}
+			const combined = new Uint8Array(total);
+			let offset = 0;
+			for (const c of chunks) {
+				combined.set(c, offset);
+				offset += c.byteLength;
+			}
+			bytes = combined;
+		} else if (typeof res.arrayBuffer === "function") {
+			const ab = await res.arrayBuffer();
+			if (ab.byteLength > MAX_FILE_READ_BYTES) {
+				throw new OpenCodeApiError(
+					`File exceeds maximum size limit (${MAX_FILE_READ_BYTES} bytes)`,
+					{
+						endpoint: `/fs/read/${safePath}`,
+						responseStatus: 413,
+					},
+				);
+			}
+			bytes = new Uint8Array(ab);
+		} else {
+			const text = await res.text();
+			const encoded = Buffer.from(text, "utf-8");
+			if (encoded.byteLength > MAX_FILE_READ_BYTES) {
+				throw new OpenCodeApiError(
+					`File exceeds maximum size limit (${MAX_FILE_READ_BYTES} bytes)`,
+					{
+						endpoint: `/fs/read/${safePath}`,
+						responseStatus: 413,
+					},
+				);
+			}
+			bytes = encoded;
+		}
+
+		if (isBinaryBuffer(bytes)) {
+			return { content: "", binary: true };
+		}
+		const content = Buffer.from(bytes).toString("utf-8");
+		return { content, binary: false };
 	}
 
 	async getFileStatus(): Promise<
@@ -1668,7 +1837,12 @@ export class OpenCodeClient {
 	 * directories are created by OpenCode.
 	 */
 	async writeFile(path: string, content: string): Promise<{ path: string }> {
-		const url = `${this.baseUrl}${API_PREFIX}/experimental/fs/write?path=${encodeURIComponent(path)}`;
+		const safePath = this.assertContainedFilePath(
+			path,
+			"/experimental/fs/write",
+			true,
+		);
+		const url = `${this.baseUrl}${API_PREFIX}/experimental/fs/write?path=${encodeURIComponent(safePath)}`;
 		const headers: Record<string, string> = {
 			"Content-Type": "application/octet-stream",
 			...this.getAuthHeaders(),

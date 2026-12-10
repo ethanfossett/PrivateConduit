@@ -3,7 +3,13 @@
 // These were originally static methods on the Daemon class.
 
 import { type ChildProcess, spawn as cpSpawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
+import {
+	closeSync,
+	existsSync,
+	fchmodSync,
+	mkdirSync,
+	openSync,
+} from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_CONFIG_DIR, DEFAULT_PORT, RELAY_ENV_KEYS } from "../env.js";
 import type { DaemonOptions, SpawnConfig } from "./daemon.js";
@@ -71,15 +77,20 @@ export async function spawnDaemon(
 	const logPath = options?.logPath ?? join(configDir, "daemon.log");
 	const socketPath = options?.socketPath ?? join(configDir, "relay.sock");
 
-	// Ensure config directory exists
+	// Ensure config directory exists with owner-only permissions
 	if (!existsSync(configDir)) {
-		mkdirSync(configDir, { recursive: true });
+		mkdirSync(configDir, { recursive: true, mode: 0o700 });
 	}
 
 	// Open log file descriptor for stdout/stderr redirection.
 	// Must use openSync (returns fd) — spawn rejects WriteStream objects
 	// that haven't finished opening (fd: null).
-	const logFd = openSync(logPath, "a");
+	const logFd = openSync(logPath, "a", 0o600);
+	try {
+		fchmodSync(logFd, 0o600);
+	} catch {
+		// Ignore fchmod errors on unsupported filesystems
+	}
 
 	const spawnFilteredEnv = Object.fromEntries(
 		Object.entries(process.env).filter(

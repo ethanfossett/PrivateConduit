@@ -2,7 +2,13 @@
 // Stores fork-point metadata in ~/.conduit/fork-metadata.json.
 // Maps sessionId → { forkMessageId, parentID } for user-initiated forks.
 
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	mkdirSync,
+	readFileSync,
+	renameSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_CONFIG_DIR } from "../env.js";
 
@@ -48,10 +54,14 @@ export function saveForkMetadata(
 	configDir?: string,
 ): void {
 	const dir = resolveDir(configDir);
-	mkdirSync(dir, { recursive: true });
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const obj = Object.fromEntries(meta);
 	const tmpPath = join(dir, TMP_FILENAME);
 	const finalPath = join(dir, FILENAME);
-	writeFileSync(tmpPath, JSON.stringify(obj, null, 2), "utf-8");
+	writeFileSync(tmpPath, JSON.stringify(obj, null, 2), {
+		encoding: "utf-8",
+		mode: 0o600,
+	});
+	chmodSync(tmpPath, 0o600);
 	renameSync(tmpPath, finalPath);
 }

@@ -6,6 +6,10 @@
 // processing bookkeeping used by handleMessage / handleRunCommand.
 
 import { formatErrorDetail, RelayError } from "../errors.js";
+import {
+	resolveContainedPath,
+	validateWorkspaceDirectory,
+} from "../server/path-containment.js";
 import type { PayloadMap } from "./payloads.js";
 import { resolveSession } from "./resolve-session.js";
 import type { HandlerDeps } from "./types.js";
@@ -15,10 +19,42 @@ export async function handleGetSkills(
 	clientId: string,
 	payload: PayloadMap["get_skills"],
 ): Promise<void> {
-	try {
-		const skills = await deps.client.listSkills(
-			payload.directory ?? deps.config.projectDir,
+	let targetDir = deps.config.projectDir;
+	if (payload.directory !== undefined) {
+		const contained = resolveContainedPath(
+			deps.config.projectDir,
+			payload.directory,
+			{ allowMissing: true },
 		);
+		if (contained.ok) {
+			targetDir = contained.resolvedPath;
+		} else {
+			const registeredDirs: string[] = [];
+			if (deps.config.projectDir) registeredDirs.push(deps.config.projectDir);
+			if (deps.config.getProjects) {
+				for (const p of deps.config.getProjects()) {
+					if (p.directory) registeredDirs.push(p.directory);
+				}
+			}
+			const workspaceCheck = validateWorkspaceDirectory(payload.directory, {
+				registeredDirs,
+				mustExist: false,
+			});
+			if (!workspaceCheck.ok) {
+				deps.wsHandler.sendTo(clientId, {
+					type: "error",
+					code: "FORBIDDEN_PATH",
+					message: workspaceCheck.reason,
+					statusCode: 403,
+				});
+				return;
+			}
+			targetDir = workspaceCheck.resolvedPath;
+		}
+	}
+
+	try {
+		const skills = await deps.client.listSkills(targetDir);
 		deps.wsHandler.sendTo(clientId, { type: "skill_list", skills });
 	} catch (err) {
 		deps.log.warn(

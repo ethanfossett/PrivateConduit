@@ -420,7 +420,11 @@
 
 		<div class="text-sm font-mono font-semibold uppercase tracking-[1.5px] text-brand-b mb-2">Assistant</div>
 		<div class="md-content text-base leading-[1.7]">
-			{@html message.html}
+			{#if message.needsRender}
+				<p class="whitespace-pre-wrap">{message.rawText}</p>
+			{:else}
+				{@html message.html}
+			{/if}
 		</div>
 	</div>
 </div>

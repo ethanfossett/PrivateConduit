@@ -1,9 +1,15 @@
 // ─── Settings Handlers ───────────────────────────────────────────────────────
 
+import { realpathSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname } from "node:path";
+import { basename, dirname, relative, resolve, sep } from "node:path";
 import { RelayError } from "../errors.js";
+import {
+	isHardBlockedPath,
+	isPathAllowedForBrowsing,
+	validateWorkspaceDirectory,
+} from "../server/path-containment.js";
 import type { PayloadMap } from "./payloads.js";
 import type { HandlerDeps } from "./types.js";
 
@@ -68,9 +74,32 @@ export async function handleAddProject(
 		);
 		return;
 	}
+	const registeredDirs: string[] = [];
+	if (deps.config.projectDir) registeredDirs.push(deps.config.projectDir);
+	if (deps.config.getProjects) {
+		for (const p of deps.config.getProjects()) {
+			if (p.directory) registeredDirs.push(p.directory);
+		}
+	}
+	const validation = validateWorkspaceDirectory(directory, {
+		registeredDirs,
+		mustExist: false,
+	});
+	if (!validation.ok) {
+		deps.wsHandler.sendTo(clientId, {
+			type: "error",
+			code: "FORBIDDEN_PATH",
+			message: validation.reason,
+			statusCode: 403,
+		});
+		return;
+	}
 	try {
 		const { instanceId } = payload;
-		const project = await deps.config.addProject(directory, instanceId);
+		const project = await deps.config.addProject(
+			validation.resolvedPath,
+			instanceId,
+		);
 		// Send back the updated project list with addedSlug so the frontend
 		// can auto-navigate to the newly created project.
 		const updatedProjects = deps.config.getProjects
@@ -196,6 +225,15 @@ export async function handleListDirectories(
 ): Promise<void> {
 	const rawPath = payload.path ?? "";
 
+	if (!rawPath || rawPath.includes("\0")) {
+		deps.wsHandler.sendTo(clientId, {
+			type: "directory_list",
+			path: rawPath,
+			entries: [],
+		});
+		return;
+	}
+
 	// Resolve ~ to home directory
 	let expandedPath = rawPath;
 	if (expandedPath.startsWith("~/") || expandedPath === "~") {
@@ -208,12 +246,57 @@ export async function handleListDirectories(
 	const prefix = endsWithSlash ? "" : basename(expandedPath);
 	const showHidden = prefix.startsWith(".");
 
+	const registeredDirs: string[] = [];
+	if (deps.config.projectDir) registeredDirs.push(deps.config.projectDir);
+	if (deps.config.getProjects) {
+		for (const p of deps.config.getProjects()) {
+			if (p.directory) registeredDirs.push(p.directory);
+		}
+	}
+
+	const browse = isPathAllowedForBrowsing(parentDir, { registeredDirs });
+	const normalizedParent = parentDir.endsWith("/")
+		? parentDir
+		: `${parentDir}/`;
+
 	let entries: string[] = [];
+
+	if (!browse.allowed) {
+		// Never call readdir on blocked or out-of-allowlist directories.
+		// If parentDir is a strict ancestor of allowed roots (e.g. $HOME),
+		// synthesize ONLY the immediate child segments leading to those roots.
+		if (browse.ancestorOfRoots.length > 0) {
+			let canonicalParent: string;
+			try {
+				canonicalParent = realpathSync(parentDir);
+			} catch {
+				canonicalParent = resolve(parentDir);
+			}
+			const seen = new Set<string>();
+			for (const root of browse.ancestorOfRoots) {
+				const rel = relative(canonicalParent, root);
+				const seg = rel.split(sep)[0];
+				if (!seg || seg === "." || seg === "..") continue;
+				if (!showHidden && seg.startsWith(".")) continue;
+				if (prefix && !seg.toLowerCase().startsWith(prefix.toLowerCase()))
+					continue;
+				if (seen.has(seg)) continue;
+				seen.add(seg);
+				entries.push(`${normalizedParent}${seg}/`);
+				if (entries.length >= MAX_DIR_ENTRIES) break;
+			}
+		}
+
+		deps.wsHandler.sendTo(clientId, {
+			type: "directory_list",
+			path: rawPath,
+			entries,
+		});
+		return;
+	}
+
 	try {
 		const dirents = await readdir(parentDir, { withFileTypes: true });
-		const normalizedParent = parentDir.endsWith("/")
-			? parentDir
-			: `${parentDir}/`;
 
 		entries = dirents
 			.filter((d) => {
@@ -221,6 +304,7 @@ export async function handleListDirectories(
 				if (!showHidden && d.name.startsWith(".")) return false;
 				if (prefix && !d.name.toLowerCase().startsWith(prefix.toLowerCase()))
 					return false;
+				if (isHardBlockedPath(resolve(parentDir, d.name))) return false;
 				return true;
 			})
 			.slice(0, MAX_DIR_ENTRIES)

@@ -3,6 +3,7 @@
 // parameterized by a DaemonLifecycleContext so they can be tested and
 // composed independently.
 
+import { chmodSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import {
 	createServer,
@@ -13,6 +14,7 @@ import {
 import { createServer as createHttpsServer } from "node:https";
 import {
 	createServer as createNetServer,
+	isIP,
 	type Server as NetServer,
 	type Socket,
 } from "node:net";
@@ -34,6 +36,101 @@ import { removeSocketFile } from "./pid-manager.js";
 
 const SHUTDOWN_TIMEOUT_MS = 5_000;
 const log = createLogger("daemon");
+
+// ─── Redirect Sanitization ──────────────────────────────────────────────────
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional check for CR/LF and control characters
+const UNSAFE_HOST_CHARS = /[\s\r\n@/\\?#\x00-\x1f\x7f]/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional check for CR/LF and control characters
+const UNSAFE_PATH_CHARS = /[\r\n\x00-\x1f\x7f]/;
+const HOST_LABEL_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+
+function isValidPortString(portStr: string | undefined): boolean {
+	if (portStr === undefined) return true;
+	if (!/^\d{1,5}$/.test(portStr)) return false;
+	const n = Number.parseInt(portStr, 10);
+	return n >= 1 && n <= 65535;
+}
+
+/**
+ * Strictly validate an HTTP Host header and return a safe host (without port)
+ * for use in redirect `Location` headers. Falls back to `"localhost"` if invalid.
+ */
+export function sanitizeRedirectHost(hostHeader: string | undefined): string {
+	if (!hostHeader || typeof hostHeader !== "string") {
+		return "localhost";
+	}
+	if (UNSAFE_HOST_CHARS.test(hostHeader)) {
+		return "localhost";
+	}
+
+	// Bracketed IPv6 literal with optional port: [::1] or [::1]:8443
+	const ipv6Match = /^(\[[0-9a-fA-F:]+\])(?::(\d{1,5}))?$/.exec(hostHeader);
+	if (ipv6Match) {
+		const bracketed = ipv6Match[1];
+		const portStr = ipv6Match[2];
+		if (
+			bracketed &&
+			isValidPortString(portStr) &&
+			isIP(bracketed.slice(1, -1)) === 6
+		) {
+			return bracketed;
+		}
+		return "localhost";
+	}
+
+	// Hostname or IPv4 literal with optional port
+	const hostMatch = /^([A-Za-z0-9.-]+)(?::(\d{1,5}))?$/.exec(hostHeader);
+	if (!hostMatch) {
+		return "localhost";
+	}
+	const host = hostMatch[1];
+	const portStr = hostMatch[2];
+	if (!host || host.length > 253 || !isValidPortString(portStr)) {
+		return "localhost";
+	}
+	if (isIP(host) === 4) {
+		return host;
+	}
+	const labels = host.split(".");
+	if (labels.every((label) => HOST_LABEL_PATTERN.test(label))) {
+		return host;
+	}
+	return "localhost";
+}
+
+/**
+ * Strictly sanitize a request URL path for use in redirect `Location` headers.
+ * Prevents CR/LF injection and protocol-relative redirects (`//evil.com`, `/\evil.com`).
+ */
+export function sanitizeRedirectPath(rawUrl: string | undefined): string {
+	if (!rawUrl || typeof rawUrl !== "string") {
+		return "/";
+	}
+	if (UNSAFE_PATH_CHARS.test(rawUrl)) {
+		return "/";
+	}
+	if (
+		!rawUrl.startsWith("/") ||
+		rawUrl.startsWith("//") ||
+		rawUrl.startsWith("/\\")
+	) {
+		return "/";
+	}
+	try {
+		const parsed = new URL(rawUrl, "https://localhost");
+		if (parsed.origin !== "https://localhost") {
+			return "/";
+		}
+		const safePath = `${parsed.pathname}${parsed.search}`;
+		if (safePath.startsWith("//") || safePath.startsWith("/\\")) {
+			return "/";
+		}
+		return safePath;
+	} catch {
+		return "/";
+	}
+}
 
 // ─── Context interface ──────────────────────────────────────────────────────
 // Mutable context so lifecycle functions can store server references back.
@@ -90,10 +187,10 @@ export function startHttpServer(ctx: DaemonLifecycleContext): Promise<void> {
 
 			// Lightweight HTTP redirect handler for plain-HTTP connections
 			const httpRedirect = createServer((req, res) => {
-				const host = req.headers.host ?? `localhost:${ctx.port}`;
-				const hostBase = host.replace(/:\d+$/, "");
+				const safeHost = sanitizeRedirectHost(req.headers.host);
+				const safePath = sanitizeRedirectPath(req.url);
 				res.writeHead(301, {
-					Location: `https://${hostBase}:${ctx.port}${req.url ?? "/"}`,
+					Location: `https://${safeHost}:${ctx.port}${safePath}`,
 				});
 				res.end();
 			});
@@ -209,9 +306,10 @@ export function startOnboardingServer(
 		() =>
 			new Promise<void>((resolve, reject) => {
 				const server = createServer(async (req, res) => {
+					const safeHost = sanitizeRedirectHost(req.headers.host);
 					const url = new URL(
-						req.url ?? "/",
-						`http://${req.headers.host ?? "localhost"}`,
+						sanitizeRedirectPath(req.url),
+						`http://${safeHost}`,
 					);
 					const pathname = url.pathname;
 
@@ -263,11 +361,9 @@ export function startOnboardingServer(
 						// ─── /api/setup-info ────────────────────────────────
 						if (pathname === "/api/setup-info" && req.method === "GET") {
 							const lanMode = url.searchParams.get("mode") === "lan";
-							const host = req.headers.host ?? `localhost:${actualPort}`;
-							const hostBase = host.replace(/:\d+$/, "");
 							// httpsUrl uses the MAIN port, httpUrl uses the ONBOARDING port
-							const httpsUrl = `https://${hostBase}:${ctx.port}`;
-							const httpUrl = `http://${hostBase}:${actualPort}`;
+							const httpsUrl = `https://${safeHost}:${ctx.port}`;
+							const httpUrl = `http://${safeHost}:${actualPort}`;
 							res.writeHead(200, {
 								"Content-Type": "application/json",
 							});
@@ -294,10 +390,8 @@ export function startOnboardingServer(
 						}
 
 						// ─── Catch-all: 302 redirect to HTTPS /setup ───────
-						const redirectHost = req.headers.host ?? `localhost:${actualPort}`;
-						const redirectHostBase = redirectHost.replace(/:\d+$/, "");
 						res.writeHead(302, {
-							Location: `https://${redirectHostBase}:${ctx.port}/setup`,
+							Location: `https://${safeHost}:${ctx.port}/setup`,
 						});
 						res.end();
 					} catch (err) {
@@ -450,6 +544,11 @@ export function startIPCServer(
 		});
 
 		ctx.ipcServer.listen(ctx.socketPath, () => {
+			try {
+				chmodSync(ctx.socketPath, 0o600);
+			} catch {
+				// Non-Unix / mock socket path — ignore
+			}
 			resolve();
 		});
 	});

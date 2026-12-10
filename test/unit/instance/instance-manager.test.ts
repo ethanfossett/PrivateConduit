@@ -42,7 +42,7 @@ function externalConfig(
 		name: "External Instance",
 		port: 8080,
 		managed: false,
-		url: "https://opencode.example.com",
+		url: "http://127.0.0.1:8080",
 		...(url != null && { url }),
 		...(env != null && { env }),
 		...rest,
@@ -232,9 +232,9 @@ describe("InstanceManager", () => {
 		it("updates instance env", () => {
 			const mgr = new InstanceManager(new ServiceRegistry());
 			mgr.addInstance("test-1", managedConfig({ name: "Test" }));
-			mgr.updateInstance("test-1", { env: { XDG_DATA_HOME: "/custom/path" } });
+			mgr.updateInstance("test-1", { env: { CUSTOM_MODE: "fast" } });
 			expect(mgr.getInstance("test-1")?.env).toEqual({
-				XDG_DATA_HOME: "/custom/path",
+				CUSTOM_MODE: "fast",
 			});
 		});
 
@@ -335,11 +335,8 @@ describe("InstanceManager", () => {
 
 		it("returns custom URL for external instances", () => {
 			const mgr = new InstanceManager(new ServiceRegistry());
-			mgr.addInstance(
-				"ext",
-				externalConfig({ url: "https://opencode.example.com" }),
-			);
-			expect(mgr.getInstanceUrl("ext")).toBe("https://opencode.example.com");
+			mgr.addInstance("ext", externalConfig({ url: "http://127.0.0.1:8080" }));
+			expect(mgr.getInstanceUrl("ext")).toBe("http://127.0.0.1:8080");
 		});
 
 		it("falls back to localhost URL for external without custom URL", () => {
@@ -440,7 +437,7 @@ describe("InstanceManager", () => {
 				name: "External",
 				port: 8080,
 				managed: false,
-				url: "https://opencode.example.com",
+				url: "http://127.0.0.1:8080",
 			});
 			// biome-ignore lint/style/noNonNullAssertion: safe — guarded by prior assertion
 			expect(mgr.getInstance("ext")!.status).toBe("stopped");
@@ -473,7 +470,7 @@ describe("InstanceManager", () => {
 				name: "External",
 				port: 8080,
 				managed: false,
-				url: "https://opencode.example.com",
+				url: "http://127.0.0.1:8080",
 			});
 
 			// Advance to ensure polling is active
@@ -1428,8 +1425,8 @@ describe("InstanceManager", () => {
 	describe("getExternalUrl", () => {
 		it("returns URL for external instance", () => {
 			const mgr = new InstanceManager(new ServiceRegistry());
-			mgr.addInstance("ext", externalConfig({ url: "https://example.com" }));
-			expect(mgr.getExternalUrl("ext")).toBe("https://example.com");
+			mgr.addInstance("ext", externalConfig({ url: "http://127.0.0.1:9090" }));
+			expect(mgr.getExternalUrl("ext")).toBe("http://127.0.0.1:9090");
 		});
 
 		it("returns undefined for managed instance", () => {

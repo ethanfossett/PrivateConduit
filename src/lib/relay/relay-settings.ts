@@ -2,7 +2,13 @@
 // Load/save relay-specific settings from ~/.conduit/settings.jsonc.
 // Separate from OpenCode's own config — the relay has its own settings file.
 
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	mkdirSync,
+	readFileSync,
+	renameSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_CONFIG_DIR } from "../env.js";
 import type { ModelOverride } from "../session/session-overrides.js";
@@ -71,7 +77,7 @@ export function saveRelaySettings(
 	configDir?: string,
 ): void {
 	const dir = resolveDir(configDir);
-	mkdirSync(dir, { recursive: true });
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
 
 	// Load-merge-save: preserve existing fields not present in the new settings
 	const existing = loadRelaySettings(configDir);
@@ -141,7 +147,11 @@ export function saveRelaySettings(
 
 	const tmpPath = join(dir, `.${SETTINGS_FILE}.tmp`);
 	const finalPath = join(dir, SETTINGS_FILE);
-	writeFileSync(tmpPath, JSON.stringify(merged, null, 2), "utf-8");
+	writeFileSync(tmpPath, JSON.stringify(merged, null, 2), {
+		encoding: "utf-8",
+		mode: 0o600,
+	});
+	chmodSync(tmpPath, 0o600);
 	renameSync(tmpPath, finalPath);
 }
 
@@ -174,7 +184,11 @@ export function pruneSessionSettings(
 	if (!changed) return;
 	try {
 		const tmpPath = join(dir, `.${SETTINGS_FILE}.tmp`);
-		writeFileSync(tmpPath, JSON.stringify(settings, null, 2), "utf-8");
+		writeFileSync(tmpPath, JSON.stringify(settings, null, 2), {
+			encoding: "utf-8",
+			mode: 0o600,
+		});
+		chmodSync(tmpPath, 0o600);
 		renameSync(tmpPath, join(dir, SETTINGS_FILE));
 	} catch {
 		// Best-effort cleanup.

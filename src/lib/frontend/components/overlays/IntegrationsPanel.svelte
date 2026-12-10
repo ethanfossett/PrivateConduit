@@ -7,6 +7,7 @@
 	import { NODECODE_PROVIDER_ID } from "../../../nodecode.js";
 	import Icon from "../shared/Icon.svelte";
 	import type { IntegrationInfo, IntegrationMethod } from "../../types.js";
+	import { isSafeHttpUrl } from "../../utils/safe-url.js";
 	import {
 		attemptIsActive,
 		attemptStatusLabel,
@@ -251,7 +252,7 @@
 								{#if attempt.instructions}
 									<div class="text-xs text-text-muted break-words">{attempt.instructions}</div>
 								{/if}
-								{#if attempt.url && (attempt.kind !== "oauth" || attempt.phase === "started" || attempt.phase === "pending")}
+								{#if isSafeHttpUrl(attempt.url) && (attempt.kind !== "oauth" || attempt.phase === "started" || attempt.phase === "pending")}
 									<a
 										href={attempt.url}
 										target="_blank"

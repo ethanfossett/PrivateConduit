@@ -19,6 +19,7 @@ export interface SystemRouteDeps {
 	isTls: boolean;
 	projectCount: () => number;
 	getHealthResponse?: (() => object) | undefined;
+	getStatusResponse?: (() => object) | undefined;
 }
 
 export async function handleSystemRoutes(
@@ -59,8 +60,8 @@ export async function handleSystemRoutes(
 		return true;
 	}
 
-	// Health check (/health and /api/status)
-	if (pathname === "/health" || pathname === "/api/status") {
+	// Health check (/health)
+	if (pathname === "/health") {
 		const body = deps.getHealthResponse
 			? deps.getHealthResponse()
 			: ({
@@ -68,6 +69,22 @@ export async function handleSystemRoutes(
 					projects: deps.projectCount(),
 					uptime: process.uptime(),
 				} satisfies HealthResponse);
+		res.writeHead(200, { "Content-Type": "application/json" });
+		res.end(JSON.stringify(body));
+		return true;
+	}
+
+	// Status API (/api/status)
+	if (pathname === "/api/status") {
+		const body = deps.getStatusResponse
+			? deps.getStatusResponse()
+			: deps.getHealthResponse
+				? deps.getHealthResponse()
+				: ({
+						ok: true,
+						projects: deps.projectCount(),
+						uptime: process.uptime(),
+					} satisfies HealthResponse);
 		res.writeHead(200, { "Content-Type": "application/json" });
 		res.end(JSON.stringify(body));
 		return true;

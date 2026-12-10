@@ -1059,14 +1059,17 @@ describe("handleMoveSession", () => {
 		const deps = createMockHandlerDeps();
 		await handleMoveSession(deps, "client-1", {
 			sessionId: "s1",
-			directory: "/new/dir",
+			directory: "/test/project/sub",
 		});
-		expect(deps.client.moveSession).toHaveBeenCalledWith("s1", "/new/dir");
+		expect(deps.client.moveSession).toHaveBeenCalledWith(
+			"s1",
+			"/test/project/sub",
+		);
 		expect(deps.wsHandler.broadcast).toHaveBeenCalledWith(
 			expect.objectContaining({
 				type: "session_moved",
 				sessionId: "s1",
-				directory: "/new/dir",
+				directory: "/test/project/sub",
 			}),
 		);
 		expect(deps.sessionMgr.clearPaginationCursor).toHaveBeenCalledWith("s1");

@@ -2,7 +2,7 @@
 // Manages mkcert-based TLS certificates for HTTPS access over LAN/Tailscale.
 // All system calls (exec, fs, networkInterfaces) are injectable for testing.
 
-import { exec as cpExec } from "node:child_process";
+import { execFile as cpExecFile } from "node:child_process";
 import * as defaultFs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 
 import { DEFAULT_CONFIG_DIR } from "../env.js";
 
-const promisifiedExec = promisify(cpExec);
+const promisifiedExecFile = promisify(cpExecFile);
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -28,6 +28,7 @@ export interface TlsFs {
 	readFileSync: typeof defaultFs.readFileSync;
 	existsSync: typeof defaultFs.existsSync;
 	mkdirSync: typeof defaultFs.mkdirSync;
+	chmodSync?: typeof defaultFs.chmodSync;
 }
 
 /** Exec function type — accepts both sync and async implementations. */
@@ -46,8 +47,17 @@ export interface TlsOptions {
 
 // ─── Defaults ────────────────────────────────────────────────────────────────
 
-async function defaultExec(cmd: string): Promise<string> {
-	const { stdout } = await promisifiedExec(cmd, { encoding: "utf8" });
+async function runBinary(
+	file: string,
+	args: string[],
+	customExec?: ExecFn,
+): Promise<string> {
+	if (customExec) {
+		return await customExec([file, ...args].join(" "));
+	}
+	const { stdout } = await promisifiedExecFile(file, args, {
+		encoding: "utf8",
+	});
 	return stdout;
 }
 
@@ -183,9 +193,8 @@ export function hasTailscale(
 export async function hasMkcert(
 	opts?: Pick<TlsOptions, "exec">,
 ): Promise<boolean> {
-	const exec = opts?.exec ?? defaultExec;
 	try {
-		await exec("mkcert -CAROOT");
+		await runBinary("mkcert", ["-CAROOT"], opts?.exec);
 		return true;
 	} catch {
 		return false;
@@ -198,9 +207,8 @@ export async function hasMkcert(
 export async function getMkcertCaRoot(
 	opts?: Pick<TlsOptions, "exec">,
 ): Promise<string | null> {
-	const exec = opts?.exec ?? defaultExec;
 	try {
-		return (await exec("mkcert -CAROOT")).trim();
+		return (await runBinary("mkcert", ["-CAROOT"], opts?.exec)).trim();
 	} catch {
 		return null;
 	}
@@ -221,11 +229,13 @@ export async function getMkcertCaRoot(
  * 7. CA root: prefers mkcert's CAROOT, falls back to certDir/rootCA.pem.
  */
 export async function ensureCerts(opts?: TlsOptions): Promise<TlsCerts | null> {
-	const exec = opts?.exec ?? defaultExec;
+	const customExec = opts?.exec;
 	const fs = opts?.fs ?? defaultFs;
 	const configDir = opts?.configDir ?? DEFAULT_CONFIG_DIR;
 
-	const mkcertInstalled = await hasMkcert({ exec });
+	const mkcertInstalled = await hasMkcert(
+		customExec ? { exec: customExec } : undefined,
+	);
 
 	const certDir = path.join(configDir, "certs");
 	const keyPath = path.join(certDir, "key.pem");
@@ -237,7 +247,9 @@ export async function ensureCerts(opts?: TlsOptions): Promise<TlsCerts | null> {
 	let caCertDer: Buffer | null = null;
 	if (mkcertInstalled) {
 		try {
-			const caRootDir = (await exec("mkcert -CAROOT")).trim();
+			const caRootDir = (
+				await runBinary("mkcert", ["-CAROOT"], customExec)
+			).trim();
 			const caRootPath = path.join(caRootDir, "rootCA.pem");
 			if (fs.existsSync(caRootPath)) {
 				caRoot = caRootPath;
@@ -274,7 +286,11 @@ export async function ensureCerts(opts?: TlsOptions): Promise<TlsCerts | null> {
 	if (fs.existsSync(keyPath) && fs.existsSync(certPath)) {
 		let needRegen = false;
 		try {
-			const certText = await exec(`openssl x509 -in ${certPath} -text -noout`);
+			const certText = await runBinary(
+				"openssl",
+				["x509", "-in", certPath, "-text", "-noout"],
+				customExec,
+			);
 			for (const ip of allIPs) {
 				if (!certText.includes(ip)) {
 					needRegen = true;
@@ -314,7 +330,7 @@ export async function ensureCerts(opts?: TlsOptions): Promise<TlsCerts | null> {
 	}
 
 	// Create certs directory if missing
-	fs.mkdirSync(certDir, { recursive: true });
+	fs.mkdirSync(certDir, { recursive: true, mode: 0o700 });
 
 	// Build domain list
 	const domains = ["localhost", "127.0.0.1", "::1"];
@@ -324,10 +340,15 @@ export async function ensureCerts(opts?: TlsOptions): Promise<TlsCerts | null> {
 		}
 	}
 
-	// Generate certificates with mkcert
+	// Generate certificates with mkcert (argv array via execFile — no shell interpolation)
 	try {
 		const args = ["-key-file", keyPath, "-cert-file", certPath, ...domains];
-		await exec(`mkcert ${args.join(" ")}`);
+		await runBinary("mkcert", args, customExec);
+		try {
+			fs.chmodSync?.(keyPath, 0o600);
+		} catch {
+			// Ignore chmod errors on mocks or unsupported filesystems
+		}
 	} catch {
 		return null;
 	}

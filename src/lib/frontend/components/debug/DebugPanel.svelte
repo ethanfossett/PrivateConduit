@@ -6,14 +6,11 @@
 	import { wsState } from "../../stores/ws.svelte.js";
 	import { wsDebugState, getDebugEvents, clearDebugLog } from "../../stores/ws-debug.svelte.js";
 	import { confirm } from "../../stores/ui.svelte.js";
-	import { rawSend } from "../../stores/ws-send.svelte.js";
 
 	let copyFlash = $state(false);
 
 	function toggleVerbose() {
-		const newValue = !wsDebugState.verboseMessages;
-		wsDebugState.verboseMessages = newValue;
-		rawSend({ type: "set_log_level", level: newValue ? "verbose" : "info" });
+		wsDebugState.verboseMessages = !wsDebugState.verboseMessages;
 	}
 
 	async function handleClear() {
@@ -373,7 +370,7 @@
 			<button
 				class="cursor-pointer text-xs px-2 py-1.5 {wsDebugState.verboseMessages ? 'text-yellow-400' : 'text-gray-500 hover:text-gray-300'}"
 				onclick={toggleVerbose}
-				title={wsDebugState.verboseMessages ? "Verbose: showing all messages + server verbose logging" : "Normal: sampled messages + server info logging"}
+				title={wsDebugState.verboseMessages ? "Verbose: showing all client messages (local logging)" : "Normal: sampled client messages (local logging)"}
 			>
 				{wsDebugState.verboseMessages ? "verbose:on" : "verbose:off"}
 			</button>

@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { isValidSessionId } from "../server/path-containment.js";
 import type { RelayMessage } from "../types.js";
 import { repairColdSession } from "./cold-cache-repair.js";
 
@@ -46,7 +47,13 @@ export class MessageCache {
 
 	constructor(cacheDir: string) {
 		this.cacheDir = cacheDir;
-		mkdirSync(cacheDir, { recursive: true });
+		mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+	}
+
+	private assertValidSessionId(sessionId: string): void {
+		if (!isValidSessionId(sessionId)) {
+			throw new Error(`Invalid session ID: ${JSON.stringify(sessionId)}`);
+		}
 	}
 
 	// ── Recording (real-time, identical to doSendAndRecord) ────────────
@@ -57,6 +64,7 @@ export class MessageCache {
 	 * Evicts oldest events when MAX_EVENTS is exceeded.
 	 */
 	recordEvent(sessionId: string, event: RelayMessage): void {
+		this.assertValidSessionId(sessionId);
 		const session = this.ensureSession(sessionId);
 		session.events.push(event);
 
@@ -89,6 +97,7 @@ export class MessageCache {
 	 *   3. Return null → caller fetches from OpenCode REST API
 	 */
 	async getEvents(sessionId: string): Promise<RelayMessage[] | null> {
+		this.assertValidSessionId(sessionId);
 		// 1. In-memory
 		const session = this.sessions.get(sessionId);
 		if (session && session.events.length > 0) {
@@ -121,6 +130,7 @@ export class MessageCache {
 		for (const file of files) {
 			if (!file.endsWith(".jsonl")) continue;
 			const sessionId = file.slice(0, -6); // Remove ".jsonl"
+			if (!isValidSessionId(sessionId)) continue;
 			const loaded = await this.loadFromFile(sessionId);
 			if (loaded && loaded.events.length > 0) {
 				this.sessions.set(sessionId, loaded);
@@ -207,7 +217,7 @@ export class MessageCache {
 			}
 		}
 		try {
-			writeFileSync(this.metaFilePath(), JSON.stringify(data));
+			writeFileSync(this.metaFilePath(), JSON.stringify(data), { mode: 0o600 });
 		} catch {
 			// Best-effort
 		}
@@ -218,6 +228,7 @@ export class MessageCache {
 	 * Called from relay-stack wiring when SSE events arrive or sessions are seeded.
 	 */
 	setOpenCodeUpdatedAt(sessionId: string, timestamp: number): void {
+		this.assertValidSessionId(sessionId);
 		const existing = this.openCodeUpdatedAt.get(sessionId);
 		if (!existing || timestamp > existing) {
 			this.openCodeUpdatedAt.set(sessionId, timestamp);
@@ -294,10 +305,12 @@ export class MessageCache {
 	}
 
 	private filePath(sessionId: string): string {
+		this.assertValidSessionId(sessionId);
 		return join(this.cacheDir, `${sessionId}.jsonl`);
 	}
 
 	private async loadFromFile(sessionId: string): Promise<SessionCache | null> {
+		this.assertValidSessionId(sessionId);
 		let content: string;
 		try {
 			content = await readFile(this.filePath(sessionId), "utf8");
@@ -351,7 +364,7 @@ export class MessageCache {
 		// Process rewrites first (they replace entire files)
 		for (const [sessionId, content] of this.pendingRewrites) {
 			try {
-				writeFileSync(this.filePath(sessionId), content);
+				writeFileSync(this.filePath(sessionId), content, { mode: 0o600 });
 			} catch {
 				// Best-effort
 			}
@@ -363,7 +376,9 @@ export class MessageCache {
 		// Process appends (batched into one write per session)
 		for (const [sessionId, lines] of this.pendingAppends) {
 			try {
-				appendFileSync(this.filePath(sessionId), lines.join(""));
+				appendFileSync(this.filePath(sessionId), lines.join(""), {
+					mode: 0o600,
+				});
 			} catch {
 				// Best-effort
 			}
@@ -393,6 +408,7 @@ export class MessageCache {
 
 	/** Remove all data (memory + file). Called on session delete. */
 	remove(sessionId: string): void {
+		this.assertValidSessionId(sessionId);
 		this.sessions.delete(sessionId);
 		this.openCodeUpdatedAt.delete(sessionId);
 		this.pendingAppends.delete(sessionId);

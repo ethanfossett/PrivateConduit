@@ -4,13 +4,96 @@
 import type { IncomingMessage } from "node:http";
 import { firstHeaderValue, isLoopbackAddress } from "./origin.js";
 
-/** Read the full body of an incoming HTTP request as a UTF-8 string. */
-export function readBody(req: IncomingMessage): Promise<string> {
+/** Error thrown when an incoming HTTP request body exceeds the allowed byte limit. */
+export class BodyTooLargeError extends Error {
+	readonly code = "BODY_TOO_LARGE";
+	readonly maxBytes: number;
+
+	constructor(maxBytes: number) {
+		super(`Request body exceeds maximum size of ${maxBytes} bytes`);
+		this.name = "BodyTooLargeError";
+		this.maxBytes = maxBytes;
+	}
+}
+
+/** Read the full body of an incoming HTTP request as a UTF-8 string, enforcing `maxBytes`. */
+export function readBody(
+	req: IncomingMessage,
+	maxBytes = 64 * 1024,
+): Promise<string> {
 	return new Promise((resolve, reject) => {
 		const chunks: Buffer[] = [];
-		req.on("data", (chunk: Buffer) => chunks.push(chunk));
-		req.on("end", () => resolve(Buffer.concat(chunks).toString("utf-8")));
-		req.on("error", reject);
+		let size = 0;
+		let settled = false;
+		let attached = false;
+
+		const cleanup = () => {
+			if (!attached) return;
+			attached = false;
+			req.off("data", onData);
+			req.off("end", onEnd);
+			req.off("error", onError);
+		};
+
+		const rejectTooLarge = () => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			if (typeof req.pause === "function") {
+				req.pause();
+			}
+			reject(new BodyTooLargeError(maxBytes));
+			if (req.socket) {
+				setImmediate(() => {
+					if (!req.destroyed && typeof req.destroy === "function") {
+						req.destroy();
+					}
+				});
+			} else if (typeof req.destroy === "function") {
+				req.destroy();
+			}
+		};
+
+		const onData = (chunk: Buffer | string) => {
+			if (settled) return;
+			const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+			size += buf.length;
+			if (size > maxBytes) {
+				rejectTooLarge();
+				return;
+			}
+			chunks.push(buf);
+		};
+
+		const onEnd = () => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			resolve(Buffer.concat(chunks).toString("utf-8"));
+		};
+
+		const onError = (err: Error) => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			reject(err);
+		};
+
+		const contentLengthHeader = firstHeaderValue(
+			req.headers?.["content-length"],
+		);
+		if (contentLengthHeader !== undefined) {
+			const declaredLength = Number.parseInt(contentLengthHeader, 10);
+			if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+				rejectTooLarge();
+				return;
+			}
+		}
+
+		attached = true;
+		req.on("data", onData);
+		req.on("end", onEnd);
+		req.on("error", onError);
 	});
 }
 

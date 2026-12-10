@@ -16,6 +16,7 @@ import {
 	clearDebugLog,
 	getDebugEvents,
 	getDebugSnapshot,
+	redactDebugValue,
 	wsDebugLog,
 	wsDebugLogMessage,
 	wsDebugResetMessageCount,
@@ -25,12 +26,12 @@ import {
 describe("ws-debug", () => {
 	beforeEach(() => {
 		clearDebugLog();
-		featureFlags.debug = false;
+		featureFlags.debug = true;
 		wsDebugState.verboseMessages = false;
 	});
 
 	describe("wsDebugLog", () => {
-		it("pushes events to the ring buffer", () => {
+		it("pushes events to the ring buffer when debug is enabled", () => {
 			wsDebugLog("connect", "connecting", "slug=test");
 			const events = getDebugEvents();
 			expect(events).toHaveLength(1);
@@ -38,6 +39,18 @@ describe("ws-debug", () => {
 			expect(events[0]?.state).toBe("connecting");
 			expect(events[0]?.detail).toBe("slug=test");
 			expect(events[0]?.time).toBeGreaterThan(0);
+		});
+
+		it("does NOT store events when featureFlags.debug is false, but updates transition timing", () => {
+			featureFlags.debug = false;
+			const before = Date.now();
+			wsDebugLog("connect", "connecting", "slug=secret");
+			wsDebugLog("relay:status", "connecting", "status=ready");
+			expect(wsDebugState.lastTransitionTime).toBeGreaterThanOrEqual(before);
+			expect(wsDebugState.eventCount).toBe(0);
+			expect(getDebugEvents()).toHaveLength(0);
+			expect(getDebugSnapshot().events).toHaveLength(0);
+			expect(getDebugSnapshot().eventCount).toBe(0);
 		});
 
 		it("caps ring buffer at 300 events", () => {
@@ -66,7 +79,6 @@ describe("ws-debug", () => {
 		it("does NOT update lastTransitionTime for non-transition events", () => {
 			wsDebugLog("connect", "connecting");
 			const afterConnect = wsDebugState.lastTransitionTime;
-			// Small delay to ensure different timestamp
 			wsDebugLog("relay:status", "connecting", "status=ready");
 			expect(wsDebugState.lastTransitionTime).toBe(afterConnect);
 		});
@@ -97,6 +109,19 @@ describe("ws-debug", () => {
 	});
 
 	describe("wsDebugLogMessage", () => {
+		it("is a complete no-op when featureFlags.debug is false", () => {
+			const spy = vi.spyOn(console, "debug").mockImplementation(() => {});
+			featureFlags.debug = false;
+			wsDebugLogMessage("connected", "event", {
+				type: "delta",
+				text: "secret prompt",
+			});
+			expect(wsDebugState.eventCount).toBe(0);
+			expect(getDebugEvents()).toHaveLength(0);
+			expect(spy).not.toHaveBeenCalled();
+			spy.mockRestore();
+		});
+
 		it("logs first message without msgType", () => {
 			wsDebugLogMessage("connected");
 			expect(getDebugEvents()).toHaveLength(1);
@@ -113,7 +138,6 @@ describe("ws-debug", () => {
 			for (let i = 0; i < 99; i++) {
 				wsDebugLogMessage("connected", "event");
 			}
-			// Only message #1 logged
 			expect(getDebugEvents()).toHaveLength(1);
 		});
 
@@ -134,20 +158,16 @@ describe("ws-debug", () => {
 		});
 
 		it("toggling verbose changes displayed events (display-time filter)", () => {
-			// Record 5 messages — all go into the buffer regardless of verbose
 			for (let i = 0; i < 5; i++) {
 				wsDebugLogMessage("connected", "event");
 			}
 
-			// With verbose off, only sampled messages (#1) are displayed
 			wsDebugState.verboseMessages = false;
 			expect(getDebugEvents()).toHaveLength(1);
 
-			// With verbose on, all 5 messages are displayed
 			wsDebugState.verboseMessages = true;
 			expect(getDebugEvents()).toHaveLength(5);
 
-			// Toggling back hides non-sampled messages again
 			wsDebugState.verboseMessages = false;
 			expect(getDebugEvents()).toHaveLength(1);
 		});
@@ -160,22 +180,24 @@ describe("ws-debug", () => {
 
 			wsDebugState.verboseMessages = false;
 			const filtered = getDebugEvents();
-			// 2 lifecycle + 1 sampled ws:message = 3
 			expect(filtered).toHaveLength(3);
 
 			wsDebugState.verboseMessages = true;
 			const all = getDebugEvents();
-			// 2 lifecycle + 2 ws:messages = 4
 			expect(all).toHaveLength(4);
 		});
 
-		it("stores payload when provided", () => {
-			const msg = { type: "event", data: { id: "123" } };
+		it("stores redacted payload when provided", () => {
+			const msg = { type: "event", id: "123", data: { secret: "top-secret" } };
 			wsDebugLogMessage("connected", "event", msg);
 			wsDebugState.verboseMessages = true;
 			const events = getDebugEvents();
 			expect(events).toHaveLength(1);
-			expect(events[0]?.payload).toEqual(msg);
+			expect(events[0]?.payload).toEqual({
+				type: "event",
+				id: "123",
+				data: "[REDACTED]",
+			});
 		});
 
 		it("does not include payload key when payload is omitted", () => {
@@ -186,12 +208,17 @@ describe("ws-debug", () => {
 			expect("payload" in (events[0] ?? {})).toBe(false);
 		});
 
-		it("includes payload in console.debug when debug enabled", () => {
+		it("includes redacted payload in console.debug when debug enabled", () => {
 			const spy = vi.spyOn(console, "debug").mockImplementation(() => {});
 			featureFlags.debug = true;
-			const msg = { type: "event", data: { id: "456" } };
+			const msg = { type: "event", id: "456", token: "abc", text: "hi" };
 			wsDebugLogMessage("connected", "event", msg);
-			expect(spy).toHaveBeenCalledWith("[ws] ws:message", "#1 event", msg);
+			expect(spy).toHaveBeenCalledWith("[ws] ws:message", "#1 event", {
+				type: "event",
+				id: "456",
+				token: "[REDACTED]",
+				text: "[REDACTED]",
+			});
 			spy.mockRestore();
 		});
 
@@ -201,6 +228,31 @@ describe("ws-debug", () => {
 			wsDebugLogMessage("connected", "event");
 			expect(spy).toHaveBeenCalledWith("[ws] ws:message", "#1 event");
 			spy.mockRestore();
+		});
+	});
+
+	describe("redactDebugValue", () => {
+		it("redacts sensitive keys recursively and caps depth and string length", () => {
+			const longStr = "x".repeat(700);
+			const input = {
+				ok: "visible",
+				longField: longStr,
+				nested: {
+					apiKey: "sk-123",
+					password: "pw",
+					env: { SECRET: "1" },
+					content: "file contents",
+				},
+			};
+			const out = redactDebugValue(input) as Record<string, unknown>;
+			expect(out["ok"]).toBe("visible");
+			expect((out["longField"] as string).length).toBeLessThanOrEqual(500);
+			expect(out["nested"]).toEqual({
+				apiKey: "[REDACTED]",
+				password: "[REDACTED]",
+				env: "[REDACTED]",
+				content: "[REDACTED]",
+			});
 		});
 	});
 
@@ -222,7 +274,6 @@ describe("ws-debug", () => {
 			expect(snap.eventCount).toBe(1);
 			expect(snap.timeInState).toBeGreaterThanOrEqual(0);
 			expect(snap.events).toHaveLength(1);
-			// Verify it's a copy (not same reference)
 			expect(snap.events).not.toBe(getDebugEvents());
 		});
 	});
@@ -234,7 +285,6 @@ describe("ws-debug", () => {
 			clearDebugLog();
 			expect(getDebugEvents()).toHaveLength(0);
 			expect(wsDebugState.eventCount).toBe(0);
-			// After clear, message count resets
 			wsDebugLogMessage("connected");
 			expect(getDebugEvents()[0]?.detail).toBe("#1");
 		});

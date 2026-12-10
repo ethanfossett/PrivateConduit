@@ -34,28 +34,61 @@ function restartProcessingTimeout(deps: HandlerDeps, sessionId: string): void {
 	});
 }
 
+const inFlightPermissionReplies = new Set<string>();
+
 export async function handlePermissionResponse(
 	deps: HandlerDeps,
 	clientId: string,
 	payload: PayloadMap["permission_response"],
 ): Promise<void> {
 	const { requestId, decision, persistScope, persistPattern } = payload;
-	const selectedSession = resolveSession(deps, clientId) ?? "";
-	const result = deps.permissionBridge.onPermissionResponse(
-		requestId,
-		decision,
-		false,
-	);
-	const sessionId = result?.sessionId || selectedSession;
-	if (result) {
-		deps.log.info(
-			`client=${clientId} session=${sessionId} ${result.toolName}: ${result.mapped}`,
+	if (inFlightPermissionReplies.has(requestId)) return;
+
+	inFlightPermissionReplies.add(requestId);
+	try {
+		const selectedSession = resolveSession(deps, clientId) ?? "";
+		const result = deps.permissionBridge.onPermissionResponse(
+			requestId,
+			decision,
+			false,
 		);
-		await deps.client.replyPermission({
-			id: requestId,
-			sessionId,
-			decision: result.mapped,
-		});
+		const sessionId = result?.sessionId || selectedSession;
+		if (!result) return;
+
+		// Narrow pattern-scoped approvals must NOT send "always" to OpenCode,
+		// because OpenCode's "always" reply persists ALL `save` resources
+		// project-wide. Reply "once" for this request and persist only the exact
+		// chosen pattern below.
+		const isNarrowPatternPersist =
+			decision === "allow_always" &&
+			persistScope === "pattern" &&
+			Boolean(persistPattern);
+		const upstreamDecision = isNarrowPatternPersist ? "once" : result.mapped;
+
+		deps.log.info(
+			`client=${clientId} session=${sessionId} ${result.toolName}: ${upstreamDecision}`,
+		);
+		try {
+			await deps.client.replyPermission({
+				id: requestId,
+				sessionId,
+				decision: upstreamDecision,
+			});
+		} catch (err) {
+			deps.log.warn(
+				`client=${clientId} session=${sessionId} replyPermission failed for ${requestId}: ${err}`,
+			);
+			deps.wsHandler.sendTo(clientId, {
+				...RelayError.fromCaught(
+					err,
+					"HANDLER_ERROR",
+					"Could not deliver permission decision",
+				).toMessage(),
+				code: "PERMISSION_REPLY_FAILED",
+			});
+			return;
+		}
+
 		deps.permissionBridge.onPermissionReplied(requestId);
 		deps.wsHandler.broadcast({
 			type: "permission_resolved",
@@ -73,6 +106,8 @@ export async function handlePermissionResponse(
 				persistPattern,
 			);
 		}
+	} finally {
+		inFlightPermissionReplies.delete(requestId);
 	}
 }
 
