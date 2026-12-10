@@ -80,6 +80,7 @@ resolve_chromium() {
 run_playwright_replay() {
     local staging="$1" chromium_bin="$2"
     local e2e_workers="${CONDUIT_E2E_WORKERS:-4}"
+    local pw_browsers="${PLAYWRIGHT_BROWSERS_PATH:-${XDG_CACHE_HOME:-$HOME/.cache}/ms-playwright}"
     mkdir -p "$staging/e2e-config" "$staging/e2e-artifacts" "$staging/xdg-cache"
     env \
         -u CONDUIT_PIN_HASH \
@@ -94,6 +95,7 @@ run_playwright_replay() {
         -u CONDUIT_CHAT_LOCAL_MODEL_ID \
         CONDUIT_CONFIG_DIR="$staging/e2e-config" \
         CONDUIT_TEST_CHROMIUM="$chromium_bin" \
+        PLAYWRIGHT_BROWSERS_PATH="$pw_browsers" \
         XDG_CACHE_HOME="$staging/xdg-cache" \
         NO_COLOR=1 \
         timeout -k 10s 240s \
