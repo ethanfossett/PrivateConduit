@@ -11,10 +11,11 @@ import {
 	appendFileSync,
 	mkdirSync,
 	readFileSync,
+	renameSync,
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { isValidSessionId } from "../server/path-containment.js";
 import type { RelayMessage } from "../types.js";
@@ -33,6 +34,11 @@ export interface FileOpResult {
 	error?: string;
 }
 
+export interface MessageCacheOptions {
+	/** Maximum number of sessions kept resident in RAM (LRU-evicted to disk). Default: 32. */
+	maxMemorySessions?: number;
+}
+
 interface SessionCache {
 	events: RelayMessage[];
 	approxBytes: number;
@@ -42,11 +48,19 @@ interface SessionCache {
 // ─── MessageCache ────────────────────────────────────────────────────────────
 
 export class MessageCache {
+	private static readonly DEFAULT_MAX_MEMORY_SESSIONS = 32;
+	private static readonly MAX_META_ENTRIES = 2_000;
+
 	private readonly sessions = new Map<string, SessionCache>();
 	private readonly cacheDir: string;
+	private readonly maxMemorySessions: number;
+	private tmpSeq = 0;
 
-	constructor(cacheDir: string) {
+	constructor(cacheDir: string, options?: MessageCacheOptions) {
 		this.cacheDir = cacheDir;
+		const cap =
+			options?.maxMemorySessions ?? MessageCache.DEFAULT_MAX_MEMORY_SESSIONS;
+		this.maxMemorySessions = Math.max(1, Math.floor(cap));
 		mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
 	}
 
@@ -101,7 +115,7 @@ export class MessageCache {
 		// 1. In-memory
 		const session = this.sessions.get(sessionId);
 		if (session && session.events.length > 0) {
-			session.lastAccessedAt = Date.now();
+			this.touchSession(sessionId, session);
 			return session.events;
 		}
 
@@ -109,6 +123,7 @@ export class MessageCache {
 		const loaded = await this.loadFromFile(sessionId);
 		if (loaded && loaded.events.length > 0) {
 			this.sessions.set(sessionId, loaded);
+			this.evictMemoryIfNeeded(sessionId);
 			return loaded.events;
 		}
 
@@ -118,7 +133,11 @@ export class MessageCache {
 
 	// ── Lifecycle ──────────────────────────────────────────────────────
 
-	/** Load all .jsonl files into memory. Called once on startup. */
+	/**
+	 * Load the most-recently-modified .jsonl files into memory (up to
+	 * maxMemorySessions). Older .jsonl files remain on disk and are lazy-loaded
+	 * automatically on demand by getEvents(). Called once on startup.
+	 */
 	async loadFromDisk(): Promise<void> {
 		let files: string[];
 		try {
@@ -127,15 +146,35 @@ export class MessageCache {
 			return;
 		}
 
+		const candidates: Array<{ sessionId: string; mtimeMs: number }> = [];
 		for (const file of files) {
 			if (!file.endsWith(".jsonl")) continue;
 			const sessionId = file.slice(0, -6); // Remove ".jsonl"
 			if (!isValidSessionId(sessionId)) continue;
+			try {
+				const st = await stat(join(this.cacheDir, file));
+				candidates.push({ sessionId, mtimeMs: st.mtimeMs });
+			} catch {
+				// File vanished or unreadable — skip
+			}
+		}
+
+		// Keep only the newest maxMemorySessions files in RAM; older files remain
+		// on disk and will be lazy-loaded on demand by getEvents().
+		candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+		const toLoad = candidates.slice(0, this.maxMemorySessions);
+		// Insert oldest-first so Map iteration order reflects recency (newest last)
+		for (let i = toLoad.length - 1; i >= 0; i--) {
+			// biome-ignore lint/style/noNonNullAssertion: index within bounds
+			const { sessionId, mtimeMs } = toLoad[i]!;
+			if (this.sessions.has(sessionId)) continue;
 			const loaded = await this.loadFromFile(sessionId);
-			if (loaded && loaded.events.length > 0) {
+			if (loaded && loaded.events.length > 0 && !this.sessions.has(sessionId)) {
+				loaded.lastAccessedAt = mtimeMs;
 				this.sessions.set(sessionId, loaded);
 			}
 		}
+		this.evictMemoryIfNeeded();
 	}
 
 	/**
@@ -202,24 +241,36 @@ export class MessageCache {
 					this.openCodeUpdatedAt.set(sessionId, meta.openCodeUpdatedAt);
 				}
 			}
+			this.trimMetaIfNeeded();
 		} catch {
 			// File doesn't exist or is corrupt — start fresh.
 		}
 	}
 
-	/** Persist metadata to disk. Called during flush cycle. */
+	/** Persist metadata to disk atomically. Called during flush cycle. */
 	private saveMeta(): void {
 		const data: Record<string, { openCodeUpdatedAt: number }> = {};
 		for (const [sessionId, ts] of this.openCodeUpdatedAt) {
-			// Only persist metadata for sessions that still have cached events.
-			if (this.sessions.has(sessionId)) {
-				data[sessionId] = { openCodeUpdatedAt: ts };
-			}
+			// Persist metadata for all known sessions (including ones evicted from
+			// RAM to disk); remove(sessionId) deletes entries for deleted sessions.
+			data[sessionId] = { openCodeUpdatedAt: ts };
 		}
 		try {
-			writeFileSync(this.metaFilePath(), JSON.stringify(data), { mode: 0o600 });
+			this.writeFileAtomicSync(
+				this.metaFilePath(),
+				"cache-meta",
+				JSON.stringify(data),
+			);
 		} catch {
 			// Best-effort
+		}
+	}
+
+	private trimMetaIfNeeded(): void {
+		while (this.openCodeUpdatedAt.size > MessageCache.MAX_META_ENTRIES) {
+			const oldest = this.openCodeUpdatedAt.keys().next().value;
+			if (oldest === undefined) break;
+			this.openCodeUpdatedAt.delete(oldest);
 		}
 	}
 
@@ -231,7 +282,9 @@ export class MessageCache {
 		this.assertValidSessionId(sessionId);
 		const existing = this.openCodeUpdatedAt.get(sessionId);
 		if (!existing || timestamp > existing) {
+			this.openCodeUpdatedAt.delete(sessionId);
 			this.openCodeUpdatedAt.set(sessionId, timestamp);
+			this.trimMetaIfNeeded();
 			this.markMetaDirty();
 		}
 	}
@@ -291,9 +344,40 @@ export class MessageCache {
 
 	// ── Internal ───────────────────────────────────────────────────────
 
+	private touchSession(sessionId: string, session: SessionCache): void {
+		session.lastAccessedAt = Date.now();
+		this.sessions.delete(sessionId);
+		this.sessions.set(sessionId, session);
+	}
+
+	/**
+	 * Evict least-recently-accessed sessions from RAM only when over
+	 * maxMemorySessions. Pending writes for evicted sessions are flushed to disk
+	 * first; their .jsonl files and openCodeUpdatedAt metadata are preserved.
+	 */
+	private evictMemoryIfNeeded(excludeSessionId?: string): void {
+		while (this.sessions.size > this.maxMemorySessions) {
+			let victimId: string | null = null;
+			let oldestTime = Infinity;
+			for (const [id, session] of this.sessions) {
+				if (id === excludeSessionId) continue;
+				if (session.lastAccessedAt < oldestTime) {
+					oldestTime = session.lastAccessedAt;
+					victimId = id;
+				}
+			}
+			if (victimId === null) break;
+			this.flushSessionSync(victimId);
+			this.sessions.delete(victimId);
+		}
+	}
+
 	private ensureSession(sessionId: string): SessionCache {
 		const existing = this.sessions.get(sessionId);
-		if (existing) return existing;
+		if (existing) {
+			this.touchSession(sessionId, existing);
+			return existing;
+		}
 
 		const session: SessionCache = {
 			events: [],
@@ -301,12 +385,36 @@ export class MessageCache {
 			lastAccessedAt: Date.now(),
 		};
 		this.sessions.set(sessionId, session);
+		this.evictMemoryIfNeeded(sessionId);
 		return session;
 	}
 
 	private filePath(sessionId: string): string {
 		this.assertValidSessionId(sessionId);
 		return join(this.cacheDir, `${sessionId}.jsonl`);
+	}
+
+	/** Atomic write via temp file in cacheDir (mode 0o600) + renameSync. */
+	private writeFileAtomicSync(
+		targetPath: string,
+		name: string,
+		content: string,
+	): void {
+		const tmpPath = join(
+			this.cacheDir,
+			`.${name}.${process.pid}.${++this.tmpSeq}.tmp`,
+		);
+		try {
+			writeFileSync(tmpPath, content, { mode: 0o600 });
+			renameSync(tmpPath, targetPath);
+		} catch (err) {
+			try {
+				unlinkSync(tmpPath);
+			} catch {
+				// Best-effort temp file cleanup
+			}
+			throw err;
+		}
 	}
 
 	private async loadFromFile(sessionId: string): Promise<SessionCache | null> {
@@ -336,6 +444,19 @@ export class MessageCache {
 			}
 		}
 		if (events.length === 0) return null;
+		if (events.length > MAX_EVENTS) {
+			const keepCount = Math.floor(MAX_EVENTS * KEEP_RATIO);
+			const trimmed = events.slice(-keepCount);
+			const trimmedBytes = trimmed.reduce(
+				(sum, e) => sum + JSON.stringify(e).length * 2,
+				0,
+			);
+			return {
+				events: trimmed,
+				approxBytes: trimmedBytes,
+				lastAccessedAt: Date.now(),
+			};
+		}
 		return { events, approxBytes, lastAccessedAt: Date.now() };
 	}
 
@@ -359,22 +480,56 @@ export class MessageCache {
 		this.flushTimer.unref();
 	}
 
-	/** Synchronous batch flush of all pending writes. */
-	private flushSync(): void {
-		// Process rewrites first (they replace entire files)
-		for (const [sessionId, content] of this.pendingRewrites) {
+	/** Flush pending rewrite + post-rewrite appends for a single session. */
+	private flushSessionSync(sessionId: string): void {
+		const rewriteContent = this.pendingRewrites.get(sessionId);
+		if (rewriteContent !== undefined) {
+			this.pendingRewrites.delete(sessionId);
 			try {
-				writeFileSync(this.filePath(sessionId), content, { mode: 0o600 });
+				this.writeFileAtomicSync(
+					this.filePath(sessionId),
+					sessionId,
+					rewriteContent,
+				);
 			} catch {
 				// Best-effort
 			}
-			// Clear any pending appends for this session (rewrite supersedes)
+		}
+
+		// Append any lines recorded AFTER rewriteFile() (or regular appends)
+		const lines = this.pendingAppends.get(sessionId);
+		if (lines !== undefined) {
 			this.pendingAppends.delete(sessionId);
+			if (lines.length > 0) {
+				try {
+					appendFileSync(this.filePath(sessionId), lines.join(""), {
+						mode: 0o600,
+					});
+				} catch {
+					// Best-effort
+				}
+			}
+		}
+	}
+
+	/** Synchronous batch flush of all pending writes. */
+	private flushSync(): void {
+		// Process rewrites first (atomic temp + rename). Do NOT discard
+		// pendingAppends here: rewriteFile() already cleared pre-rewrite appends,
+		// so any pendingAppends present now were recorded AFTER the rewrite and
+		// must be appended right after it to avoid data loss.
+		for (const [sessionId, content] of this.pendingRewrites) {
+			try {
+				this.writeFileAtomicSync(this.filePath(sessionId), sessionId, content);
+			} catch {
+				// Best-effort
+			}
 		}
 		this.pendingRewrites.clear();
 
 		// Process appends (batched into one write per session)
 		for (const [sessionId, lines] of this.pendingAppends) {
+			if (lines.length === 0) continue;
 			try {
 				appendFileSync(this.filePath(sessionId), lines.join(""), {
 					mode: 0o600,
@@ -399,8 +554,12 @@ export class MessageCache {
 		this.ensureFlushTimer();
 	}
 
-	/** Rewrite the JSONL file with only the given events (after eviction). */
+	/** Rewrite the JSONL file with only the given events (after eviction or repair). */
 	private rewriteFile(sessionId: string, events: RelayMessage[]): void {
+		// Clear pre-rewrite appends since `events` supersedes them; any events
+		// recorded after this call will accumulate in pendingAppends and be
+		// appended immediately after the atomic rewrite in flushSync().
+		this.pendingAppends.delete(sessionId);
 		const content = `${events.map((e) => JSON.stringify(e)).join("\n")}\n`;
 		this.pendingRewrites.set(sessionId, content);
 		this.ensureFlushTimer();
@@ -410,7 +569,9 @@ export class MessageCache {
 	remove(sessionId: string): void {
 		this.assertValidSessionId(sessionId);
 		this.sessions.delete(sessionId);
-		this.openCodeUpdatedAt.delete(sessionId);
+		if (this.openCodeUpdatedAt.delete(sessionId)) {
+			this.markMetaDirty();
+		}
 		this.pendingAppends.delete(sessionId);
 		this.pendingRewrites.delete(sessionId);
 		try {
@@ -422,6 +583,15 @@ export class MessageCache {
 
 	/** Wait for all pending writes to flush. */
 	async flush(): Promise<void> {
+		this.flushSync();
+	}
+
+	/** Stop the background flush interval and perform one final synchronous flush. */
+	dispose(): void {
+		if (this.flushTimer) {
+			clearInterval(this.flushTimer);
+			this.flushTimer = null;
+		}
 		this.flushSync();
 	}
 }

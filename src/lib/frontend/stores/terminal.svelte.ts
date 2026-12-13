@@ -28,6 +28,23 @@ const scrollbackBuffers = new Map<string, string[]>();
 const scrollbackSizes = new WeakMap<string[], number>();
 const outputListeners = new Map<string, Set<(data: string) => void>>();
 let pendingCreateTimer: ReturnType<typeof setTimeout> | null = null;
+let statusMessageTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearStatusMessageTimer(): void {
+	if (statusMessageTimer !== null) {
+		clearTimeout(statusMessageTimer);
+		statusMessageTimer = null;
+	}
+}
+
+function setTemporaryStatusMessage(message: string): void {
+	clearStatusMessageTimer();
+	terminalState.statusMessage = message;
+	statusMessageTimer = setTimeout(() => {
+		statusMessageTimer = null;
+		terminalState.statusMessage = null;
+	}, STATUS_MESSAGE_MS);
+}
 
 // ─── Terminal adapter registry ──────────────────────────────────────────────
 // The xterm adapter lives inside TerminalTab; toolbar actions (Paste) need a
@@ -181,6 +198,7 @@ export function handlePtyList(
 			newTabs.delete(id);
 			scrollbackBuffers.delete(id);
 			outputListeners.delete(id);
+			terminalAdapters.delete(id);
 		}
 	}
 
@@ -213,6 +231,7 @@ export function handlePtyCreated(
 		clearTimeout(pendingCreateTimer);
 		pendingCreateTimer = null;
 	}
+	clearStatusMessageTimer();
 	terminalState.statusMessage = null;
 
 	// Generate sequential tab title
@@ -295,9 +314,10 @@ export function handlePtyDeleted(
 	newTabs.delete(ptyId);
 	terminalState.tabs = newTabs;
 
-	// Clean up scrollback and listeners
+	// Clean up scrollback, listeners, and xterm adapter
 	scrollbackBuffers.delete(ptyId);
 	outputListeners.delete(ptyId);
+	terminalAdapters.delete(ptyId);
 
 	// Switch to another tab if the deleted one was active
 	if (terminalState.activeTabId === ptyId) {
@@ -322,10 +342,7 @@ export function handlePtyError(
 		pendingCreateTimer = null;
 	}
 	const errorText = msg.message || "Terminal creation failed";
-	terminalState.statusMessage = errorText;
-	setTimeout(() => {
-		terminalState.statusMessage = null;
-	}, STATUS_MESSAGE_MS);
+	setTemporaryStatusMessage(errorText);
 }
 
 // ─── Actions ────────────────────────────────────────────────────────────────
@@ -338,21 +355,21 @@ export function requestCreateTab(
 	if (terminalState.tabs.size >= terminalState.maxTabs) return;
 
 	terminalState.pendingCreate = true;
+	clearStatusMessageTimer();
 	terminalState.statusMessage = "Creating terminal...";
 	if (sendFn({ type: "pty_create" }) === false) {
 		terminalState.pendingCreate = false;
+		clearStatusMessageTimer();
 		terminalState.statusMessage = "Reconnect before creating a terminal.";
 		return;
 	}
 
 	// Timeout for creation
 	pendingCreateTimer = setTimeout(() => {
+		pendingCreateTimer = null;
 		if (terminalState.pendingCreate) {
 			terminalState.pendingCreate = false;
-			terminalState.statusMessage = "Terminal creation timed out";
-			setTimeout(() => {
-				terminalState.statusMessage = null;
-			}, STATUS_MESSAGE_MS);
+			setTemporaryStatusMessage("Terminal creation timed out");
 		}
 	}, PENDING_CREATE_TIMEOUT_MS);
 }
@@ -363,6 +380,7 @@ export function requestCloseTab(
 	sendFn: (data: Record<string, unknown>) => unknown,
 ): void {
 	if (sendFn({ type: "pty_close", ptyId }) === false) {
+		clearStatusMessageTimer();
 		terminalState.statusMessage = "Reconnect before closing this terminal.";
 	}
 }
@@ -434,8 +452,10 @@ export function destroyAll(): void {
 	terminalState.statusMessage = null;
 	scrollbackBuffers.clear();
 	outputListeners.clear();
+	terminalAdapters.clear();
 	if (pendingCreateTimer !== null) {
 		clearTimeout(pendingCreateTimer);
 		pendingCreateTimer = null;
 	}
+	clearStatusMessageTimer();
 }

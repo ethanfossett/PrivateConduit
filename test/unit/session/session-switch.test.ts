@@ -717,7 +717,7 @@ describe("switchClientToSession", () => {
 		expect(payload["history"]).toBeUndefined();
 	});
 
-	it("starts poller when pollerManager is not polling", async () => {
+	it("does NOT start poller on idle session switch (monitoring-reducer owns poller lifecycle)", async () => {
 		const deps = createFullDeps({
 			pollerManager: {
 				isPolling: vi.fn().mockReturnValue(false),
@@ -725,7 +725,7 @@ describe("switchClientToSession", () => {
 			},
 		});
 		await switchClientToSession(deps, "c1", "ses_1");
-		expect(deps.pollerManager?.startPolling).toHaveBeenCalledWith("ses_1");
+		expect(deps.pollerManager?.startPolling).not.toHaveBeenCalled();
 	});
 
 	it("skips poller start when skipPollerSeed is true", async () => {
@@ -811,6 +811,8 @@ describe("switchClientToSession", () => {
 
 		expect(deps.sessionMgr.loadPreRenderedHistory).toHaveBeenCalledWith(
 			"ses_1",
+			undefined,
+			"c1",
 		);
 		const calls = vi.mocked(deps.wsHandler.sendTo).mock.calls;
 		const switchMsg = calls.find(
@@ -885,6 +887,8 @@ describe("switchClientToSession", () => {
 
 		expect(deps.sessionMgr.loadPreRenderedHistory).toHaveBeenCalledWith(
 			"ses_1",
+			undefined,
+			"c1",
 		);
 		const calls = vi.mocked(deps.wsHandler.sendTo).mock.calls;
 		const switchMsg = calls.find(
@@ -910,6 +914,8 @@ describe("switchClientToSession", () => {
 
 		expect(deps.sessionMgr.loadPreRenderedHistory).toHaveBeenCalledWith(
 			"ses_1",
+			undefined,
+			"c1",
 		);
 		const calls = vi.mocked(deps.wsHandler.sendTo).mock.calls;
 		const switchMsg = calls.find(

@@ -183,6 +183,17 @@ export class ProjectRegistry extends TrackedService<ProjectRegistryEvents> {
 		}
 	}
 
+	/**
+	 * Reset an error-state project back to "registering" so the next lazy
+	 * relay start can retry. Returns true if reset, false otherwise.
+	 */
+	resetError(slug: string): boolean {
+		const entry = this.entries.get(slug);
+		if (entry?.status !== "error") return false;
+		this.entries.set(slug, { status: "registering", project: entry.project });
+		return true;
+	}
+
 	startRelay(
 		slug: string,
 		createRelay: (signal: AbortSignal) => Promise<ProjectRelay>,

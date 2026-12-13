@@ -112,8 +112,9 @@ export function wireHandlerDeps(
 	});
 
 	wsHandler.on("client_disconnected", ({ clientId, sessionId: _sessionId }) => {
-		// Clean up per-client message queue on disconnect
+		// Clean up per-client message queue and session pagination/search state
 		clientQueue.removeClient(clientId);
+		sessionMgr.clearClientState(clientId);
 		wsLog.info(`Client disconnected: ${clientId}`);
 	});
 

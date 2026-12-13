@@ -387,6 +387,10 @@
 				showToast("The chat or draft changed while preparing attachments. Review it and send again.", { variant: "warn" });
 				return;
 			}
+			if (inputSyncTimer) {
+				clearTimeout(inputSyncTimer);
+				inputSyncTimer = null;
+			}
 			const submission = await submitPrompt({
 				type: "message",
 				sessionId: targetSession,
@@ -400,7 +404,9 @@
 			if (!await submission.accepted) return;
 			if (targetSession !== sessionState.currentId || targetProject !== slugState.current) {
 				const acceptedKey = draftKey(targetProject ?? "standalone", targetSession);
-				clearAcceptedDraft(acceptedKey, originalText);
+				if (clearAcceptedDraft(acceptedKey, originalText) && targetProject === slugState.current) {
+					wsSend({ type: "input_sync", text: "", sessionId: targetSession });
+				}
 				void clearAcceptedAttachmentDraft(acceptedKey, originalAttachments).catch(() => warnAttachmentStorage());
 			}
 			// Acceptance may arrive after a navigation or a new local edit. Never
@@ -685,6 +691,10 @@
 		const originalText = inputText;
 		preparingSend = true;
 		try {
+			if (inputSyncTimer) {
+				clearTimeout(inputSyncTimer);
+				inputSyncTimer = null;
+			}
 			const submission = await submitPrompt({
 				type: "run_command",
 				name,
@@ -697,7 +707,9 @@
 			if (!await submission.accepted) return;
 			if (targetSession !== sessionState.currentId || targetProject !== slugState.current) {
 				const acceptedKey = draftKey(targetProject ?? "standalone", targetSession);
-				clearAcceptedDraft(acceptedKey, originalText);
+				if (clearAcceptedDraft(acceptedKey, originalText) && targetProject === slugState.current) {
+					wsSend({ type: "input_sync", text: "", sessionId: targetSession });
+				}
 			}
 			if (targetSession !== sessionState.currentId || targetProject !== slugState.current || inputText !== originalText) return;
 

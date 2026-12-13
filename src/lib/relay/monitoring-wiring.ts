@@ -4,6 +4,7 @@
 //
 // Extracted from createProjectRelay() — all closure captures are explicit params.
 
+import { KeyedLock } from "../async-locks.js";
 import type { OpenCodeClient } from "../instance/opencode-client.js";
 import type { Logger } from "../logger.js";
 import type { PushNotificationManager } from "../server/push.js";
@@ -111,7 +112,37 @@ export function wireMonitoring(
 	// Tracks sessions that received a "done" via SSE or message poller in the
 	// current busy cycle. processAndApplyDone consumes (check + delete) entries
 	// to avoid synthesizing a duplicate "done" when SSE already delivered one.
+	// Bounded FIFO so orphaned entries never accumulate unboundedly.
+	const MAX_DONE_DELIVERED = 512;
 	const doneDeliveredByPrimary = new Set<string>();
+	function addDoneDelivered(sessionId: string): void {
+		doneDeliveredByPrimary.delete(sessionId);
+		doneDeliveredByPrimary.add(sessionId);
+		while (doneDeliveredByPrimary.size > MAX_DONE_DELIVERED) {
+			const oldest = doneDeliveredByPrimary.values().next().value;
+			if (oldest === undefined) break;
+			doneDeliveredByPrimary.delete(oldest);
+		}
+	}
+
+	// ── Poller start/stop serialization ─────────────────────────────────────
+	// Guards async client.getMessages() seeding in startPoller against
+	// interleaving stopPoller / repeated startPoller calls for the same session.
+	const pollerLock = new KeyedLock<string>();
+	const pollerDesiredState = new Map<
+		string,
+		{ gen: number; active: boolean }
+	>();
+	const MAX_POLLER_STATE_ENTRIES = 512;
+	function prunePollerStateIfNeeded(): void {
+		if (pollerDesiredState.size <= MAX_POLLER_STATE_ENTRIES) return;
+		for (const [sid, entry] of pollerDesiredState) {
+			if (!entry.active && !pollerLock.isLocked(sid)) {
+				pollerDesiredState.delete(sid);
+				if (pollerDesiredState.size <= MAX_POLLER_STATE_ENTRIES) break;
+			}
+		}
+	}
 
 	// ── Shared pipeline deps (used by status poller + message poller) ──────
 	const pipelineDeps: PipelineDeps = {
@@ -125,16 +156,61 @@ export function wireMonitoring(
 	// ── Effect executor deps (used by monitoring reducer effects) ─────────
 	const effectDeps: EffectDeps = {
 		startPoller: (sessionId) => {
-			client
-				.getMessages(sessionId)
-				.then((msgs) => pollerManager.startPolling(sessionId, msgs))
-				.catch((err) =>
+			const prev = pollerDesiredState.get(sessionId);
+			const myGen = (prev?.gen ?? 0) + 1;
+			pollerDesiredState.set(sessionId, { gen: myGen, active: true });
+			prunePollerStateIfNeeded();
+
+			void pollerLock.withLock(sessionId, async () => {
+				const beforeState = pollerDesiredState.get(sessionId);
+				if (!beforeState || beforeState.gen !== myGen || !beforeState.active) {
+					return;
+				}
+				try {
+					const msgs = await client.getMessages(sessionId);
+					const afterState = pollerDesiredState.get(sessionId);
+					if (!afterState || afterState.gen !== myGen || !afterState.active) {
+						return;
+					}
+					pollerManager.startPolling(sessionId, msgs);
+				} catch (err) {
 					statusLog.warn(
 						`Failed to seed poller for ${sessionId.slice(0, 12)}, will retry: ${err instanceof Error ? err.message : err}`,
-					),
-				);
+					);
+					const afterErrState = pollerDesiredState.get(sessionId);
+					if (
+						afterErrState &&
+						afterErrState.gen === myGen &&
+						afterErrState.active
+					) {
+						const currentPhase = monitoringState.sessions.get(sessionId);
+						if (currentPhase?.phase === "busy-polling") {
+							const sessions = new Map(monitoringState.sessions);
+							sessions.set(sessionId, {
+								phase: "busy-grace",
+								busySince: currentPhase.busySince,
+							});
+							monitoringState = { sessions };
+						}
+					}
+				} finally {
+					const finalState = pollerDesiredState.get(sessionId);
+					if (finalState && !finalState.active) {
+						pollerDesiredState.delete(sessionId);
+					}
+				}
+			});
 		},
-		stopPoller: (sessionId) => pollerManager.stopPolling(sessionId),
+		stopPoller: (sessionId) => {
+			const prev = pollerDesiredState.get(sessionId);
+			const nextGen = (prev?.gen ?? 0) + 1;
+			if (pollerLock.isLocked(sessionId)) {
+				pollerDesiredState.set(sessionId, { gen: nextGen, active: false });
+			} else {
+				pollerDesiredState.delete(sessionId);
+			}
+			pollerManager.stopPolling(sessionId);
+		},
 		sendStatusToSession: (sessionId, msg) =>
 			wsHandler.sendToSession(sessionId, msg),
 		processAndApplyDone: (sessionId, isSubagent) => {
@@ -273,7 +349,7 @@ export function wireMonitoring(
 			monitoringState = state;
 		},
 		recordDoneDelivered: (sessionId: string) => {
-			doneDeliveredByPrimary.add(sessionId);
+			addDoneDelivered(sessionId);
 		},
 	};
 }

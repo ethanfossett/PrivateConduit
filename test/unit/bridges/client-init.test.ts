@@ -158,6 +158,8 @@ describe("handleClientConnected — REST API history fallback", () => {
 		// Should NOT include events (no chat content), should use REST fallback
 		expect(deps.sessionMgr.loadPreRenderedHistory).toHaveBeenCalledWith(
 			"session-1",
+			undefined,
+			"client-1",
 		);
 		expect(deps.wsHandler.sendTo).toHaveBeenCalledWith(
 			"client-1",

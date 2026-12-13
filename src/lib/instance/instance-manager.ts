@@ -7,7 +7,11 @@ import { homedir } from "node:os";
 import type { ServiceRegistry } from "../daemon/service-registry.js";
 import { TrackedService } from "../daemon/tracked-service.js";
 import { formatErrorDetail } from "../errors.js";
+import { createLogger, type Logger } from "../logger.js";
 import type { InstanceConfig, OpenCodeInstance } from "../types.js";
+
+/** Maximum characters buffered/logged per stdout/stderr line from a managed process. */
+const MAX_PIPE_LINE_CHARS = 4096;
 
 // ─── Security Validation & Sanitization ─────────────────────────────────────
 
@@ -284,6 +288,8 @@ export interface InstanceManagerOptions {
 	restartWindowMs?: number;
 	/** Health polling interval (ms). Default: 5 000. */
 	healthPollIntervalMs?: number;
+	/** Structured logger for managed instance process output. */
+	log?: Logger;
 }
 
 // ─── InstanceManager ────────────────────────────────────────────────────────
@@ -293,6 +299,7 @@ export class InstanceManager extends TrackedService<InstanceManagerEvents> {
 	private readonly maxRestartsPerWindow: number;
 	private readonly restartWindowMs: number;
 	private readonly healthPollIntervalMs: number;
+	private readonly log: Logger;
 
 	// ─── Private state ──────────────────────────────────────────────────
 
@@ -301,6 +308,8 @@ export class InstanceManager extends TrackedService<InstanceManagerEvents> {
 	private readonly externalUrls = new Map<string, string>();
 	/** Tracks spawned child processes by instance ID. */
 	private readonly processes = new Map<string, ChildProcess>();
+	/** Cleanup callbacks to detach stdout/stderr pipe listeners by instance ID. */
+	private readonly pipeCleanups = new Map<string, () => void>();
 	/** Injectable spawner function (for testing). */
 	private spawner: InstanceSpawner | null = null;
 	/** Injectable health checker function (for testing). */
@@ -324,6 +333,7 @@ export class InstanceManager extends TrackedService<InstanceManagerEvents> {
 		this.maxRestartsPerWindow = options.maxRestartsPerWindow ?? 3;
 		this.restartWindowMs = options.restartWindowMs ?? 60_000;
 		this.healthPollIntervalMs = options.healthPollIntervalMs ?? 5_000;
+		this.log = options.log ?? createLogger("instance");
 	}
 
 	// ─── Dependency injection ────────────────────────────────────────────
@@ -520,6 +530,7 @@ export class InstanceManager extends TrackedService<InstanceManagerEvents> {
 
 		// If unhealthy, kill the old process before spawning a new one
 		if (instance.status === "unhealthy") {
+			this.cleanupPipeDrain(id);
 			const oldProc = this.processes.get(id);
 			if (oldProc) {
 				oldProc.removeAllListeners("exit");
@@ -562,6 +573,7 @@ export class InstanceManager extends TrackedService<InstanceManagerEvents> {
 
 			instance.pid = pid;
 			this.processes.set(id, proc);
+			this.attachPipeDrain(id, proc);
 
 			// Wire up exit handler for crash recovery
 			proc.on("exit", (code: number | null, signal: string | null) => {
@@ -593,6 +605,7 @@ export class InstanceManager extends TrackedService<InstanceManagerEvents> {
 			this.startHealthPolling(id);
 		} catch (err) {
 			// Clean up process if it was stored before the error
+			this.cleanupPipeDrain(id);
 			const proc = this.processes.get(id);
 			if (proc) {
 				proc.removeAllListeners("exit");
@@ -627,6 +640,7 @@ export class InstanceManager extends TrackedService<InstanceManagerEvents> {
 		this.stopHealthPolling(id);
 
 		// Kill process if one exists
+		this.cleanupPipeDrain(id);
 		const proc = this.processes.get(id);
 		if (proc) {
 			proc.removeAllListeners("exit");
@@ -755,6 +769,7 @@ export class InstanceManager extends TrackedService<InstanceManagerEvents> {
 		const instance = this.instances.get(id);
 		if (!instance) return;
 
+		this.cleanupPipeDrain(id);
 		this.processes.delete(id);
 		this.stopHealthPolling(id);
 
@@ -817,6 +832,102 @@ export class InstanceManager extends TrackedService<InstanceManagerEvents> {
 		}, backoffMs);
 
 		this.pendingRestarts.set(id, timer);
+	}
+
+	// ─── Pipe draining (private) ───────────────────────────────────────────
+
+	/**
+	 * Attach bounded, line-buffered readers to a spawned child's stdout/stderr
+	 * so Linux's 64 KiB pipe buffer never fills and deadlocks OpenCode.
+	 */
+	private attachPipeDrain(id: string, proc: ChildProcess): void {
+		this.cleanupPipeDrain(id);
+		const cleanups: Array<() => void> = [];
+
+		const wireStream = (
+			stream: NodeJS.ReadableStream | null | undefined,
+			streamName: "stdout" | "stderr",
+		) => {
+			if (!stream || typeof stream.on !== "function") return;
+			let remainder = "";
+
+			const emitLine = (raw: string) => {
+				const trimmed = raw.replace(/\r$/, "").trim();
+				if (trimmed.length === 0) return;
+				const capped =
+					trimmed.length > MAX_PIPE_LINE_CHARS
+						? trimmed.slice(0, MAX_PIPE_LINE_CHARS)
+						: trimmed;
+				if (streamName === "stderr") {
+					this.log.warn({ instanceId: id, stream: streamName }, capped);
+				} else {
+					this.log.debug({ instanceId: id, stream: streamName }, capped);
+				}
+			};
+
+			const onData = (chunk: Buffer | string) => {
+				const text =
+					typeof chunk === "string" ? chunk : chunk.toString("utf-8");
+				let start = 0;
+				while (start < text.length) {
+					const nl = text.indexOf("\n", start);
+					if (nl === -1) {
+						const tail = text.slice(start);
+						if (remainder.length + tail.length >= MAX_PIPE_LINE_CHARS) {
+							const combined = remainder + tail;
+							let offset = 0;
+							while (combined.length - offset >= MAX_PIPE_LINE_CHARS) {
+								emitLine(combined.slice(offset, offset + MAX_PIPE_LINE_CHARS));
+								offset += MAX_PIPE_LINE_CHARS;
+							}
+							remainder = combined.slice(offset);
+						} else {
+							remainder += tail;
+						}
+						break;
+					}
+					const line = remainder + text.slice(start, nl);
+					remainder = "";
+					emitLine(line);
+					start = nl + 1;
+				}
+			};
+
+			const onEnd = () => {
+				if (remainder.length > 0) {
+					emitLine(remainder);
+					remainder = "";
+				}
+			};
+
+			stream.on("data", onData);
+			stream.on("end", onEnd);
+			cleanups.push(() => {
+				if (typeof stream.removeListener === "function") {
+					stream.removeListener("data", onData);
+					stream.removeListener("end", onEnd);
+				}
+				remainder = "";
+			});
+		};
+
+		wireStream(proc.stdout, "stdout");
+		wireStream(proc.stderr, "stderr");
+
+		if (cleanups.length > 0) {
+			this.pipeCleanups.set(id, () => {
+				for (const fn of cleanups) fn();
+			});
+		}
+	}
+
+	/** Detach stdout/stderr pipe listeners for an instance. */
+	private cleanupPipeDrain(id: string): void {
+		const cleanup = this.pipeCleanups.get(id);
+		if (cleanup) {
+			this.pipeCleanups.delete(id);
+			cleanup();
+		}
 	}
 
 	// ─── Default spawner / health checker (private) ─────────────────────────

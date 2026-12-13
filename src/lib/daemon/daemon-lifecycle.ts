@@ -35,6 +35,8 @@ import { removeSocketFile } from "./pid-manager.js";
 // ─── Constants ──────────────────────────────────────────────────────────────
 
 const SHUTDOWN_TIMEOUT_MS = 5_000;
+/** Maximum allowed byte length of a single IPC JSON-line frame (64 KiB). */
+export const MAX_IPC_LINE_BYTES = 64 * 1024;
 const log = createLogger("daemon");
 
 // ─── Redirect Sanitization ──────────────────────────────────────────────────
@@ -476,33 +478,49 @@ export function startIPCServer(
 
 			let buffer = "";
 			let cleaned = false;
+			let oversized = false;
+			let queue: Promise<void> = Promise.resolve();
 
 			const cleanup = () => {
 				if (cleaned) return;
 				cleaned = true;
+				buffer = "";
 				ctx.ipcClients.delete(socket);
 				ctx.clientCount--;
 			};
 
-			socket.on("data", async (chunk: Buffer) => {
-				buffer += chunk.toString("utf-8");
+			const rejectOversized = () => {
+				oversized = true;
+				buffer = "";
+				if (!cleaned && !socket.destroyed) {
+					socket.pause();
+					socket.end(
+						serializeResponse({
+							ok: false,
+							error: "IPC message too large",
+						}),
+						() => {
+							if (!socket.destroyed) socket.destroy();
+						},
+					);
+				}
+			};
 
-				// Process complete lines (JSON-lines protocol)
-				let newlineIndex: number;
-				while ((newlineIndex = buffer.indexOf("\n")) !== -1) {
-					const line = buffer.slice(0, newlineIndex).trim();
-					buffer = buffer.slice(newlineIndex + 1);
-
-					if (line.length === 0) continue;
+			const enqueueLine = (line: string) => {
+				queue = queue.then(async () => {
+					if (cleaned || socket.destroyed || oversized) return;
 
 					const cmd = parseCommand(line);
 					if (!cmd) {
-						const errResponse = serializeResponse({
-							ok: false,
-							error: "Invalid JSON",
-						});
-						socket.write(errResponse);
-						continue;
+						if (!cleaned && !socket.destroyed) {
+							socket.write(
+								serializeResponse({
+									ok: false,
+									error: "Invalid JSON",
+								}),
+							);
+						}
+						return;
 					}
 
 					const ipcT0 = Date.now();
@@ -514,19 +532,61 @@ export function startIPCServer(
 						} else {
 							log.debug(`[ipc] ${cmd.cmd} ${ipcMs}ms`);
 						}
-						socket.write(serializeResponse(response));
+						if (!cleaned && !socket.destroyed) {
+							socket.write(serializeResponse(response));
+						}
 					} catch (err) {
 						const ipcMs = Date.now() - ipcT0;
 						log.warn(
 							`[ipc] ${cmd.cmd} failed after ${ipcMs}ms: ${formatErrorDetail(err)}`,
 						);
-						socket.write(
-							serializeResponse({
-								ok: false,
-								error: formatErrorDetail(err),
-							}),
-						);
+						if (!cleaned && !socket.destroyed) {
+							socket.write(
+								serializeResponse({
+									ok: false,
+									error: formatErrorDetail(err),
+								}),
+							);
+						}
 					}
+				});
+			};
+
+			socket.on("data", (chunk: Buffer) => {
+				if (cleaned || socket.destroyed || oversized) return;
+
+				// Fast-path cap check before decoding when chunk contains no newline
+				if (
+					!chunk.includes(0x0a) &&
+					Buffer.byteLength(buffer, "utf-8") + chunk.byteLength >
+						MAX_IPC_LINE_BYTES
+				) {
+					rejectOversized();
+					return;
+				}
+
+				buffer += chunk.toString("utf-8");
+
+				// Process complete lines (JSON-lines protocol) synchronously for framing
+				let newlineIndex: number;
+				while ((newlineIndex = buffer.indexOf("\n")) !== -1) {
+					const rawLine = buffer.slice(0, newlineIndex);
+					buffer = buffer.slice(newlineIndex + 1);
+
+					if (Buffer.byteLength(rawLine, "utf-8") > MAX_IPC_LINE_BYTES) {
+						rejectOversized();
+						return;
+					}
+
+					const line = rawLine.trim();
+					if (line.length === 0) continue;
+
+					enqueueLine(line);
+				}
+
+				// Reject unbounded incomplete line accumulation without "\n"
+				if (Buffer.byteLength(buffer, "utf-8") > MAX_IPC_LINE_BYTES) {
+					rejectOversized();
 				}
 			});
 

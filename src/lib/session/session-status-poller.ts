@@ -46,6 +46,12 @@ const POLL_BACKOFF = {
 	multiplier: 2,
 };
 
+/** Maximum cached child→parent mappings before LRU/FIFO eviction. */
+const MAX_CHILD_PARENT_CACHE = 1_000;
+
+/** Maximum tracked SSE-idle overrides before FIFO eviction. */
+const MAX_SSE_IDLE_SESSIONS = 1_000;
+
 // ─── Types ───────────────────────────────────────────────────────────────────
 
 export interface SessionStatusPollerOptions {
@@ -91,7 +97,7 @@ export class SessionStatusPoller extends TrackedService<SessionStatusPollerEvent
 	/**
 	 * Cache of child→parent mappings discovered by looking up unknown busy
 	 * session IDs. Avoids repeated GET /session/{id} calls for the same
-	 * subagent. Entries are never evicted — subagent relationships are stable.
+	 * subagent. Bounded FIFO/LRU so long-running relays never leak memory.
 	 */
 	private childToParentCache = new Map<string, string | undefined>();
 
@@ -173,12 +179,35 @@ export class SessionStatusPoller extends TrackedService<SessionStatusPollerEvent
 	 */
 	notifySSEIdle(sessionId: string): void {
 		this.sseRevision++;
-		this.sseIdleSessions.add(sessionId);
+		this.recordSSEIdleSession(sessionId);
 		this.clearMessageActivity(sessionId);
 		this.log.debug(
 			`SSE idle hint for session=${sessionId.slice(0, 12)} — cleared activity, triggering immediate poll`,
 		);
 		void this.poll();
+	}
+
+	private setChildParentCache(
+		childId: string,
+		parentId: string | undefined,
+	): void {
+		this.childToParentCache.delete(childId);
+		this.childToParentCache.set(childId, parentId);
+		while (this.childToParentCache.size > MAX_CHILD_PARENT_CACHE) {
+			const oldest = this.childToParentCache.keys().next().value;
+			if (oldest === undefined) break;
+			this.childToParentCache.delete(oldest);
+		}
+	}
+
+	private recordSSEIdleSession(sessionId: string): void {
+		this.sseIdleSessions.delete(sessionId);
+		this.sseIdleSessions.add(sessionId);
+		while (this.sseIdleSessions.size > MAX_SSE_IDLE_SESSIONS) {
+			const oldest = this.sseIdleSessions.values().next().value;
+			if (oldest === undefined) break;
+			this.sseIdleSessions.delete(oldest);
+		}
 	}
 
 	/** Start polling. Safe to call multiple times (idempotent). */
@@ -320,14 +349,14 @@ export class SessionStatusPoller extends TrackedService<SessionStatusPollerEvent
 			try {
 				const session = await this.client.getSession(busyId);
 				const pid = session.parentID;
-				this.childToParentCache.set(busyId, pid);
+				this.setChildParentCache(busyId, pid);
 				if (pid) {
 					this.log.info(
 						`discovered child→parent: ${busyId.slice(0, 12)}→${pid.slice(0, 12)}`,
 					);
 				}
 			} catch {
-				this.childToParentCache.set(busyId, undefined);
+				this.setChildParentCache(busyId, undefined);
 			}
 		}
 

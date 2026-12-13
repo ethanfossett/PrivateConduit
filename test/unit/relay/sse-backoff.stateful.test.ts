@@ -4,7 +4,7 @@
 //   - Connect (SSE stream opens)
 //   - Disconnect (SSE stream drops)
 //   - ReceiveEvent (SSE event received — updates lastEventAt)
-//   - Reconnect (reconnection attempt — increments counter, sets connected)
+//   - Reconnect (reconnection attempt — increments counter without marking connected)
 //   - AdvanceTime (simulated clock advance)
 //   - CheckStale (verify staleness detection matches model)
 //   - CheckHealth (verify getHealth() shape matches model)
@@ -147,7 +147,6 @@ class ReconnectCommand implements fc.Command<ModelState, RealState> {
 
 	run(model: ModelState, real: RealState): void {
 		model.reconnectCount++;
-		model.connected = true;
 		real.tracker.onReconnect();
 
 		if (real.tracker.getReconnectCount() !== model.reconnectCount) {
@@ -157,8 +156,10 @@ class ReconnectCommand implements fc.Command<ModelState, RealState> {
 		}
 
 		const health = real.tracker.getHealth();
-		if (health.connected !== true) {
-			throw new Error("Should be connected after onReconnect");
+		if (health.connected !== model.connected) {
+			throw new Error(
+				`onReconnect must not alter connected state: model=${model.connected}, real=${health.connected}`,
+			);
 		}
 	}
 

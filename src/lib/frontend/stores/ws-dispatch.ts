@@ -20,6 +20,7 @@ import {
 	beginReplayBatch,
 	chatState,
 	clearMessages,
+	commitHistoryFinal,
 	commitReplayFinal,
 	discardReplayBatch,
 	findMessage,
@@ -41,6 +42,7 @@ import {
 	isProcessing,
 	phaseEndReplay,
 	phaseStartReplay,
+	prepareAtomicReplay,
 	prependMessages,
 	registerClearMessagesHook,
 	renderDeferredMarkdown,
@@ -471,6 +473,12 @@ export function handleMessage(msg: RelayMessage): void {
 			// prevent stale IDs from leaking into future server-initiated switches.
 			const previousSessionId =
 				consumeSwitchingFromId() ?? sessionState.currentId;
+			const isSameSession = Boolean(
+				msg.id && sessionState.currentId === msg.id,
+			);
+			const hasPayload = Boolean(msg.events || msg.history);
+			const preserveVisible =
+				isSameSession && hasPayload && chatState.messages.length > 0;
 			const slug = getCurrentSlug();
 			if (msg.id) completeChatHandoff(slug, msg.requestId, msg.id);
 			handleSessionSwitched(msg);
@@ -478,10 +486,15 @@ export function handleMessage(msg: RelayMessage): void {
 			// Update URL to reflect the new session
 			if (slug && msg.id) replaceRoute(`/p/${slug}/s/${msg.id}`);
 
-			// Idempotent — switchToSession() already cleared optimistically,
-			// but this covers server-initiated switches (new session, fork).
-			clearMessages();
-			updateContextPercent(0);
+			if (preserveVisible) {
+				// Preserve optimistic cached / current-session messages on screen
+				// during async conversion/replay so there is no blank-screen flash.
+				prepareAtomicReplay();
+			} else {
+				// Clear immediately for different sessions, cache misses, or empty sessions.
+				clearMessages();
+				updateContextPercent(0);
+			}
 			clearTodoState();
 			clearSessionLocal(previousSessionId);
 			clearInboxState();
@@ -513,26 +526,14 @@ export function handleMessage(msg: RelayMessage): void {
 					log.warn("Replay error:", err);
 				});
 			} else if (msg.history) {
+				// REST fallback: unified async pipeline with live-event buffering,
+				// atomic message replacement, ToolRegistry seeding, and settle lifecycle.
 				// Fire-and-forget — handleMessage stays synchronous.
-				const historyMsgs = msg.history.messages;
-				const hasMore = msg.history.hasMore;
-				const msgCount = historyMsgs.length;
-				const gen = replayGeneration; // snapshot before async
-				convertHistoryAsync(historyMsgs, renderMarkdown)
-					.then((chatMsgs) => {
-						if (chatMsgs && gen === replayGeneration) {
-							prependMessages(chatMsgs);
-							seedRegistryFromMessages(chatMsgs);
-							historyState.hasMore = hasMore;
-							historyState.messageCount = msgCount;
-							// Transition loadLifecycle so the scroll controller
-							// exits "loading" state and scrolls to bottom.
-							chatState.loadLifecycle = "ready";
-						}
-					})
-					.catch((err) => {
+				replayHistory(msg.history.messages, msg.history.hasMore).catch(
+					(err) => {
 						log.warn("History conversion error:", err);
-					});
+					},
+				);
 			} else {
 				// Empty session (neither events nor history) — hasMore stays false
 				// so "Beginning of session" marker shows immediately.
@@ -906,11 +907,46 @@ export async function replayEvents(
 
 		renderDeferredMarkdown();
 	} finally {
-		// Safety: ensure buffer is cleared on any exit path not handled above.
-		// Normal path: drainLiveEventBuffer already set buffer to null.
-		// Abort path: clearMessages hook already set buffer to null.
-		// Error path: discard any un-drained buffer to prevent infinite buffering.
-		liveEventBuffer = null;
+		// Safety: ensure buffer is cleared on any exit path not handled above,
+		// without clobbering a newer replay's buffer if this replay was aborted.
+		if (generation === replayGeneration) {
+			liveEventBuffer = null;
+			if (chatState.loadLifecycle === "loading") {
+				chatState.loadLifecycle = "ready";
+			}
+		}
+	}
+}
+
+/**
+ * Unified async REST history pipeline mirroring replayEvents():
+ * buffers live chat events during chunked conversion, atomically replaces
+ * chatState.messages and seeds ToolRegistry on commit, drains buffered live
+ * events in order, and transitions loadLifecycle committed → ready so
+ * ScrollController settles cleanly to the bottom.
+ */
+async function replayHistory(
+	historyMsgs: HistoryMessage[],
+	hasMore: boolean,
+): Promise<void> {
+	phaseStartReplay();
+	const generation = ++replayGeneration;
+	startBufferingLiveEvents();
+
+	try {
+		const chatMsgs = await convertHistoryAsync(historyMsgs, renderMarkdown);
+		if (!chatMsgs || generation !== replayGeneration) return;
+
+		commitHistoryFinal(chatMsgs, hasMore, historyMsgs.length);
+		drainLiveEventBuffer();
+		renderDeferredMarkdown();
+	} finally {
+		if (generation === replayGeneration) {
+			liveEventBuffer = null;
+			if (chatState.loadLifecycle === "loading") {
+				chatState.loadLifecycle = "ready";
+			}
+		}
 	}
 }
 

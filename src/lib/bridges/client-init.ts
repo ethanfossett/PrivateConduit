@@ -96,43 +96,89 @@ export async function handleClientConnected(
 		);
 	};
 
-	// ── Active session with event replay ─────────────────────────────────
+	// Load persisted relay settings once per connection rather than reading
+	// settings.jsonc synchronously multiple times during init.
+	let relaySettings: ReturnType<typeof loadRelaySettings> = {};
+	let relaySettingsError: unknown;
+	if (deps.configDir) {
+		try {
+			relaySettings = loadRelaySettings(deps.configDir);
+		} catch (err) {
+			relaySettingsError = err;
+		}
+	}
+
+	// ── Active session + parallel independent OpenCode REST fetches ──────
 	// Use the requested session (from ?session= query param) if provided,
 	// otherwise compute the default (most recent or newly created).
 	const activeId =
 		requestedSessionId || (await sessionMgr.getDefaultSessionId());
+
+	const statuses = deps.statusPoller?.getCurrentStatuses();
+
+	// Launch session switch + all independent OpenCode REST fetches in parallel
+	// so cold connects pay 1 RTT instead of 6+ sequential round-trips.
+	const [
+		switchResult,
+		modelResult,
+		sessionListResult,
+		apiPermissionsResult,
+		pendingQuestionsResult,
+		agentsResult,
+		providersResult,
+	] = await Promise.allSettled([
+		activeId
+			? // pollerManager intentionally omitted — not available in ClientInitDeps.
+				// skipPollerSeed: true ensures switchClientToSession never accesses it.
+				// The `satisfies` check guarantees a compile error if SessionSwitchDeps
+				// adds new required fields that this object doesn't provide.
+				switchClientToSession(
+					{
+						messageCache,
+						sessionMgr,
+						wsHandler,
+						...(deps.statusPoller != null && {
+							statusPoller: deps.statusPoller,
+						}),
+						log: deps.log,
+						getInputDraft: getSessionInputDraft,
+						forkMeta: {
+							getForkEntry: (sid: string) => sessionMgr.getForkEntry(sid),
+						},
+					} satisfies SessionSwitchDeps,
+					clientId,
+					activeId,
+					{ skipPollerSeed: true },
+				)
+			: Promise.resolve(),
+		activeId
+			? resolveSessionModel(
+					{ client, overrides },
+					activeId,
+					deps.configDir,
+					relaySettings,
+				)
+			: Promise.resolve(undefined),
+		sessionMgr.sendDualSessionLists((msg) => wsHandler.sendTo(clientId, msg), {
+			statuses,
+		}),
+		client.listPendingPermissions(),
+		client.listPendingQuestions(),
+		client.listAgents(),
+		client.listProviders(),
+	]);
+
+	if (switchResult.status === "rejected") {
+		sendInitError(switchResult.reason, "Failed to switch session");
+	}
+
 	let resolvedAgentId: string | undefined;
 	let resolvedModel: ModelOverride | undefined;
 	if (activeId) {
-		// pollerManager intentionally omitted — not available in ClientInitDeps.
-		// skipPollerSeed: true ensures switchClientToSession never accesses it.
-		// The `satisfies` check guarantees a compile error if SessionSwitchDeps
-		// adds new required fields that this object doesn't provide.
-		await switchClientToSession(
-			{
-				messageCache,
-				sessionMgr,
-				wsHandler,
-				...(deps.statusPoller != null && { statusPoller: deps.statusPoller }),
-				log: deps.log,
-				getInputDraft: getSessionInputDraft,
-				forkMeta: {
-					getForkEntry: (sid: string) => sessionMgr.getForkEntry(sid),
-				},
-			} satisfies SessionSwitchDeps,
-			clientId,
-			activeId,
-			{ skipPollerSeed: true },
-		);
-
-		try {
-			resolvedModel = await resolveSessionModel(
-				{ client, overrides },
-				activeId,
-				deps.configDir,
-			);
-		} catch (err) {
-			sendInitError(err, "Failed to load session info");
+		if (modelResult.status === "fulfilled") {
+			resolvedModel = modelResult.value;
+		} else {
+			sendInitError(modelResult.reason, "Failed to load session info");
 			resolvedModel = overrides.getModel(activeId);
 		}
 		if (resolvedModel) {
@@ -146,30 +192,27 @@ export async function handleClientConnected(
 
 		// Per-chat agent: restore from memory or persisted settings so a page
 		// reload or daemon restart keeps this chat's agent selection.
-		try {
-			const settings = deps.configDir ? loadRelaySettings(deps.configDir) : {};
-			const stored = settings.sessionAgents?.[activeId] ?? "";
-			const inMemory = overrides.getAgent(activeId);
-			resolvedAgentId = inMemory ?? stored ?? "";
-			if (!inMemory && stored) overrides.setAgent(activeId, stored);
-			wsHandler.sendTo(clientId, {
-				type: "agent_info",
-				agent: resolvedAgentId,
-			});
-		} catch (err) {
-			sendInitError(err, "Failed to restore agent selection");
+		if (relaySettingsError !== undefined) {
+			sendInitError(relaySettingsError, "Failed to restore agent selection");
+		} else {
+			try {
+				const stored = relaySettings.sessionAgents?.[activeId] ?? "";
+				const inMemory = overrides.getAgent(activeId);
+				resolvedAgentId = inMemory ?? stored ?? "";
+				if (!inMemory && stored) overrides.setAgent(activeId, stored);
+				wsHandler.sendTo(clientId, {
+					type: "agent_info",
+					agent: resolvedAgentId,
+				});
+			} catch (err) {
+				sendInitError(err, "Failed to restore agent selection");
+			}
 		}
 	}
 
-	// ── Session list ─────────────────────────────────────────────────────
-	try {
-		const statuses = deps.statusPoller?.getCurrentStatuses();
-		await sessionMgr.sendDualSessionLists(
-			(msg) => wsHandler.sendTo(clientId, msg),
-			{ statuses },
-		);
-	} catch (err) {
-		sendInitError(err, "Failed to list sessions");
+	// ── Session list error handling ──────────────────────────────────────
+	if (sessionListResult.status === "rejected") {
+		sendInitError(sessionListResult.reason, "Failed to list sessions");
 	}
 
 	// ── Pending permissions + questions (reconnect replay) ───────────────
@@ -187,10 +230,10 @@ export async function handleClientConnected(
 		});
 		sentPermissionIds.add(perm.requestId);
 	}
-	// Then fetch from the API to recover any permissions the bridge missed
+	// Then process API-fetched permissions to recover any the bridge missed
 	// (e.g. relay restart, SSE event lost). Dedup against already-sent IDs.
-	try {
-		const apiPermissions = await client.listPendingPermissions();
+	if (apiPermissionsResult.status === "fulfilled") {
+		const apiPermissions = apiPermissionsResult.value;
 		const newPerms = apiPermissions.filter((p) => !sentPermissionIds.has(p.id));
 		if (newPerms.length > 0) {
 			const recovered = permissionBridge.recoverPending(
@@ -224,14 +267,15 @@ export async function handleClientConnected(
 				});
 			}
 		}
-	} catch (err) {
+	} else {
 		deps.log.warn(
-			`Failed to fetch pending permissions from API: ${formatErrorDetail(err)}`,
+			`Failed to fetch pending permissions from API: ${formatErrorDetail(apiPermissionsResult.reason)}`,
 		);
 	}
+
 	// Replay pending questions for the client's active session only
-	try {
-		const pendingQuestions = await client.listPendingQuestions();
+	if (pendingQuestionsResult.status === "fulfilled") {
+		const pendingQuestions = pendingQuestionsResult.value;
 		deps.log.debug(
 			`client=${clientId} listPendingQuestions returned ${pendingQuestions.length} question(s)${pendingQuestions.length > 0 ? `: ${JSON.stringify(pendingQuestions.map((q) => ({ id: q.id, hasQuestions: !!q["questions"], hasTool: !!q["tool"] })))}` : ""}`,
 		);
@@ -268,28 +312,27 @@ export async function handleClientConnected(
 				...(toolCallId ? { toolUseId: toolCallId } : {}),
 			});
 		}
-	} catch (err) {
+	} else {
 		deps.log.warn(
-			`Failed to replay pending questions: ${formatErrorDetail(err)}`,
+			`Failed to replay pending questions: ${formatErrorDetail(pendingQuestionsResult.reason)}`,
 		);
 	}
 
 	// ── Agent list (filter out internal agents) ──────────────────────────
-	try {
-		const rawAgents = await client.listAgents();
-		const agents = filterAgents(rawAgents);
+	if (agentsResult.status === "fulfilled") {
+		const agents = filterAgents(agentsResult.value);
 		wsHandler.sendTo(clientId, {
 			type: "agent_list",
 			agents,
 			...(resolvedAgentId ? { activeAgentId: resolvedAgentId } : {}),
 		});
-	} catch (err) {
-		sendInitError(err, "Failed to list agents");
+	} else {
+		sendInitError(agentsResult.reason, "Failed to list agents");
 	}
 
 	// ── Provider/model list + auto-select default ────────────────────────
-	try {
-		const providerResult = await client.listProviders();
+	if (providersResult.status === "fulfilled") {
+		const providerResult = providersResult.value;
 		const connectedSet = new Set(providerResult.connected);
 		const providers = providerResult.providers
 			.map((p) => ({
@@ -313,9 +356,7 @@ export async function handleClientConnected(
 
 		// Send variant info — current thinking level and available variants
 		// for the active model (per-session when available, global fallback)
-		const initSettings = deps.configDir
-			? loadRelaySettings(deps.configDir)
-			: {};
+		const initSettings = relaySettings;
 		const initModel = resolvedModel ?? overrides.defaultModel;
 		const initModelKey = initModel
 			? `${initModel.providerID}/${initModel.modelID}`
@@ -420,8 +461,8 @@ export async function handleClientConnected(
 				`Default: ${overrides.defaultModel.modelID} (${overrides.defaultModel.providerID})`,
 			);
 		}
-	} catch (err) {
-		sendInitError(err, "Failed to list providers");
+	} else {
+		sendInitError(providersResult.reason, "Failed to list providers");
 	}
 
 	// ── PTY list + scrollback replay ─────────────────────────────────────

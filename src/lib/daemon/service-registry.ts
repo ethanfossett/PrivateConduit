@@ -19,6 +19,11 @@ export class ServiceRegistry {
 		this.services.add(service);
 	}
 
+	/** Unregister a service so stopped/dynamic services do not leak. */
+	unregister(service: Drainable): boolean {
+		return this.services.delete(service);
+	}
+
 	/** Drain all registered services and clear the registry. */
 	async drainAll(): Promise<void> {
 		await Promise.allSettled([...this.services].map((s) => s.drain()));

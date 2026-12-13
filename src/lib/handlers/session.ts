@@ -32,15 +32,36 @@ import type { HandlerDeps } from "./types.js";
  *
  * All errors are caught and logged internally — callers don't need .catch().
  */
+type ProviderListPromise = ReturnType<HandlerDeps["client"]["listProviders"]>;
+const inFlightProviderFetches = new WeakMap<
+	HandlerDeps["client"],
+	ProviderListPromise
+>();
+
+function listProvidersDeduped(
+	client: HandlerDeps["client"],
+): ProviderListPromise {
+	const existing = inFlightProviderFetches.get(client);
+	if (existing) return existing;
+	const req = client.listProviders().finally(() => {
+		if (inFlightProviderFetches.get(client) === req) {
+			inFlightProviderFetches.delete(client);
+		}
+	});
+	inFlightProviderFetches.set(client, req);
+	return req;
+}
+
 async function sendSessionMetadata(
 	deps: HandlerDeps,
 	clientId: string,
 	id: string,
 ): Promise<void> {
+	const settings = loadRelaySettings(deps.config.configDir);
+
 	await Promise.allSettled([
 		// Agent selection for this chat (per-session, restored from settings)
 		(async () => {
-			const settings = loadRelaySettings(deps.config.configDir);
 			const stored = settings.sessionAgents?.[id] ?? "";
 			const inMemory = deps.overrides.getAgent(id);
 			const agent = inMemory ?? stored;
@@ -58,7 +79,6 @@ async function sendSessionMetadata(
 
 		// Custom system prompt for this chat (per-session, restored from settings)
 		(async () => {
-			const settings = loadRelaySettings(deps.config.configDir);
 			const stored = settings.sessionSystemPrompts?.[id] ?? "";
 			const inMemory = deps.overrides.getSystemPrompt(id);
 			const text = inMemory ?? stored;
@@ -77,7 +97,12 @@ async function sendSessionMetadata(
 
 		// Model and thinking level must describe the same session selection.
 		(async () => {
-			const sessionModel = await resolveSessionModel(deps, id);
+			const sessionModel = await resolveSessionModel(
+				deps,
+				id,
+				deps.config.configDir,
+				settings,
+			);
 			deps.wsHandler.sendTo(clientId, {
 				type: "model_info",
 				model: sessionModel?.modelID ?? "",
@@ -87,11 +112,10 @@ async function sendSessionMetadata(
 			const modelKey = sessionModel
 				? `${sessionModel.providerID}/${sessionModel.modelID}`
 				: "";
-			const settings = loadRelaySettings(deps.config.configDir);
 			let variants: string[] = [];
 			if (sessionModel) {
 				try {
-					const providerResult = await deps.client.listProviders();
+					const providerResult = await listProvidersDeduped(deps.client);
 					for (const p of providerResult.providers) {
 						if (p.id !== sessionModel.providerID) continue;
 						const m = (p.models ?? []).find(
@@ -444,6 +468,7 @@ export async function handleSearchSessions(
 			...(roots !== undefined && { roots }),
 			...(cursor !== undefined && { cursor }),
 			...(limit !== undefined && { limit }),
+			clientId,
 		});
 		deps.wsHandler.sendTo(clientId, {
 			type: "session_list",
@@ -468,7 +493,11 @@ export async function handleLoadMoreHistory(
 	const sid = payload.sessionId ?? resolveSession(deps, clientId) ?? "";
 	const { offset } = payload;
 	if (sid) {
-		const page = await deps.sessionMgr.loadPreRenderedHistory(sid, offset);
+		const page = await deps.sessionMgr.loadPreRenderedHistory(
+			sid,
+			offset,
+			clientId,
+		);
 		deps.wsHandler.sendTo(clientId, {
 			type: "history_page",
 			sessionId: sid,

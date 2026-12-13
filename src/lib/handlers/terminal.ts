@@ -109,6 +109,15 @@ async function createAndConnectPty(
 		deps.log.warn(
 			`client=${clientId} session=${session} Failed to connect upstream WS: ${ptyId}: ${formatErrorDetail(connectErr)}`,
 		);
+		// Reap any partial local registration and the orphaned upstream persistent PTY
+		deps.ptyManager.closeSession(ptyId);
+		try {
+			await deps.client.deletePersistentPty(ptyId);
+		} catch (delErr) {
+			deps.log.warn(
+				`client=${clientId} session=${session} Failed to reap orphaned PTY ${ptyId}: ${formatErrorDetail(delErr)}`,
+			);
+		}
 		// Clean up the ghost tab — we already broadcast pty_created
 		deps.wsHandler.broadcast({ type: "pty_deleted", ptyId });
 		deps.wsHandler.sendTo(

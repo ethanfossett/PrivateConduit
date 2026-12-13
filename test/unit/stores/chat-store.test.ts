@@ -115,6 +115,7 @@ describe("thinking lifecycle", () => {
 		handleThinkingStart({ type: "thinking_start" });
 		handleThinkingDelta({ type: "thinking_delta", text: "pondering " });
 		handleThinkingDelta({ type: "thinking_delta", text: "deeply" });
+		vi.advanceTimersByTime(60);
 		const m = chatState.messages[0] as ThinkingMessage;
 		expect(m.text).toBe("pondering deeply");
 	});

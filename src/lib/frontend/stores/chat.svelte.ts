@@ -64,6 +64,9 @@ export const chatState = $state({
 	 *  arrives with a different messageId, that's a turn boundary.  Reset
 	 *  to null on clearMessages and done. */
 	currentMessageId: null as string | null,
+	/** Monotonic O(1) signal bumped on in-place live streaming flushes so
+	 *  auto-scroll effects track height growth without cloning messages[]. */
+	streamVersion: 0,
 });
 
 // ─── Derived phase flags ────────────────────────────────────────────────────
@@ -186,9 +189,16 @@ export function getMessageCount(): number {
 	return chatState.messages.length;
 }
 
-// ─── Internal state (not reactive — used for debouncing) ────────────────────
+// ─── Internal state (not reactive — used for throttling) ────────────────────
+
+/** Throttle interval (ms) for live assistant and thinking stream updates.
+ *  Leading + trailing throttle delivers immediate first-token feedback and
+ *  keeps output flowing at ~20 FPS even on fast models (>100 tok/s). */
+export const STREAM_THROTTLE_MS = 50;
 
 let renderTimer: ReturnType<typeof setTimeout> | null = null;
+let lastStreamFlushAt = -Infinity;
+let pendingThinkingText = "";
 let thinkingStartTime = 0;
 
 const log = createFrontendLogger("chat");
@@ -262,6 +272,9 @@ function flushAndFinalizeAssistant(): string | undefined {
 		clearTimeout(renderTimer);
 		renderTimer = null;
 	}
+	if (pendingThinkingText) {
+		flushThinkingRender();
+	}
 	if (chatState.currentAssistantText) {
 		flushAssistantRender();
 	}
@@ -298,7 +311,7 @@ export function registerClearMessagesHook(fn: () => void): void {
 let replayBatch: ChatMessage[] | null = null;
 
 export function beginReplayBatch(): void {
-	replayBatch = [...chatState.messages];
+	replayBatch = [];
 }
 
 export function discardReplayBatch(): void {
@@ -377,10 +390,31 @@ export function commitReplayFinal(
 		// exhaustion the server has more (eventsHasMore flag).
 		historyState.hasMore = true;
 	}
+	historyState.messageCount = 0;
 	// Store the flag for HistoryLoader to use when the buffer is exhausted.
 	if (eventsHasMore) {
 		eventsHasMoreSessions.add(sessionId);
+	} else {
+		eventsHasMoreSessions.delete(sessionId);
 	}
+	chatState.loadLifecycle = "committed";
+}
+
+/**
+ * Atomically commit REST history messages into chatState.messages.
+ * Replaces any optimistically displayed messages, seeds ToolRegistry,
+ * updates pagination state, and transitions loadLifecycle to "committed".
+ */
+export function commitHistoryFinal(
+	messages: ChatMessage[],
+	hasMore: boolean,
+	messageCount: number,
+): void {
+	registry.clear();
+	seedRegistryFromMessages(messages);
+	chatState.messages = messages;
+	historyState.hasMore = hasMore;
+	historyState.messageCount = messageCount;
 	chatState.loadLifecycle = "committed";
 }
 
@@ -472,6 +506,10 @@ export function handleDelta(
 		return;
 	}
 
+	if (pendingThinkingText) {
+		flushThinkingRender();
+	}
+
 	// advanceTurnIfNewMessage (called at the dispatch level) already
 	// finalized streaming and transitioned to "processing" if this delta
 	// belongs to a new turn.  We just need to check the phase.
@@ -495,17 +533,16 @@ export function handleDelta(
 
 	chatState.currentAssistantText += text;
 
-	// Debounced markdown render (80ms)
-	if (renderTimer !== null) clearTimeout(renderTimer);
-	renderTimer = setTimeout(() => {
-		renderTimer = null;
-		flushAssistantRender();
-	}, 80);
+	// Leading + trailing 50ms throttle (preserves replay batching during loading)
+	scheduleStreamFlush();
 }
 
 export function handleThinkingStart(
 	msg: Extract<RelayMessage, { type: "thinking_start" }>,
 ): void {
+	if (pendingThinkingText) {
+		flushThinkingRender();
+	}
 	thinkingStartTime = Date.now();
 	const uuid = generateUuid();
 	const thinkingMsg: ThinkingMessage = {
@@ -521,18 +558,16 @@ export function handleThinkingStart(
 export function handleThinkingDelta(
 	msg: Extract<RelayMessage, { type: "thinking_delta" }>,
 ): void {
-	const { messages, found } = updateLastMessage(
-		getMessages(),
-		"thinking",
-		(m) => !m.done,
-		(m) => ({ ...m, text: m.text + msg.text }),
-	);
-	if (found) setMessages(messages);
+	pendingThinkingText += msg.text;
+	scheduleStreamFlush();
 }
 
 export function handleThinkingStop(
 	_msg: Extract<RelayMessage, { type: "thinking_stop" }>,
 ): void {
+	if (pendingThinkingText) {
+		flushThinkingRender();
+	}
 	const duration = thinkingStartTime > 0 ? Date.now() - thinkingStartTime : 0;
 	thinkingStartTime = 0;
 
@@ -558,6 +593,10 @@ export function handleToolStart(
 
 	if (result.action !== "create") {
 		return;
+	}
+
+	if (pendingThinkingText) {
+		flushThinkingRender();
 	}
 
 	// Finalize current assistant text before inserting tool.
@@ -687,6 +726,9 @@ function updateContextFromTokens(
 export function handleDone(
 	_msg: Extract<RelayMessage, { type: "done" }>,
 ): void {
+	if (pendingThinkingText) {
+		flushThinkingRender();
+	}
 	// Finalize the assistant message and record messageId for dedup
 	const finalizedId = flushAndFinalizeAssistant();
 	if (finalizedId) {
@@ -781,6 +823,9 @@ export function consumeScrollRequest(): boolean {
 export function handleError(
 	msg: Extract<RelayMessage, { type: "error" }>,
 ): void {
+	if (pendingThinkingText) {
+		flushThinkingRender();
+	}
 	const { code, message, statusCode, details } = msg;
 	const errorMeta = {
 		code,
@@ -836,6 +881,9 @@ export function addUserMessage(
 	// an intervening done event.  During live streaming the assistant
 	// message stays unfinalized so subsequent deltas continue updating
 	// it and the queued user message stays at the end.
+	if (!sentWhileProcessing && pendingThinkingText) {
+		flushThinkingRender();
+	}
 	if (!sentWhileProcessing && chatState.currentAssistantText) {
 		flushAndFinalizeAssistant();
 		phaseToIdle();
@@ -907,7 +955,7 @@ export function addSystemMessage(
 export const resetChatState = clearMessages;
 
 /**
- * Flush any pending debounced assistant render immediately.
+ * Flush any pending throttled thinking and assistant renders immediately.
  * Called after replaying events so mid-stream content is visible.
  */
 export function flushPendingRender(): void {
@@ -915,6 +963,7 @@ export function flushPendingRender(): void {
 		clearTimeout(renderTimer);
 		renderTimer = null;
 	}
+	flushThinkingRender();
 	flushAssistantRender();
 }
 
@@ -938,6 +987,38 @@ export function seedRegistryFromMessages(
 	}
 }
 
+/**
+ * Prepare for an atomic replay/history commit while keeping the currently
+ * displayed messages visible (no blank-screen flicker when switching to a
+ * cached session or reconnecting to the same session).
+ * Aborts any in-flight replay/deferred render and resets transient pipeline
+ * state so the incoming replay starts from a clean slate.
+ */
+export function prepareAtomicReplay(): void {
+	replayBatch = null;
+	replayBuffers.clear();
+	chatState.phase = "idle";
+	chatState.loadLifecycle = "loading";
+	onClearMessages?.(); // abort in-flight async replays & clear live event buffer
+	cancelDeferredMarkdown(); // abort in-flight deferred renders
+	chatState.currentAssistantText = "";
+	pendingThinkingText = "";
+	lastStreamFlushAt = -Infinity;
+	thinkingStartTime = 0;
+	chatState.turnEpoch = 0;
+	chatState.currentMessageId = null;
+	registry.clear();
+	doneMessageIds.clear();
+	seenMessageIds.clear();
+	if (renderTimer !== null) {
+		clearTimeout(renderTimer);
+		renderTimer = null;
+	}
+	historyState.hasMore = false;
+	historyState.loading = false;
+	historyState.messageCount = 0;
+}
+
 export function clearMessages(): void {
 	replayBatch = null;
 	replayBuffers.clear();
@@ -946,6 +1027,9 @@ export function clearMessages(): void {
 	cancelDeferredMarkdown(); // abort in-flight deferred renders
 	chatState.messages = [];
 	chatState.currentAssistantText = "";
+	pendingThinkingText = "";
+	lastStreamFlushAt = -Infinity;
+	thinkingStartTime = 0;
 	chatState.turnEpoch = 0;
 	chatState.currentMessageId = null;
 	registry.clear();
@@ -1006,10 +1090,28 @@ export function stashSessionMessages(sessionId: string): void {
 }
 
 /** Restore cached messages for the given session.
- *  Returns true on cache hit (messages + context bar restored). */
+ *  Returns true on cache hit (messages, tool registry, and context bar restored). */
 export function restoreCachedMessages(sessionId: string): boolean {
 	const entry = sessionMessageCache.get(sessionId);
 	if (!entry) return false;
+	// Cleanly cancel any prior session's in-flight replay, timers, and dedup sets
+	// before restoring the cached snapshot.
+	replayBatch = null;
+	chatState.phase = "idle";
+	onClearMessages?.();
+	cancelDeferredMarkdown();
+	chatState.currentAssistantText = "";
+	pendingThinkingText = "";
+	lastStreamFlushAt = -Infinity;
+	thinkingStartTime = 0;
+	doneMessageIds.clear();
+	seenMessageIds.clear();
+	if (renderTimer !== null) {
+		clearTimeout(renderTimer);
+		renderTimer = null;
+	}
+	registry.clear();
+	seedRegistryFromMessages(entry.messages);
 	chatState.messages = entry.messages;
 	chatState.turnEpoch = entry.turnEpoch;
 	chatState.currentMessageId = entry.currentMessageId;
@@ -1025,9 +1127,89 @@ export function restoreCachedMessages(sessionId: string): boolean {
 /** Remove a session from the message cache (e.g. after deletion). */
 export function evictCachedMessages(sessionId: string): void {
 	sessionMessageCache.delete(sessionId);
+	eventsHasMoreSessions.delete(sessionId);
+}
+
+/** Clear all per-project session caches (message cache, replay buffers, eventsHasMore). */
+export function clearSessionCaches(): void {
+	sessionMessageCache.clear();
+	eventsHasMoreSessions.clear();
+	replayBuffers.clear();
 }
 
 // ─── Internal helpers ───────────────────────────────────────────────────────
+
+/** Flush both thinking and assistant stream buffers. */
+function flushStreamBuffers(): void {
+	flushThinkingRender();
+	flushAssistantRender();
+}
+
+/**
+ * Leading + trailing throttle for live streaming updates.
+ * - During replay/batching: schedules once without pushing forward, letting
+ *   boundary flushes (done/stop/tool_start/flushPendingRender) do the work.
+ * - During live streaming: flushes immediately on the leading edge and
+ *   coalesces bursts on a fixed STREAM_THROTTLE_MS trailing window (never
+ *   clearing and pushing the timer forward on every token).
+ */
+function scheduleStreamFlush(): void {
+	if (chatState.loadLifecycle === "loading" || replayBatch !== null) {
+		if (renderTimer === null) {
+			renderTimer = setTimeout(() => {
+				renderTimer = null;
+				flushStreamBuffers();
+			}, STREAM_THROTTLE_MS);
+		}
+		return;
+	}
+
+	const now = Date.now();
+	const elapsed = now - lastStreamFlushAt;
+	if (elapsed >= STREAM_THROTTLE_MS && renderTimer === null) {
+		lastStreamFlushAt = now;
+		flushStreamBuffers();
+	} else if (renderTimer === null) {
+		const remaining = Math.max(0, STREAM_THROTTLE_MS - elapsed);
+		renderTimer = setTimeout(() => {
+			renderTimer = null;
+			lastStreamFlushAt = Date.now();
+			flushStreamBuffers();
+		}, remaining);
+	}
+}
+
+/** Flush buffered thinking delta text into the active thinking message. */
+function flushThinkingRender(): void {
+	if (!pendingThinkingText) return;
+	const text = pendingThinkingText;
+	pendingThinkingText = "";
+
+	if (replayBatch !== null) {
+		for (let i = replayBatch.length - 1; i >= 0; i--) {
+			// biome-ignore lint/style/noNonNullAssertion: safe — loop bounded by array length
+			const m = replayBatch[i]!;
+			if (m.type === "thinking" && !m.done) {
+				replayBatch[i] = { ...m, text: m.text + text };
+				return;
+			}
+		}
+		return;
+	}
+
+	// Live streaming: mutate the reactive Svelte 5 $state item in-place to avoid
+	// O(N) array clones on every throttle tick.
+	const messages = chatState.messages;
+	for (let i = messages.length - 1; i >= 0; i--) {
+		// biome-ignore lint/style/noNonNullAssertion: safe — loop bounded by array length
+		const m = messages[i]!;
+		if (m.type === "thinking" && !m.done) {
+			m.text += text;
+			chatState.streamVersion++;
+			return;
+		}
+	}
+}
 
 /** Flush the current assistant text to the last assistant message's HTML. */
 function flushAssistantRender(): void {
@@ -1035,20 +1217,45 @@ function flushAssistantRender(): void {
 
 	const rawText = chatState.currentAssistantText;
 	const isReplay = chatState.loadLifecycle === "loading";
+	// Track 1 XSS invariant: during replay when needsRender is true, html MUST
+	// remain "" (never raw unescaped rawText).
 	const html = isReplay ? "" : renderMarkdown(rawText);
 
-	const { messages, found } = updateLastMessage(
-		getMessages(),
-		"assistant",
-		(m) => !m.finalized,
-		(m) => ({
-			...m,
-			rawText,
-			html,
-			...(isReplay ? { needsRender: true as const } : {}),
-		}),
-	);
-	if (found) setMessages(messages);
+	if (replayBatch !== null) {
+		for (let i = replayBatch.length - 1; i >= 0; i--) {
+			// biome-ignore lint/style/noNonNullAssertion: safe — loop bounded by array length
+			const m = replayBatch[i]!;
+			if (m.type === "assistant" && !m.finalized) {
+				replayBatch[i] = {
+					...m,
+					rawText,
+					html,
+					...(isReplay ? { needsRender: true as const } : {}),
+				};
+				return;
+			}
+		}
+		return;
+	}
+
+	// Live streaming: mutate the reactive Svelte 5 $state item in-place to avoid
+	// O(N) array clones on every throttle tick.
+	const messages = chatState.messages;
+	for (let i = messages.length - 1; i >= 0; i--) {
+		// biome-ignore lint/style/noNonNullAssertion: safe — loop bounded by array length
+		const m = messages[i]!;
+		if (m.type === "assistant" && !m.finalized) {
+			m.rawText = rawText;
+			m.html = html;
+			if (isReplay) {
+				m.needsRender = true;
+			} else if ("needsRender" in m) {
+				delete m.needsRender;
+			}
+			chatState.streamVersion++;
+			return;
+		}
+	}
 }
 
 // ─── Deferred Markdown Rendering ────────────────────────────────────────────

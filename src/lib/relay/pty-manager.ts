@@ -118,6 +118,18 @@ export class PtyManager {
 			session.scrollbackSize -= session.scrollback[0]!.length;
 			session.scrollback.shift();
 		}
+		if (
+			session.scrollbackSize > this.scrollbackMax &&
+			session.scrollback.length === 1
+		) {
+			const clamped =
+				this.scrollbackMax > 0
+					? // biome-ignore lint/style/noNonNullAssertion: safe — guarded by length check
+						session.scrollback[0]!.slice(-this.scrollbackMax)
+					: "";
+			session.scrollback[0] = clamped;
+			session.scrollbackSize = clamped.length;
+		}
 	}
 
 	getScrollback(ptyId: string): string {

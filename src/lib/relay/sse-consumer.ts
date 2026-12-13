@@ -7,6 +7,11 @@ import type { ServiceRegistry } from "../daemon/service-registry.js";
 import { TrackedService } from "../daemon/tracked-service.js";
 import { SSEConnectionError } from "../errors.js";
 import { createSilentLogger, type Logger } from "../logger.js";
+import {
+	createSSEParser,
+	type SSEFrame,
+	SSEFrameTooLargeError,
+} from "../sse-parser.js";
 import type { ConnectionHealth, OpenCodeEvent } from "../types.js";
 import {
 	type BackoffConfig,
@@ -52,18 +57,22 @@ export class SSEConsumer extends TrackedService<SSEConsumerEvents> {
 	private readonly authHeaders: Record<string, string>;
 	private readonly backoffConfig: BackoffConfig;
 	private readonly healthTracker: HealthTracker;
+	private readonly staleThreshold: number;
 	private readonly log: Logger;
 
 	private abortController: AbortController | null = null;
+	private activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
 	private reconnectAttempt = 0;
 	private running = false;
 	private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+	private staleCheckTimer: ReturnType<typeof setInterval> | null = null;
 
 	constructor(registry: ServiceRegistry, options: SSEConsumerOptions) {
 		super(registry);
 		this.apiBase = withApiSuffix(options.baseUrl);
 		this.authHeaders = options.authHeaders ?? {};
 		this.log = options.log ?? createSilentLogger();
+		this.staleThreshold = options.staleThreshold ?? 60_000;
 
 		this.backoffConfig = {
 			baseDelay: options.backoff?.baseDelay ?? 1000,
@@ -72,7 +81,7 @@ export class SSEConsumer extends TrackedService<SSEConsumerEvents> {
 		};
 
 		this.healthTracker = createHealthTracker({
-			staleThreshold: options.staleThreshold ?? 60_000,
+			staleThreshold: this.staleThreshold,
 		});
 	}
 
@@ -96,6 +105,7 @@ export class SSEConsumer extends TrackedService<SSEConsumerEvents> {
 	/** Stop consuming and clean up */
 	async disconnect(): Promise<void> {
 		this.running = false;
+		this.stopStaleWatchdog();
 		if (this.reconnectTimer) {
 			this.clearTrackedTimer(this.reconnectTimer);
 			this.reconnectTimer = null;
@@ -103,6 +113,11 @@ export class SSEConsumer extends TrackedService<SSEConsumerEvents> {
 		if (this.abortController) {
 			this.abortController.abort();
 			this.abortController = null;
+		}
+		const reader = this.activeReader;
+		this.activeReader = null;
+		if (reader) {
+			await reader.cancel().catch(() => undefined);
 		}
 		this.healthTracker.onDisconnected();
 	}
@@ -119,11 +134,20 @@ export class SSEConsumer extends TrackedService<SSEConsumerEvents> {
 
 	// ─── Internal ──────────────────────────────────────────────────────────
 
+	private stopStaleWatchdog(): void {
+		if (this.staleCheckTimer) {
+			this.clearTrackedTimer(this.staleCheckTimer);
+			this.staleCheckTimer = null;
+		}
+	}
+
 	private async startStream(): Promise<void> {
 		if (!this.running) return;
 
 		const url = `${this.apiBase}/event`;
-		this.abortController = new AbortController();
+		const controller = new AbortController();
+		this.abortController = controller;
+		let staleAbort = false;
 
 		try {
 			const response = await fetch(url, {
@@ -132,7 +156,7 @@ export class SSEConsumer extends TrackedService<SSEConsumerEvents> {
 					Accept: "text/event-stream",
 					"Cache-Control": "no-cache",
 				},
-				signal: this.abortController.signal,
+				signal: controller.signal,
 			});
 
 			if (!response.ok) {
@@ -151,47 +175,120 @@ export class SSEConsumer extends TrackedService<SSEConsumerEvents> {
 			// Connected successfully
 			this.reconnectAttempt = 0;
 			this.healthTracker.onConnected();
+			// Seed lastEventAt so a half-open stream that never emits a frame
+			// still trips the staleness watchdog after staleThreshold.
+			this.healthTracker.onEvent();
 			this.emit("connected");
 
+			// Periodic staleness watchdog while stream is active
+			const checkIntervalMs = Math.max(
+				50,
+				Math.min(10_000, Math.floor(this.staleThreshold / 2)),
+			);
+			this.stopStaleWatchdog();
+			this.staleCheckTimer = this.repeating(() => {
+				if (!this.running) return;
+				if (this.healthTracker.isStale()) {
+					this.log.warn(
+						`SSE stream stale (no events for >${this.staleThreshold}ms), reconnecting`,
+					);
+					staleAbort = true;
+					this.stopStaleWatchdog();
+					void this.activeReader?.cancel().catch(() => undefined);
+					controller.abort();
+				}
+			}, checkIntervalMs);
+
 			// Parse SSE stream
-			await this.consumeStream(response.body);
+			await this.consumeStream(response.body, () => staleAbort);
 		} catch (err) {
 			if (!this.running) return; // Intentional disconnect
 
 			const error = err instanceof Error ? err : new Error(String(err));
-			if (error.name === "AbortError") return; // Intentional abort
+			if (error.name === "AbortError" && !staleAbort) return; // Intentional abort
+
+			const disconnectError = staleAbort
+				? new SSEConnectionError(
+						`SSE stream stale (no events for >${this.staleThreshold}ms)`,
+						{ context: { url } },
+					)
+				: error;
 
 			this.healthTracker.onDisconnected();
-			this.emit("disconnected", error);
-			this.emit("error", error);
+			this.emit("disconnected", disconnectError);
+			if (!staleAbort) {
+				this.emit("error", error);
+			}
 
 			// Schedule reconnection
 			this.scheduleReconnect();
+		} finally {
+			this.stopStaleWatchdog();
+			if (this.abortController === controller) {
+				this.abortController = null;
+			}
 		}
 	}
 
-	private async consumeStream(body: ReadableStream<Uint8Array>): Promise<void> {
+	private async consumeStream(
+		body: ReadableStream<Uint8Array>,
+		isStaleAbort: () => boolean = () => false,
+	): Promise<void> {
 		const reader = body.getReader();
+		this.activeReader = reader;
 		const decoder = new TextDecoder();
-		let buffer = "";
+		const parser = createSSEParser({
+			maxFrameBytes: 2 * 1024 * 1024, // 2 MiB to accommodate large tool outputs
+			onComment: () => {
+				this.healthTracker.onEvent();
+				this.emit("heartbeat");
+			},
+			onFrame: (frame) => {
+				this.handleSSEFrame(frame);
+			},
+		});
 
 		try {
 			while (this.running) {
 				const { done, value } = await reader.read();
 				if (done) break;
 
-				buffer += decoder.decode(value, { stream: true });
+				const chunk = decoder.decode(value, { stream: true });
+				try {
+					parser.feed(chunk);
+				} catch (err) {
+					if (err instanceof SSEFrameTooLargeError) {
+						this.log.warn(`SSE frame exceeded size limit: ${err.message}`);
+						parser.reset();
+					} else {
+						throw err;
+					}
+				}
+			}
 
-				// Process complete SSE messages (double newline separated)
-				const messages = buffer.split("\n\n");
-				buffer = messages.pop() ?? "";
-
-				for (const message of messages) {
-					this.processSSEMessage(message);
+			const tail = decoder.decode();
+			try {
+				if (tail) parser.feed(tail);
+				parser.end();
+			} catch (err) {
+				if (err instanceof SSEFrameTooLargeError) {
+					this.log.warn(`SSE frame exceeded size limit: ${err.message}`);
+					parser.reset();
+				} else {
+					throw err;
 				}
 			}
 		} finally {
+			if (this.activeReader === reader) {
+				this.activeReader = null;
+			}
 			reader.releaseLock();
+		}
+
+		if (isStaleAbort()) {
+			throw new SSEConnectionError(
+				`SSE stream stale (no events for >${this.staleThreshold}ms)`,
+			);
 		}
 
 		// Stream ended — reconnect if still running
@@ -202,31 +299,10 @@ export class SSEConsumer extends TrackedService<SSEConsumerEvents> {
 		}
 	}
 
-	private processSSEMessage(raw: string): void {
-		// Parse SSE format: "event: type\ndata: {...}\n"
-		const lines = raw.split("\n");
-		let _eventType = "";
-		const dataLines: string[] = [];
+	private handleSSEFrame(frame: SSEFrame): void {
+		const dataStr = frame.data;
+		if (!dataStr) return;
 
-		for (const line of lines) {
-			if (line.startsWith("event:")) {
-				_eventType = line.slice(6).trim();
-			} else if (line.startsWith("data:")) {
-				dataLines.push(line.slice(5).trim());
-			} else if (line.startsWith(":")) {
-			}
-		}
-
-		if (dataLines.length === 0) {
-			// Heartbeat or empty message
-			if (raw.trim().startsWith(":")) {
-				this.healthTracker.onEvent();
-				this.emit("heartbeat");
-			}
-			return;
-		}
-
-		const dataStr = dataLines.join("\n");
 		const parsed = parseSSEDataAuto(dataStr);
 
 		if (!parsed.ok || !parsed.event) {

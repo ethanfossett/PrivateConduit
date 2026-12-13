@@ -137,343 +137,359 @@ export async function createProjectRelay(
 	const ptyLog = log.child("pty");
 	const pipelineLog = log.child("pipeline");
 
-	// ── Service registry (optional — used by daemon for coordinated drain) ──
-	const serviceRegistry = config.registry ?? new ServiceRegistry();
+	// ── Scoped per-relay service registry ───────────────────────────────────
+	// Isolates this relay's TrackedServices so stopping/replacing a project
+	// relay drains and unregisters them cleanly from any parent daemon registry.
+	const serviceRegistry = new ServiceRegistry();
+	const relayDrainable = { drain: () => serviceRegistry.drainAll() };
+	config.registry?.register(relayDrainable);
+	let messageCacheRef: MessageCache | undefined;
 
-	// ── Components ──────────────────────────────────────────────────────────
+	try {
+		// ── Components ──────────────────────────────────────────────────────────
 
-	const client = new OpenCodeClient({
-		baseUrl: config.opencodeUrl,
-		...(config.noServer &&
-			config.projectDir != null && {
-				directory: config.projectDir,
-			}),
-	});
-	const translator = createTranslator();
-	const permissionBridge = new PermissionBridge();
-	const sessionMgr: SessionManager = new SessionManager({
-		client,
-		log: sessionLog,
-		directory: config.projectDir,
-		// Lazy getter — statusPoller is created below but the getter is only
-		// called at runtime when listSessions() runs, so ordering is fine.
-		getStatuses: (): Record<
-			string,
-			import("../instance/opencode-client.js").SessionStatus
-		> => statusPoller.getCurrentStatuses(),
-		...(config.configDir != null && { configDir: config.configDir }),
-	});
-
-	// ── Per-session event cache ──
-	const cacheDir = config.configDir
-		? join(config.configDir, "cache", config.slug, "sessions")
-		: join(config.projectDir ?? process.cwd(), ".conduit", "sessions");
-	const messageCache = new MessageCache(cacheDir);
-	await messageCache.loadFromDisk();
-	messageCache.loadMeta();
-	// Fire-and-forget: in-memory repair is synchronous (runs before yielding),
-	// only the disk flush is async. No need to block startup.
-	messageCache
-		.repairColdSessions()
-		.catch((err) => log.warn(`Cold cache repair flush failed: ${err}`));
-
-	const toolContentStore = new ToolContentStore();
-
-	// Per-session overrides (agent, model, processing timeout)
-	const overrides = new SessionOverrides(serviceRegistry);
-
-	// Load persisted default model and variant from relay settings
-	const relaySettings = loadRelaySettings(config.configDir);
-	const defaultModel = parseDefaultModel(relaySettings.defaultModel);
-	if (defaultModel) {
-		overrides.setDefaultModel(defaultModel);
-		log.info(`✓ Default model from settings: ${relaySettings.defaultModel}`);
-
-		// Load persisted variant for the default model
-		const modelKey = relaySettings.defaultModel;
-		const defaultVariant = modelKey
-			? (relaySettings.defaultVariants?.[modelKey] ?? "")
-			: "";
-		if (defaultVariant) {
-			overrides.defaultVariant = defaultVariant;
-			log.info(`✓ Default variant from settings: ${defaultVariant}`);
-		}
-	}
-
-	// ── Session status poller (polls GET /session/status for processing indicators) ──
-	const statusPoller: SessionStatusPoller = new SessionStatusPoller(
-		serviceRegistry,
-		{
+		const client = new OpenCodeClient({
+			baseUrl: config.opencodeUrl,
+			...(config.noServer &&
+				config.projectDir != null && {
+					directory: config.projectDir,
+				}),
+		});
+		const translator = createTranslator();
+		const permissionBridge = new PermissionBridge();
+		const sessionMgr: SessionManager = new SessionManager({
 			client,
-			interval: config.statusPollerInterval ?? 500,
-			log: statusLog,
-			getSessionParentMap: (): Map<string, string> =>
-				sessionMgr.getSessionParentMap(),
-		},
-	);
+			log: sessionLog,
+			directory: config.projectDir,
+			// Lazy getter — statusPoller is created below but the getter is only
+			// called at runtime when listSessions() runs, so ordering is fine.
+			getStatuses: (): Record<
+				string,
+				import("../instance/opencode-client.js").SessionStatus
+			> => statusPoller.getCurrentStatuses(),
+			...(config.configDir != null && { configDir: config.configDir }),
+		});
 
-	// ── Shared session registry (single source of truth for client→session tracking) ──
-	const registry = new SessionRegistry(log.child("session-registry"));
+		// ── Per-session event cache ──
+		const cacheDir = config.configDir
+			? join(config.configDir, "cache", config.slug, "sessions")
+			: join(config.projectDir ?? process.cwd(), ".conduit", "sessions");
+		const messageCache = new MessageCache(cacheDir);
+		messageCacheRef = messageCache;
+		await messageCache.loadFromDisk();
+		messageCache.loadMeta();
+		// Fire-and-forget: in-memory repair is synchronous (runs before yielding),
+		// only the disk flush is async. No need to block startup.
+		messageCache
+			.repairColdSessions()
+			.catch((err) => log.warn(`Cold cache repair flush failed: ${err}`));
 
-	// ── Message poller manager (REST fallback for CLI sessions without SSE events) ──
-	// Manages multiple pollers concurrently — one per busy session.
-	const pollerManager = new MessagePollerManager(serviceRegistry, {
-		client,
-		log: pollerMgrLog,
-		hasViewers: (sid: string) => registry.hasViewers(sid),
-		...(config.messagePollerInterval != null && {
-			interval: config.messagePollerInterval,
-		}),
-	});
+		const toolContentStore = new ToolContentStore();
 
-	// ── PTY sessions with server-side scrollback (claude-relay architecture) ──
-	// Each active PTY gets one upstream WebSocket to OpenCode's /pty/:id/connect.
-	// Output is buffered server-side (50 KB FIFO per terminal) and broadcast to
-	// ALL browser clients. New clients get scrollback replayed on connect.
-	// Input from any browser client is forwarded to the shared upstream WS.
-	// PTYs persist across browser show/hide toggles — only closed on explicit
-	// pty_close (tab X button) or upstream disconnect.
+		// Per-session overrides (agent, model, processing timeout)
+		const overrides = new SessionOverrides(serviceRegistry);
 
-	const ptyManager = new PtyManager({ log: ptyLog });
-	const pendingUserMessages = new PendingUserMessages();
+		// Load persisted default model and variant from relay settings
+		const relaySettings = loadRelaySettings(config.configDir);
+		const defaultModel = parseDefaultModel(relaySettings.defaultModel);
+		if (defaultModel) {
+			overrides.setDefaultModel(defaultModel);
+			log.info(`✓ Default model from settings: ${relaySettings.defaultModel}`);
 
-	// ── Health check ────────────────────────────────────────────────────────
-
-	if (config.signal?.aborted) throw new Error("Relay creation aborted");
-	await client.getHealth();
-	log.info(`✓ OpenCode is reachable at ${config.opencodeUrl}`);
-
-	// Seed defaultModel from OpenCode's project config (opencode.jsonc) if no
-	// relay-persisted default was loaded.  This ensures the UI shows the correct
-	// model (e.g. Opus) on first startup rather than falling back to the
-	// provider-level default (e.g. Sonnet).
-	if (!overrides.defaultModel) {
-		try {
-			if (config.signal?.aborted) throw new Error("Relay creation aborted");
-			const ocConfig = await client.getConfig();
-			const configModel =
-				typeof ocConfig?.["model"] === "string" ? ocConfig["model"] : "";
-			if (configModel) {
-				const slashIdx = configModel.indexOf("/");
-				const provider = slashIdx > 0 ? configModel.slice(0, slashIdx) : "";
-				const modelId =
-					slashIdx > 0 ? configModel.slice(slashIdx + 1) : configModel;
-				if (provider && modelId) {
-					overrides.setDefaultModel({
-						providerID: provider,
-						modelID: modelId,
-					});
-					log.info(`✓ Default model from project config: ${configModel}`);
-				}
+			// Load persisted variant for the default model
+			const modelKey = relaySettings.defaultModel;
+			const defaultVariant = modelKey
+				? (relaySettings.defaultVariants?.[modelKey] ?? "")
+				: "";
+			if (defaultVariant) {
+				overrides.defaultVariant = defaultVariant;
+				log.info(`✓ Default variant from settings: ${defaultVariant}`);
 			}
-		} catch (err) {
-			log.warn(
-				`Config API unavailable: ${err instanceof Error ? err.message : err}`,
-			);
 		}
-	}
 
-	// ── Session ─────────────────────────────────────────────────────────────
+		// ── Session status poller (polls GET /session/status for processing indicators) ──
+		const statusPoller: SessionStatusPoller = new SessionStatusPoller(
+			serviceRegistry,
+			{
+				client,
+				interval: config.statusPollerInterval ?? 500,
+				log: statusLog,
+				getSessionParentMap: (): Map<string, string> =>
+					sessionMgr.getSessionParentMap(),
+			},
+		);
 
-	if (config.signal?.aborted) throw new Error("Relay creation aborted");
-	const sessionId = await sessionMgr.initialize(config.sessionTitle);
-	log.info(`✓ Using session: ${sessionId}`);
+		// ── Shared session registry (single source of truth for client→session tracking) ──
+		const registry = new SessionRegistry(log.child("session-registry"));
 
-	// ── WebSocket handler ───────────────────────────────────────────────────
+		// ── Message poller manager (REST fallback for CLI sessions without SSE events) ──
+		// Manages multiple pollers concurrently — one per busy session.
+		const pollerManager = new MessagePollerManager(serviceRegistry, {
+			client,
+			log: pollerMgrLog,
+			hasViewers: (sid: string) => registry.hasViewers(sid),
+			...(config.messagePollerInterval != null && {
+				interval: config.messagePollerInterval,
+			}),
+		});
 
-	const wsHandler = new WebSocketHandler(
-		serviceRegistry,
-		config.noServer ? null : config.httpServer,
-		{
-			registry,
-			// In noServer mode, the daemon's upgrade handler checks auth before
-			// calling handleUpgrade(). Skip verifyClient to avoid double auth.
-			...(!config.noServer &&
-				config.verifyClient != null && { verifyClient: config.verifyClient }),
-		},
-	);
+		// ── PTY sessions with server-side scrollback (claude-relay architecture) ──
+		// Each active PTY gets one upstream WebSocket to OpenCode's /pty/:id/connect.
+		// Output is buffered server-side (50 KB FIFO per terminal) and broadcast to
+		// ALL browser clients. New clients get scrollback replayed on connect.
+		// Input from any browser client is forwarded to the shared upstream WS.
+		// PTYs persist across browser show/hide toggles — only closed on explicit
+		// pty_close (tab X button) or upstream disconnect.
 
-	// ── PTY upstream deps (constructed after wsHandler is available) ────────
-	const ptyDeps: PtyUpstreamDeps = {
-		ptyManager,
-		wsHandler,
-		client,
-		opencodeUrl: config.opencodeUrl,
-		log: ptyLog,
-		WebSocketClass,
-	};
+		const ptyManager = new PtyManager({ log: ptyLog });
+		const pendingUserMessages = new PendingUserMessages();
 
-	// ── Handler deps wiring (G1: client init, message queue, rate limiter) ──
-	const { rateLimiter } = wireHandlerDeps({
-		wsHandler,
-		client,
-		sessionMgr,
-		messageCache,
-		pendingUserMessages,
-		permissionBridge,
-		overrides,
-		ptyManager,
-		toolContentStore,
-		config,
-		log,
-		wsLog,
-		statusPoller,
-		registry,
-		pollerManager,
-		ptyDeps,
-	});
+		// ── Health check ────────────────────────────────────────────────────────
 
-	// ── SSE consumer ────────────────────────────────────────────────────────
+		if (config.signal?.aborted) throw new Error("Relay creation aborted");
+		await client.getHealth();
+		log.info(`✓ OpenCode is reachable at ${config.opencodeUrl}`);
 
-	const sseConsumer = new SSEConsumer(serviceRegistry, {
-		baseUrl: config.opencodeUrl,
-		authHeaders: client.getAuthHeaders(),
-		log: sseLog,
-	});
+		// Seed defaultModel from OpenCode's project config (opencode.jsonc) if no
+		// relay-persisted default was loaded.  This ensures the UI shows the correct
+		// model (e.g. Opus) on first startup rather than falling back to the
+		// provider-level default (e.g. Sonnet).
+		if (!overrides.defaultModel) {
+			try {
+				if (config.signal?.aborted) throw new Error("Relay creation aborted");
+				const ocConfig = await client.getConfig();
+				const configModel =
+					typeof ocConfig?.["model"] === "string" ? ocConfig["model"] : "";
+				if (configModel) {
+					const slashIdx = configModel.indexOf("/");
+					const provider = slashIdx > 0 ? configModel.slice(0, slashIdx) : "";
+					const modelId =
+						slashIdx > 0 ? configModel.slice(slashIdx + 1) : configModel;
+					if (provider && modelId) {
+						overrides.setDefaultModel({
+							providerID: provider,
+							modelID: modelId,
+						});
+						log.info(`✓ Default model from project config: ${configModel}`);
+					}
+				}
+			} catch (err) {
+				log.warn(
+					`Config API unavailable: ${err instanceof Error ? err.message : err}`,
+				);
+			}
+		}
 
-	// ── SSE event wiring (translate → filter → cache → broadcast) ──────────
+		// ── Session ─────────────────────────────────────────────────────────────
 
-	// Late-binding: SSE wiring is set up before monitoring wiring, but SSE
-	// events arrive asynchronously (after connect). The ref is bound after
-	// wireMonitoring completes.
-	const doneDeliveredRef = { fn: (_sid: string) => {} };
+		if (config.signal?.aborted) throw new Error("Relay creation aborted");
+		const sessionId = await sessionMgr.initialize(config.sessionTitle);
+		log.info(`✓ Using session: ${sessionId}`);
 
-	wireSSEConsumer(
-		{
-			translator,
+		// ── WebSocket handler ───────────────────────────────────────────────────
+
+		const wsHandler = new WebSocketHandler(
+			serviceRegistry,
+			config.noServer ? null : config.httpServer,
+			{
+				registry,
+				// In noServer mode, the daemon's upgrade handler checks auth before
+				// calling handleUpgrade(). Skip verifyClient to avoid double auth.
+				...(!config.noServer &&
+					config.verifyClient != null && { verifyClient: config.verifyClient }),
+			},
+		);
+
+		// ── PTY upstream deps (constructed after wsHandler is available) ────────
+		const ptyDeps: PtyUpstreamDeps = {
+			ptyManager,
+			wsHandler,
+			client,
+			opencodeUrl: config.opencodeUrl,
+			log: ptyLog,
+			WebSocketClass,
+		};
+
+		// ── Handler deps wiring (G1: client init, message queue, rate limiter) ──
+		const { rateLimiter } = wireHandlerDeps({
+			wsHandler,
+			client,
 			sessionMgr,
 			messageCache,
 			pendingUserMessages,
 			permissionBridge,
 			overrides,
+			ptyManager,
 			toolContentStore,
-			wsHandler,
-			...(config.pushManager != null && { pushManager: config.pushManager }),
-			log: sseLog,
-			pipelineLog,
-			getSessionStatuses: () => statusPoller.getCurrentStatuses(),
-			getSessionParentMap: () => sessionMgr.getSessionParentMap(),
-			listPendingQuestions: () => client.listPendingQuestions(),
-			listPendingPermissions: () => client.listPendingPermissions(),
-			listReferences: () => client.listReferences(),
+			config,
+			log,
+			wsLog,
 			statusPoller,
-			slug: config.slug,
+			registry,
+			pollerManager,
+			ptyDeps,
+		});
+
+		// ── SSE consumer ────────────────────────────────────────────────────────
+
+		const sseConsumer = new SSEConsumer(serviceRegistry, {
+			baseUrl: config.opencodeUrl,
+			authHeaders: client.getAuthHeaders(),
+			log: sseLog,
+		});
+
+		// ── SSE event wiring (translate → filter → cache → broadcast) ──────────
+
+		// Late-binding: SSE wiring is set up before monitoring wiring, but SSE
+		// events arrive asynchronously (after connect). The ref is bound after
+		// wireMonitoring completes.
+		const doneDeliveredRef = { fn: (_sid: string) => {} };
+
+		wireSSEConsumer(
+			{
+				translator,
+				sessionMgr,
+				messageCache,
+				pendingUserMessages,
+				permissionBridge,
+				overrides,
+				toolContentStore,
+				wsHandler,
+				...(config.pushManager != null && { pushManager: config.pushManager }),
+				log: sseLog,
+				pipelineLog,
+				getSessionStatuses: () => statusPoller.getCurrentStatuses(),
+				getSessionParentMap: () => sessionMgr.getSessionParentMap(),
+				listPendingQuestions: () => client.listPendingQuestions(),
+				listPendingPermissions: () => client.listPendingPermissions(),
+				listReferences: () => client.listReferences(),
+				statusPoller,
+				slug: config.slug,
+				onDoneProcessed: (sid) => doneDeliveredRef.fn(sid),
+			},
+			sseConsumer,
+		);
+
+		if (config.signal?.aborted) throw new Error("Relay creation aborted");
+		await sseConsumer.connect();
+
+		// ── Monitoring wiring (G2: pipeline deps, effect deps, status poller) ──
+		const {
+			pipelineDeps,
+			sseTracker,
+			getMonitoringState,
+			setMonitoringState,
+			recordDoneDelivered: bindDoneDelivered,
+		} = wireMonitoring({
+			client,
+			wsHandler,
+			sessionMgr,
+			overrides,
+			toolContentStore,
+			messageCache,
+			statusPoller,
+			pollerManager,
+			registry,
+			sseConsumer,
+			config: {
+				...(config.pollerGatingConfig != null && {
+					pollerGatingConfig: config.pollerGatingConfig,
+				}),
+				...(config.pushManager != null && { pushManager: config.pushManager }),
+				slug: config.slug,
+			},
+			statusLog,
+			sseLog,
+			pipelineLog,
+		});
+
+		// Bind the late-binding done-dedup callback now that monitoring wiring exists.
+		doneDeliveredRef.fn = bindDoneDelivered;
+
+		// ── Session lifecycle wiring (G4: broadcast + session_lifecycle) ─────────
+		wireSessionLifecycle({
+			sessionMgr,
+			wsHandler,
+			client,
+			translator,
+			pollerManager,
+			statusPoller,
+			sseTracker,
+			getMonitoringState,
+			setMonitoringState,
+			sessionLog,
+		});
+
+		// ── Poller wiring (G3: message poller events + SSE→poller bridge) ────────
+		wirePollers({
+			pollerManager,
+			sseConsumer,
+			statusPoller,
+			pendingUserMessages,
+			wsHandler,
+			sessionMgr,
+			pipelineDeps,
+			sseTracker,
+			config: {
+				...(config.pushManager != null && { pushManager: config.pushManager }),
+				slug: config.slug,
+			},
+			pollerLog,
 			onDoneProcessed: (sid) => doneDeliveredRef.fn(sid),
-		},
-		sseConsumer,
-	);
+		});
 
-	if (config.signal?.aborted) throw new Error("Relay creation aborted");
-	await sseConsumer.connect();
+		// ── Timer wiring (G5: permission timeouts + rate limiter cleanup) ────────
+		const { timeoutTimer, rateLimitCleanupTimer } = wireTimers({
+			permissionBridge,
+			rateLimiter,
+			wsHandler,
+			client,
+			log,
+		});
 
-	// ── Monitoring wiring (G2: pipeline deps, effect deps, status poller) ──
-	const {
-		pipelineDeps,
-		sseTracker,
-		getMonitoringState,
-		setMonitoringState,
-		recordDoneDelivered: bindDoneDelivered,
-	} = wireMonitoring({
-		client,
-		wsHandler,
-		sessionMgr,
-		overrides,
-		toolContentStore,
-		messageCache,
-		statusPoller,
-		pollerManager,
-		registry,
-		sseConsumer,
-		config: {
-			...(config.pollerGatingConfig != null && {
-				pollerGatingConfig: config.pollerGatingConfig,
-			}),
-			...(config.pushManager != null && { pushManager: config.pushManager }),
-			slug: config.slug,
-		},
-		statusLog,
-		sseLog,
-		pipelineLog,
-	});
+		// ── Return project relay ────────────────────────────────────────────────
 
-	// Bind the late-binding done-dedup callback now that monitoring wiring exists.
-	doneDeliveredRef.fn = bindDoneDelivered;
+		return {
+			wsHandler,
+			sseConsumer,
+			client,
+			sessionMgr,
+			translator,
+			permissionBridge,
+			messageCache,
 
-	// ── Session lifecycle wiring (G4: broadcast + session_lifecycle) ─────────
-	wireSessionLifecycle({
-		sessionMgr,
-		wsHandler,
-		client,
-		translator,
-		pollerManager,
-		statusPoller,
-		sseTracker,
-		getMonitoringState,
-		setMonitoringState,
-		sessionLog,
-	});
+			isAnySessionProcessing() {
+				const statuses = statusPoller.getCurrentStatuses();
+				return Object.values(statuses).some((s) => s.type === "busy");
+			},
 
-	// ── Poller wiring (G3: message poller events + SSE→poller bridge) ────────
-	wirePollers({
-		pollerManager,
-		sseConsumer,
-		statusPoller,
-		pendingUserMessages,
-		wsHandler,
-		sessionMgr,
-		pipelineDeps,
-		sseTracker,
-		config: {
-			...(config.pushManager != null && { pushManager: config.pushManager }),
-			slug: config.slug,
-		},
-		pollerLog,
-		onDoneProcessed: (sid) => doneDeliveredRef.fn(sid),
-	});
-
-	// ── Timer wiring (G5: permission timeouts + rate limiter cleanup) ────────
-	const { timeoutTimer, rateLimitCleanupTimer } = wireTimers({
-		permissionBridge,
-		rateLimiter,
-		wsHandler,
-		client,
-		log,
-	});
-
-	// ── Return project relay ────────────────────────────────────────────────
-
-	return {
-		wsHandler,
-		sseConsumer,
-		client,
-		sessionMgr,
-		translator,
-		permissionBridge,
-		messageCache,
-
-		isAnySessionProcessing() {
-			const statuses = statusPoller.getCurrentStatuses();
-			return Object.values(statuses).some((s) => s.type === "busy");
-		},
-
-		async stop() {
-			// 1. Stop event sources (prevents new events from being cached)
-			await sseConsumer.disconnect();
-			pollerManager.stopAll();
-			statusPoller.stop();
-			try {
-				// 2. Flush all pending cache writes to disk
-				await messageCache.flush();
-			} finally {
-				// 3. Clean up remaining resources (must run even if flush fails)
-				clearInterval(timeoutTimer);
-				clearInterval(rateLimitCleanupTimer);
-				overrides.dispose();
-				ptyManager.closeAll();
-				wsHandler.close();
-			}
-		},
-	};
+			async stop() {
+				// 1. Stop event sources (prevents new events from being cached)
+				await sseConsumer.disconnect();
+				pollerManager.stopAll();
+				statusPoller.stop();
+				try {
+					// 2. Flush all pending cache writes to disk
+					await messageCache.flush();
+				} finally {
+					// 3. Clean up remaining resources (must run even if flush fails)
+					messageCache.dispose();
+					clearInterval(timeoutTimer);
+					clearInterval(rateLimitCleanupTimer);
+					overrides.dispose();
+					ptyManager.closeAll();
+					wsHandler.close();
+					await serviceRegistry.drainAll();
+					config.registry?.unregister(relayDrainable);
+				}
+			},
+		};
+	} catch (err) {
+		messageCacheRef?.dispose();
+		await serviceRegistry.drainAll();
+		config.registry?.unregister(relayDrainable);
+		throw err;
+	}
 }
 
 // ─── Create Full Stack (Server + Relay) ─────────────────────────────────────

@@ -94,7 +94,6 @@ export function createHealthTracker(
 
 		onReconnect() {
 			reconnectCount++;
-			connected = true;
 		},
 
 		getHealth() {

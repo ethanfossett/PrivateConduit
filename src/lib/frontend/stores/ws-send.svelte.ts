@@ -90,6 +90,11 @@ export function flushOfflineQueue(): void {
 	}
 }
 
+/** Discard any queued offline messages (e.g. on disconnect or project switch). */
+export function clearOfflineQueue(): void {
+	_offlineQueue = [];
+}
+
 // ─── Core send function ─────────────────────────────────────────────────────
 
 /**

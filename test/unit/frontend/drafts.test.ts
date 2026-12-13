@@ -41,9 +41,9 @@ describe("durable text drafts", () => {
 it("clears an accepted draft after leaving the chat while preserving newer edits", () => {
 	const key = draftKey("p", "late-acceptance");
 	saveDraft(key, "sent snapshot");
-	clearAcceptedDraft(key, "sent snapshot");
+	expect(clearAcceptedDraft(key, "sent snapshot")).toBe(true);
 	expect(loadDraft(key)).toBe("");
 	saveDraft(key, "a newer draft");
-	clearAcceptedDraft(key, "sent snapshot");
+	expect(clearAcceptedDraft(key, "sent snapshot")).toBe(false);
 	expect(loadDraft(key)).toBe("a newer draft");
 });

@@ -87,6 +87,7 @@
 	// only re-runs when actual content changes — not on every toggle.
 	$effect(() => {
 		const _len = chatState.messages.length;
+		const _streamVer = chatState.streamVersion;
 		const _permLen = permissionsState.pendingPermissions.length;
 		const _qLen = permissionsState.pendingQuestions.length;
 		const isActive = untrack(() => isProcessing());

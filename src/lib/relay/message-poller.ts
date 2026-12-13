@@ -466,6 +466,8 @@ export interface MessagePollerOptions {
 export type MessagePollerEvents = {
 	/** Emitted with synthesized streaming events from REST diff */
 	events: [messages: RelayMessage[]];
+	/** Emitted whenever an active poller stops (manual stop or IDLE_TIMEOUT_MS self-stop). */
+	stopped: [sessionId: string];
 };
 
 // ─── Poller ──────────────────────────────────────────────────────────────────
@@ -568,15 +570,20 @@ export class MessagePoller extends TrackedService<MessagePollerEvents> {
 
 	/** Stop polling and clear state. */
 	stopPolling(): void {
+		const prevSessionId = this.activeSessionId;
+		const wasActive = this.timer !== null || prevSessionId !== null;
 		if (this.timer) {
 			this.clearTrackedTimer(this.timer);
 			this.timer = null;
 		}
-		if (this.activeSessionId) {
-			this.log.info(`STOP session=${this.activeSessionId.slice(0, 12)}`);
+		if (prevSessionId) {
+			this.log.info(`STOP session=${prevSessionId.slice(0, 12)}`);
 		}
 		this.activeSessionId = null;
 		this.previousSnapshot = new Map();
+		if (wasActive && prevSessionId) {
+			this.emit("stopped", prevSessionId);
+		}
 	}
 
 	/** Whether we're actively polling a session. */

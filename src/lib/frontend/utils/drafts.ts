@@ -28,7 +28,13 @@ export function saveDraft(key: string, text: string): boolean {
 }
 
 /** Acceptance can arrive after navigation. Clear the accepted snapshot without
- * erasing newer text authored while the request was in flight. */
-export function clearAcceptedDraft(key: string, submittedText: string): void {
-	if (loadDraft(key) === submittedText) saveDraft(key, "");
+ * erasing newer text authored while the request was in flight. Returns true when
+ * the stored draft still matched the submitted snapshot and was cleared. */
+export function clearAcceptedDraft(
+	key: string,
+	submittedText: string,
+): boolean {
+	if (loadDraft(key) !== submittedText) return false;
+	saveDraft(key, "");
+	return true;
 }

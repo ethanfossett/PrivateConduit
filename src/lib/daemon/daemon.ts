@@ -332,31 +332,45 @@ export class Daemon {
 
 		this.instanceManager.setHealthChecker(
 			async (port: number, instance: OpenCodeInstance) => {
-				const healthUrl = `http://localhost:${port}/health`;
+				const configuredUrl =
+					this.instanceManager.getExternalUrl(instance.id) ??
+					`http://127.0.0.1:${port}`;
+				const baseUrl = configuredUrl.replace(/\/+$/, "");
+				const healthUrl = `${baseUrl}/api/location`;
 				const password =
 					instance.env?.["OPENCODE_SERVER_PASSWORD"] ??
 					(isLoopbackUrl(healthUrl) ? globalPassword : undefined);
-				if (!password) {
-					// No auth configured — bare health check
-					try {
-						const res = await fetch(healthUrl);
-						return res.ok;
-					} catch {
-						return false;
-					}
+				const headers: Record<string, string> = {};
+				if (password) {
+					const username =
+						instance.env?.["OPENCODE_SERVER_USERNAME"] ?? globalUsername;
+					const encoded = Buffer.from(`${username}:${password}`).toString(
+						"base64",
+					);
+					headers["Authorization"] = `Basic ${encoded}`;
 				}
-				const username =
-					instance.env?.["OPENCODE_SERVER_USERNAME"] ?? globalUsername;
-				const encoded = Buffer.from(`${username}:${password}`).toString(
-					"base64",
-				);
+				const initHeaders =
+					Object.keys(headers).length > 0 ? { headers } : undefined;
 				try {
 					const res = await fetch(healthUrl, {
-						headers: {
-							Authorization: `Basic ${encoded}`,
-						},
+						...initHeaders,
+						signal: AbortSignal.any([
+							this.tracker.signal,
+							AbortSignal.timeout(5_000),
+						]),
 					});
-					return res.ok;
+					if (res.ok) return true;
+					if (res.status === 404) {
+						const fallbackRes = await fetch(`${baseUrl}/health`, {
+							...initHeaders,
+							signal: AbortSignal.any([
+								this.tracker.signal,
+								AbortSignal.timeout(5_000),
+							]),
+						});
+						return fallbackRes.ok;
+					}
+					return false;
 				} catch {
 					return false;
 				}
@@ -929,11 +943,9 @@ export class Daemon {
 		this.instanceManager.on("status_changed", (instance: OpenCodeInstance) => {
 			if (instance.status !== "healthy") return;
 			for (const slug of this.registry.slugs()) {
-				// biome-ignore lint/style/noNonNullAssertion: safe — slug comes from registry.slugs()
-				const entry = this.registry.get(slug)!;
-				if (entry.status === "error") {
-					// Reset error state so next WS connection triggers a fresh relay attempt
-					this.registry.addWithoutRelay(entry.project, { silent: true });
+				// Reset error state so next WS connection triggers a fresh relay attempt
+				if (this.registry.resetError(slug)) {
+					this.log.info({ slug }, "Reset error-state project for lazy retry");
 				}
 			}
 		});
@@ -1319,11 +1331,12 @@ export class Daemon {
 			// Reset error-state projects so next WS connection can retry.
 			// Relays are started lazily, not eagerly.
 			for (const slug of this.registry.slugs()) {
-				// biome-ignore lint/style/noNonNullAssertion: safe — slug comes from registry.slugs()
-				const entry = this.registry.get(slug)!;
-				if (entry.status !== "error") continue;
-				this.registry.addWithoutRelay(entry.project, { silent: true });
-				discoveryLog.info({ slug }, "Reset error-state project for lazy retry");
+				if (this.registry.resetError(slug)) {
+					discoveryLog.info(
+						{ slug },
+						"Reset error-state project for lazy retry",
+					);
+				}
 			}
 
 			discoveryLog.info(
@@ -1835,11 +1848,14 @@ export class Daemon {
 			const url = this.resolveOpencodeUrl(entry.project.instanceId);
 			if (!url) continue;
 
+			const baseUrl = url.replace(/\/+$/, "");
 			const instanceId = entry.project.instanceId ?? "default";
 			const instance = this.instanceManager.getInstance(instanceId);
 			const password =
 				instance?.env?.["OPENCODE_SERVER_PASSWORD"] ??
-				process.env["OPENCODE_SERVER_PASSWORD"] ??
+				(isLoopbackUrl(baseUrl)
+					? process.env["OPENCODE_SERVER_PASSWORD"]
+					: undefined) ??
 				"";
 			const username =
 				instance?.env?.["OPENCODE_SERVER_USERNAME"] ??
@@ -1853,24 +1869,40 @@ export class Daemon {
 					`Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`;
 			}
 
-			fetch(`${url}/api/session?limit=10000`, { headers })
-				.then((res) => res.json())
-				.then((data: unknown) => {
-					// v2 list envelope: { data: [...], cursor }
-					const list = Array.isArray(data)
-						? data
-						: data &&
-								typeof data === "object" &&
-								Array.isArray((data as { data?: unknown }).data)
-							? (data as { data: unknown[] }).data
-							: undefined;
-					if (Array.isArray(list)) {
-						this.persistedSessionCounts.set(slug, list.length);
-					}
-				})
-				.catch(() => {
-					// Best-effort — relays will provide counts when ready
-				});
+			const signal = AbortSignal.any([
+				this.tracker.signal,
+				AbortSignal.timeout(10_000),
+			]);
+
+			this.tracker.track(
+				fetch(`${baseUrl}/api/session?limit=10000`, { headers, signal })
+					.then((res) => {
+						if (!res.ok) return undefined;
+						return res.json();
+					})
+					.then((data: unknown) => {
+						// v2 list envelope: { data: [...], cursor }
+						const list = Array.isArray(data)
+							? data
+							: data &&
+									typeof data === "object" &&
+									Array.isArray((data as { data?: unknown }).data)
+								? (data as { data: unknown[] }).data
+								: undefined;
+						if (Array.isArray(list)) {
+							this.persistedSessionCounts.set(slug, list.length);
+						}
+					})
+					.catch((err) => {
+						// Best-effort — relays will provide counts when ready
+						if (!this.shuttingDown && !this.tracker.signal.aborted) {
+							this.log.debug(
+								{ slug, error: formatErrorDetail(err) },
+								"Prefetch session count failed (non-fatal)",
+							);
+						}
+					}),
+			);
 		}
 	}
 

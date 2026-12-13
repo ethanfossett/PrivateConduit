@@ -67,6 +67,13 @@ export interface HistoryPage {
 	total?: number;
 }
 
+// ─── Constants ───────────────────────────────────────────────────────────────
+
+const SHARED_CLIENT_KEY = "__shared__";
+const MAX_CACHED_SESSION_TITLES = 5_000;
+const MAX_PAGINATION_CLIENTS = 128;
+const MAX_PAGINATION_SESSIONS_PER_CLIENT = 256;
+
 // ─── Session Manager ─────────────────────────────────────────────────────────
 
 export class SessionManager extends EventEmitter<SessionManagerEvents> {
@@ -117,12 +124,13 @@ export class SessionManager extends EventEmitter<SessionManagerEvents> {
 	private pendingQuestionCounts = new Map<string, number>();
 
 	/**
-	 * Cursor for paginated history loading. Maps sessionId → oldest message ID
-	 * from the last loaded page. Used by loadHistory(offset>0) to fetch the
-	 * next page of older messages via getMessagesPage({ before }).
-	 * Reset on session switch (when offset=0 is loaded for a new session).
+	 * Cursor for paginated history loading. Maps clientKey → (sessionId → oldest
+	 * message ID from the last loaded page). Used by loadHistory(offset>0) to
+	 * fetch the next page of older messages via getMessagesPage({ before }).
+	 * Bounded FIFO per client and per session so disconnected/idle clients
+	 * cannot grow memory without bound.
 	 */
-	private paginationCursors = new Map<string, string>();
+	private paginationCursors = new Map<string, Map<string, string>>();
 
 	constructor(options: SessionManagerOptions) {
 		super();
@@ -171,9 +179,23 @@ export class SessionManager extends EventEmitter<SessionManagerEvents> {
 		const clientOpts =
 			options?.roots !== undefined ? { roots: options.roots } : undefined;
 		const sessions = await this.client.listSessions(clientOpts);
-		this.cachedSessionTitles = new Map(
-			sessions.map((session) => [session.id, session.title ?? ""]),
-		);
+		if (options?.roots) {
+			// Upsert root titles without wiping cached subagent titles
+			for (const session of sessions) {
+				this.cachedSessionTitles.set(session.id, session.title ?? "");
+			}
+			while (this.cachedSessionTitles.size > MAX_CACHED_SESSION_TITLES) {
+				const oldestKey = this.cachedSessionTitles.keys().next().value;
+				if (oldestKey === undefined) break;
+				this.cachedSessionTitles.delete(oldestKey);
+			}
+		} else {
+			this.cachedSessionTitles = new Map(
+				sessions
+					.slice(0, MAX_CACHED_SESSION_TITLES)
+					.map((session) => [session.id, session.title ?? ""]),
+			);
+		}
 
 		// Track total session count from unfiltered fetches
 		if (!options?.roots) {
@@ -215,9 +237,16 @@ export class SessionManager extends EventEmitter<SessionManagerEvents> {
 	 * Clear the stored pagination cursor for a session.
 	 * Must be called after rewind/fork — those operations delete messages,
 	 * invalidating any cursor that pointed to a now-deleted message ID.
+	 * When `clientId` is omitted, clears `sessionId` across ALL clients.
 	 */
-	clearPaginationCursor(sessionId: string): void {
-		this.paginationCursors.delete(sessionId);
+	clearPaginationCursor(sessionId: string, clientId?: string): void {
+		if (clientId !== undefined) {
+			this.paginationCursors.get(clientId)?.delete(sessionId);
+			return;
+		}
+		for (const cursors of this.paginationCursors.values()) {
+			cursors.delete(sessionId);
+		}
 	}
 
 	/**
@@ -231,9 +260,63 @@ export class SessionManager extends EventEmitter<SessionManagerEvents> {
 	 * Only seeds if no cursor already exists (avoids overwriting a cursor
 	 * from a client that has already paginated further back).
 	 */
-	seedPaginationCursor(sessionId: string, messageId: string): void {
-		if (!this.paginationCursors.has(sessionId)) {
-			this.paginationCursors.set(sessionId, messageId);
+	seedPaginationCursor(
+		sessionId: string,
+		messageId: string,
+		clientId?: string,
+	): void {
+		const cursors = this.getClientCursorMap(clientId, true);
+		if (cursors && !cursors.has(sessionId)) {
+			this.setPaginationCursor(sessionId, messageId, clientId);
+		}
+	}
+
+	/**
+	 * Clean up all per-client state (pagination cursors + any in-flight search)
+	 * when a browser client disconnects.
+	 */
+	clearClientState(clientId: string): void {
+		this.paginationCursors.delete(clientId);
+		const controller = this.activeSearches.get(clientId);
+		if (controller) {
+			controller.abort();
+			this.activeSearches.delete(clientId);
+		}
+	}
+
+	private getClientCursorMap(
+		clientId?: string,
+		create = false,
+	): Map<string, string> | undefined {
+		const clientKey = clientId ?? SHARED_CLIENT_KEY;
+		let cursors = this.paginationCursors.get(clientKey);
+		if (!cursors && create) {
+			cursors = new Map<string, string>();
+			this.paginationCursors.set(clientKey, cursors);
+			while (this.paginationCursors.size > MAX_PAGINATION_CLIENTS) {
+				const oldestClient = this.paginationCursors.keys().next().value;
+				if (oldestClient === undefined) break;
+				this.paginationCursors.delete(oldestClient);
+			}
+		}
+		return cursors;
+	}
+
+	private setPaginationCursor(
+		sessionId: string,
+		messageId: string,
+		clientId?: string,
+	): void {
+		const cursors = this.getClientCursorMap(clientId, true);
+		if (!cursors) return;
+		if (cursors.has(sessionId)) {
+			cursors.delete(sessionId);
+		}
+		cursors.set(sessionId, messageId);
+		while (cursors.size > MAX_PAGINATION_SESSIONS_PER_CLIENT) {
+			const oldestSession = cursors.keys().next().value;
+			if (oldestSession === undefined) break;
+			cursors.delete(oldestSession);
 		}
 	}
 
@@ -248,9 +331,15 @@ export class SessionManager extends EventEmitter<SessionManagerEvents> {
 	 * This avoids fetching ALL messages (which can be 40MB+ for large sessions)
 	 * and prevents OOM when many project relays are loaded.
 	 */
-	async loadHistory(sessionId: string, offset = 0): Promise<HistoryPage> {
+	async loadHistory(
+		sessionId: string,
+		offset = 0,
+		clientId?: string,
+	): Promise<HistoryPage> {
 		const before =
-			offset > 0 ? this.paginationCursors.get(sessionId) : undefined;
+			offset > 0
+				? this.getClientCursorMap(clientId)?.get(sessionId)
+				: undefined;
 
 		// If caller wants an older page but we have no cursor, we can't paginate.
 		// This happens if the initial page was never loaded. Return empty.
@@ -276,7 +365,7 @@ export class SessionManager extends EventEmitter<SessionManagerEvents> {
 				this.log.warn(
 					`Pagination cursor failed for ${sessionId.slice(0, 12)} — falling back to full fetch`,
 				);
-				this.paginationCursors.delete(sessionId);
+				this.getClientCursorMap(clientId)?.delete(sessionId);
 
 				if (offset > 0) {
 					// Continuation request: cursor-based pagination failed.
@@ -298,7 +387,7 @@ export class SessionManager extends EventEmitter<SessionManagerEvents> {
 		// Track the oldest message ID for cursor-based "load more"
 		const oldest = page[0];
 		if (oldest) {
-			this.paginationCursors.set(sessionId, oldest.id);
+			this.setPaginationCursor(sessionId, oldest.id, clientId);
 		}
 
 		return {
@@ -351,8 +440,9 @@ export class SessionManager extends EventEmitter<SessionManagerEvents> {
 	async loadPreRenderedHistory(
 		sessionId: string,
 		offset?: number,
+		clientId?: string,
 	): Promise<HistoryPage> {
-		const page = await this.loadHistory(sessionId, offset);
+		const page = await this.loadHistory(sessionId, offset, clientId);
 		// Dynamic import avoids pulling jsdom/dompurify/marked into every
 		// module that imports session-manager (saves ~300-500ms at load time).
 		const { preRenderHistoryMessages } = await import(
@@ -406,13 +496,14 @@ export class SessionManager extends EventEmitter<SessionManagerEvents> {
 		await this.broadcastSessionList();
 	}
 
-	/** In-flight search controller — superseded searches are aborted. */
-	private activeSearch: AbortController | null = null;
+	/** In-flight search controllers keyed by clientKey — superseded searches are aborted per client. */
+	private activeSearches = new Map<string, AbortController>();
 
 	/**
 	 * Search sessions server-side (v2 `?search=`) and return a page of results
-	 * plus the pagination cursor. A newer call supersedes (aborts) any search
-	 * still in flight; the superseded call rejects with {@link SearchCancelledError}.
+	 * plus the pagination cursor. A newer call for the same client supersedes
+	 * (aborts) any search still in flight for that client; the superseded call
+	 * rejects with {@link SearchCancelledError}.
 	 */
 	async searchSessionsPage(
 		query: string,
@@ -421,15 +512,17 @@ export class SessionManager extends EventEmitter<SessionManagerEvents> {
 			cursor?: string;
 			limit?: number;
 			order?: SessionOrder;
+			clientId?: string;
 		},
 	): Promise<{
 		sessions: SessionInfo[];
 		cursor: { previous?: string | null; next?: string | null };
 	}> {
-		// Cancel any still-running search — the user has typed more.
-		this.activeSearch?.abort();
+		const clientKey = options?.clientId ?? SHARED_CLIENT_KEY;
+		// Cancel any still-running search for this client — the user has typed more.
+		this.activeSearches.get(clientKey)?.abort();
 		const controller = new AbortController();
-		this.activeSearch = controller;
+		this.activeSearches.set(clientKey, controller);
 		try {
 			const page = await this.client.listSessionsPage({
 				search: query,
@@ -453,14 +546,22 @@ export class SessionManager extends EventEmitter<SessionManagerEvents> {
 			if (controller.signal.aborted) throw new SearchCancelledError();
 			throw err;
 		} finally {
-			if (this.activeSearch === controller) this.activeSearch = null;
+			if (this.activeSearches.get(clientKey) === controller) {
+				this.activeSearches.delete(clientKey);
+			}
 		}
 	}
 
 	/** Search sessions by query (server-side). Returns the matching page. */
 	async searchSessions(
 		query: string,
-		options?: { roots?: boolean; cursor?: string; limit?: number },
+		options?: {
+			roots?: boolean;
+			cursor?: string;
+			limit?: number;
+			order?: SessionOrder;
+			clientId?: string;
+		},
 	): Promise<SessionInfo[]> {
 		return (await this.searchSessionsPage(query, options)).sessions;
 	}

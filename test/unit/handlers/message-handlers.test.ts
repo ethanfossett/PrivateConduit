@@ -984,7 +984,9 @@ describe("handleSearchSessions", () => {
 			cursor: { previous: null, next: "cur-2" },
 		});
 		await handleSearchSessions(deps, "client-1", { query: "test" });
-		expect(deps.sessionMgr.searchSessionsPage).toHaveBeenCalledWith("test", {});
+		expect(deps.sessionMgr.searchSessionsPage).toHaveBeenCalledWith("test", {
+			clientId: "client-1",
+		});
 		expect(deps.wsHandler.sendTo).toHaveBeenCalledWith(
 			"client-1",
 			expect.objectContaining({
@@ -1009,6 +1011,7 @@ describe("handleSearchSessions", () => {
 		expect(deps.sessionMgr.searchSessionsPage).toHaveBeenCalledWith("test", {
 			cursor: "cur-2",
 			limit: 10,
+			clientId: "client-1",
 		});
 		expect(deps.wsHandler.sendTo).toHaveBeenCalledWith(
 			"client-1",
@@ -1101,6 +1104,7 @@ describe("handleLoadMoreHistory", () => {
 		expect(deps.sessionMgr.loadPreRenderedHistory).toHaveBeenCalledWith(
 			"s2",
 			10,
+			"client-1",
 		);
 		expect(deps.wsHandler.sendTo).toHaveBeenCalledWith(
 			"client-1",
@@ -1115,6 +1119,7 @@ describe("handleLoadMoreHistory", () => {
 		expect(deps.sessionMgr.loadPreRenderedHistory).toHaveBeenCalledWith(
 			"session-1",
 			5,
+			"client-1",
 		);
 	});
 });

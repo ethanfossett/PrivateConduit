@@ -96,11 +96,13 @@ describe("session_lifecycle race: create→delete interleaving", () => {
 		// Let microtasks settle
 		await new Promise((r) => setTimeout(r, 0));
 
-		// startPolling must NOT be called — session was deleted during await
+		// startPolling must NOT be called — session was deleted during await,
+		// and translator state rebuilt during the race must be reset.
 		expect(deps.pollerManager.startPolling).not.toHaveBeenCalled();
+		expect(deps.translator.reset).toHaveBeenCalledTimes(3);
 	});
 
-	it("DOES call startPolling when no delete arrives during rebuild", async () => {
+	it("rebuilds translator history on created without starting poller on idle session", async () => {
 		const { deps, sessionMgr } = buildDeps({
 			getMessages: vi
 				.fn()
@@ -119,10 +121,12 @@ describe("session_lifecycle race: create→delete interleaving", () => {
 		// Let async handler resolve
 		await new Promise((r) => setTimeout(r, 0));
 
-		expect(deps.pollerManager.startPolling).toHaveBeenCalledWith(
+		expect(deps.translator.rebuildStateFromHistory).toHaveBeenCalledWith(
 			sid,
 			expect.any(Array),
 		);
+		// Monitoring reducer owns poller startup when busy without SSE
+		expect(deps.pollerManager.startPolling).not.toHaveBeenCalled();
 		expect(deps.pollerManager.stopPolling).not.toHaveBeenCalled();
 	});
 
@@ -177,7 +181,7 @@ describe("session_lifecycle race: create→delete interleaving", () => {
 			sessionId: sid,
 		});
 
-		// Resolve first rebuild (should be guarded — session was deleted)
+		// Resolve first rebuild (deleted flag was cleared by second create)
 		resolvers[0]?.(msgs);
 		await new Promise((r) => setTimeout(r, 0));
 
@@ -185,11 +189,12 @@ describe("session_lifecycle race: create→delete interleaving", () => {
 		resolvers[1]?.(msgs);
 		await new Promise((r) => setTimeout(r, 0));
 
-		// The second create should start polling
-		expect(deps.pollerManager.startPolling).toHaveBeenCalledWith(
+		// Translator was rebuilt for the recycled session, and no idle poller started
+		expect(deps.translator.rebuildStateFromHistory).toHaveBeenCalledWith(
 			sid,
 			expect.any(Array),
 		);
+		expect(deps.pollerManager.startPolling).not.toHaveBeenCalled();
 	});
 
 	it("cleans up monitoring state on session delete", async () => {

@@ -61,13 +61,39 @@ export class MessagePollerManager extends TrackedService<MessagePollerManagerEve
 
 	// ─── Polling lifecycle ────────────────────────────────────────────────
 
+	/** Unregister a child poller from the ServiceRegistry. */
+	private unregisterPoller(poller: MessagePoller): void {
+		this.serviceRegistry.unregister(poller);
+	}
+
+	/** Detach, optionally stop, and unregister a poller from the manager. */
+	private detachPoller(
+		sessionId: string,
+		poller: MessagePoller,
+		stop: boolean,
+	): void {
+		if (this.pollers.get(sessionId) === poller) {
+			this.pollers.delete(sessionId);
+		}
+		poller.removeAllListeners();
+		if (stop) {
+			poller.stopPolling();
+		}
+		this.unregisterPoller(poller);
+	}
+
 	/**
 	 * Start polling messages for a session.
-	 * No-op if already polling that session.
+	 * No-op if already actively polling that session.
 	 * Capacity gating is handled upstream by the monitoring reducer.
 	 */
 	startPolling(sessionId: string, seedMessages?: Message[]): void {
-		if (this.pollers.has(sessionId)) return;
+		const existing = this.pollers.get(sessionId);
+		if (existing) {
+			if (existing.isPolling()) return;
+			// Clean up stale/stopped zombie entry before creating a fresh poller
+			this.detachPoller(sessionId, existing, false);
+		}
 
 		const poller = new MessagePoller(this.serviceRegistry, {
 			client: this.client,
@@ -76,17 +102,18 @@ export class MessagePollerManager extends TrackedService<MessagePollerManagerEve
 			hasViewers: () => this.hasViewers(sessionId),
 		});
 		poller.on("events", (events) => this.emit("events", events, sessionId));
-		poller.startPolling(sessionId, seedMessages);
+		poller.on("stopped", () => {
+			this.detachPoller(sessionId, poller, false);
+		});
 		this.pollers.set(sessionId, poller);
+		poller.startPolling(sessionId, seedMessages);
 	}
 
 	/** Stop polling for a specific session. */
 	stopPolling(sessionId: string): void {
 		const poller = this.pollers.get(sessionId);
 		if (poller) {
-			poller.stopPolling();
-			poller.removeAllListeners();
-			this.pollers.delete(sessionId);
+			this.detachPoller(sessionId, poller, true);
 		}
 	}
 
@@ -95,8 +122,11 @@ export class MessagePollerManager extends TrackedService<MessagePollerManagerEve
 	 * @param sessionId If provided, checks that specific session. Otherwise checks if any poller is active.
 	 */
 	isPolling(sessionId?: string): boolean {
-		if (sessionId) return this.pollers.has(sessionId);
-		return this.pollers.size > 0;
+		if (sessionId) return Boolean(this.pollers.get(sessionId)?.isPolling());
+		for (const poller of this.pollers.values()) {
+			if (poller.isPolling()) return true;
+		}
+		return false;
 	}
 
 	/**
@@ -117,9 +147,8 @@ export class MessagePollerManager extends TrackedService<MessagePollerManagerEve
 
 	/** Stop all active pollers. */
 	stopAll(): void {
-		for (const [, poller] of this.pollers) {
-			poller.stopPolling();
-			poller.removeAllListeners();
+		for (const [sessionId, poller] of [...this.pollers.entries()]) {
+			this.detachPoller(sessionId, poller, true);
 		}
 		this.pollers.clear();
 	}

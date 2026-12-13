@@ -41,7 +41,11 @@ export {
 export { _resetRateLimit, wsSend, wsSendTyped } from "./ws-send.svelte.js";
 
 import { handleMessage } from "./ws-dispatch.js";
-import { flushOfflineQueue, setWsGetter } from "./ws-send.svelte.js";
+import {
+	clearOfflineQueue,
+	flushOfflineQueue,
+	setWsGetter,
+} from "./ws-send.svelte.js";
 
 const log = createFrontendLogger("ws");
 
@@ -49,6 +53,9 @@ const log = createFrontendLogger("ws");
 
 /** Max time to wait for onopen before force-closing and retrying. */
 const CONNECT_TIMEOUT_MS = 5_000;
+
+/** Max time to wait for a server response to a wake liveness probe before reconnecting. */
+export const LIVENESS_TIMEOUT_MS = 2_500;
 
 /** Initial reconnect delay (ms). */
 const RECONNECT_BASE_MS = 1_000;
@@ -61,8 +68,16 @@ const RECONNECT_MAX_MS = 10_000;
 let _ws: WebSocket | null = null;
 let _reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let _connectTimeout: ReturnType<typeof setTimeout> | null = null;
+let _livenessTimeout: ReturnType<typeof setTimeout> | null = null;
 let _reconnectDelay = RECONNECT_BASE_MS;
 let _removeRecoveryListeners: (() => void) | null = null;
+
+function clearLivenessTimeout(): void {
+	if (_livenessTimeout) {
+		clearTimeout(_livenessTimeout);
+		_livenessTimeout = null;
+	}
+}
 
 export const wsState = $state({
 	status: "" as ConnectionStatus,
@@ -139,16 +154,55 @@ function fetchRelayStatus(slug: string): void {
  * A non-blocking relay status fetch runs in parallel for UI display only.
  */
 export function connect(slug?: string): void {
-	if (_currentSlug !== slug) wsState.hasConnected = false;
+	if (_currentSlug !== slug) {
+		wsState.hasConnected = false;
+		clearOfflineQueue();
+	}
 	_currentSlug = slug;
-	_removeRecoveryListeners ??= installConnectionRecovery(() => {
+	_removeRecoveryListeners ??= installConnectionRecovery((reason) => {
 		// Coalesce pageshow/online/visibility events during the same recovery.
 		if (_ws?.readyState === WebSocket.CONNECTING) return;
-		_reconnectDelay = RECONNECT_BASE_MS;
-		connect(_currentSlug);
+		if (
+			!_ws ||
+			_ws.readyState === WebSocket.CLOSED ||
+			_ws.readyState === WebSocket.CLOSING
+		) {
+			_reconnectDelay = RECONNECT_BASE_MS;
+			connect(_currentSlug);
+			return;
+		}
+		if (_ws.readyState === WebSocket.OPEN) {
+			// Healthy socket preservation: keep open socket intact and probe
+			// liveness instead of tearing it down (avoids full session wipe).
+			const probedWs = _ws;
+			try {
+				probedWs.send(JSON.stringify({ type: "ping" }));
+			} catch {
+				clearLivenessTimeout();
+				_reconnectDelay = RECONNECT_BASE_MS;
+				connect(_currentSlug);
+				return;
+			}
+			if (!_livenessTimeout) {
+				wsDebugLog(
+					"liveness:probe",
+					wsState.status,
+					`reason=${reason ?? "unknown"}`,
+				);
+				_livenessTimeout = setTimeout(() => {
+					_livenessTimeout = null;
+					if (_ws === probedWs) {
+						log.warn("WebSocket liveness probe timed out, reconnecting");
+						wsDebugLog("liveness:timeout", wsState.status);
+						_reconnectDelay = RECONNECT_BASE_MS;
+						connect(_currentSlug);
+					}
+				}, LIVENESS_TIMEOUT_MS);
+			}
+		}
 	});
 
-	// Cancel any pending reconnect or connect timeout
+	// Cancel any pending reconnect, connect, or liveness timeout
 	if (_reconnectTimer) {
 		clearTimeout(_reconnectTimer);
 		_reconnectTimer = null;
@@ -157,6 +211,7 @@ export function connect(slug?: string): void {
 		clearTimeout(_connectTimeout);
 		_connectTimeout = null;
 	}
+	clearLivenessTimeout();
 
 	// Close existing socket cleanly — null out _ws first so the
 	// old socket's close handler won't trigger reconnect logic.
@@ -243,6 +298,7 @@ function doConnect(slug: string | undefined): void {
 			clearTimeout(_connectTimeout);
 			_connectTimeout = null;
 		}
+		clearLivenessTimeout();
 
 		setStatus("disconnected", "Disconnected");
 		wsDebugLog("ws:close", wsState.status);
@@ -268,6 +324,9 @@ function doConnect(slug: string | undefined): void {
 	ws.addEventListener("message", (event) => {
 		if (_ws !== ws) return;
 
+		// Any incoming frame proves the socket is alive — cancel wake probe timeout.
+		clearLivenessTimeout();
+
 		// Self-healing: if messages arrive but status isn't connected, fix it.
 		// Handles edge cases where onopen might be missed.
 		if (wsState.status !== "connected" && wsState.status !== "processing") {
@@ -290,6 +349,11 @@ function doConnect(slug: string | undefined): void {
 		} catch {
 			log.warn("Failed to parse message:", event.data);
 			wsDebugLogMessage(wsState.status);
+			return;
+		}
+
+		// Liveness probe echo from server — socket is healthy, no dispatch needed.
+		if ((msg as { type?: string }).type === "pong") {
 			return;
 		}
 
@@ -337,6 +401,8 @@ export function disconnect(): void {
 		clearTimeout(_connectTimeout);
 		_connectTimeout = null;
 	}
+	clearLivenessTimeout();
+	clearOfflineQueue();
 	if (_ws) {
 		const oldWs = _ws;
 		_ws = null;

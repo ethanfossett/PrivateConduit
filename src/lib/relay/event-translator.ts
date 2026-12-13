@@ -124,6 +124,8 @@ const _exhaustiveCheck: _AssertAllHandled = true;
 const SEEN_PARTS_MAX = 10_000;
 /** Number of oldest entries to evict when the cap is reached. */
 const SEEN_PARTS_EVICT_COUNT = 2_000;
+/** Maximum number of distinct sessions tracked concurrently before LRU eviction. */
+const MAX_TRACKED_SESSIONS = 256;
 
 /**
  * Tracked state for a single streamed part (tool / reasoning / text).
@@ -621,25 +623,50 @@ export function createTranslator(): Translator {
 	 */
 	const sessionTextDeltasSeen = new Map<string, Set<string>>();
 
+	function evictOldestSessionsIfNeeded(): void {
+		while (sessionParts.size > MAX_TRACKED_SESSIONS) {
+			const oldest = sessionParts.keys().next().value;
+			if (oldest === undefined) break;
+			sessionParts.delete(oldest);
+			sessionTextDeltasSeen.delete(oldest);
+		}
+		while (sessionTextDeltasSeen.size > MAX_TRACKED_SESSIONS) {
+			const oldest = sessionTextDeltasSeen.keys().next().value;
+			if (oldest === undefined) break;
+			sessionTextDeltasSeen.delete(oldest);
+			sessionParts.delete(oldest);
+		}
+	}
+
 	function getOrCreateSessionParts(
 		sessionId: string | undefined,
 	): Map<string, SeenPart> {
 		const key = sessionId ?? DEFAULT_SESSION;
 		let parts = sessionParts.get(key);
-		if (!parts) {
-			parts = new Map();
+		if (parts) {
+			// Refresh LRU position
+			sessionParts.delete(key);
 			sessionParts.set(key, parts);
+			return parts;
 		}
+		parts = new Map();
+		sessionParts.set(key, parts);
+		evictOldestSessionsIfNeeded();
 		return parts;
 	}
 
 	function getOrCreateTextDeltaSet(sessionId: string | undefined): Set<string> {
 		const key = sessionId ?? DEFAULT_SESSION;
 		let seen = sessionTextDeltasSeen.get(key);
-		if (!seen) {
-			seen = new Set();
+		if (seen) {
+			// Refresh LRU position
+			sessionTextDeltasSeen.delete(key);
 			sessionTextDeltasSeen.set(key, seen);
+			return seen;
 		}
+		seen = new Set();
+		sessionTextDeltasSeen.set(key, seen);
+		evictOldestSessionsIfNeeded();
 		return seen;
 	}
 
@@ -959,6 +986,7 @@ export function createTranslator(): Translator {
 						...(part.state?.status != null && { status: part.state.status }),
 						...(part.name != null && { name: part.name }),
 					});
+					evictOldestIfNeeded(parts);
 				}
 			}
 		},

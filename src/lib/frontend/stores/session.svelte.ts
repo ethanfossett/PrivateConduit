@@ -9,6 +9,7 @@ import type {
 } from "../types.js";
 import {
 	clearMessages,
+	clearSessionCaches,
 	restoreCachedMessages,
 	stashSessionMessages,
 } from "./chat.svelte.js";
@@ -408,6 +409,7 @@ export function switchToSession(
 /** Clear all session state (for project switch). */
 export function clearSessionState(): void {
 	resetSessionCreation(); // Cancel any in-flight creation (project switch safety)
+	clearSessionCaches(); // Prevent cross-project message cache & eventsHasMore leaks
 	sessionState.rootSessions = [];
 	sessionState.allSessions = [];
 	clearSearchResults();

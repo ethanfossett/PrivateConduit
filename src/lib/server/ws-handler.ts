@@ -284,17 +284,7 @@ export class WebSocketHandler extends TrackedService<WebSocketHandlerEvents> {
 
 		// Handle close
 		wsConn.on("close", () => {
-			this.clients.delete(clientId);
-			// Remove client from registry — returns the session they were viewing
-			// so the client_disconnected handler can access it.
-			const sessionId = this.registry.removeClient(clientId);
-			const newCount = this.tracker.removeClient(clientId);
-			this.emit("client_disconnected", {
-				clientId,
-				clientCount: newCount,
-				...(sessionId != null && { sessionId }),
-			});
-			this.broadcast(createClientCountMessage(newCount));
+			this.handleDisconnect(clientId);
 		});
 
 		// Handle errors
@@ -309,7 +299,27 @@ export class WebSocketHandler extends TrackedService<WebSocketHandlerEvents> {
 		});
 	}
 
+	/** Idempotent disconnect cleanup — ensures SessionRegistry & events fire at most once. */
+	private handleDisconnect(clientId: string): void {
+		if (!this.clients.delete(clientId)) return;
+		// Remove client from registry — returns the session they were viewing
+		// so the client_disconnected handler can access it.
+		const sessionId = this.registry.removeClient(clientId);
+		const newCount = this.tracker.removeClient(clientId);
+		this.emit("client_disconnected", {
+			clientId,
+			clientCount: newCount,
+			...(sessionId != null && { sessionId }),
+		});
+		this.broadcast(createClientCountMessage(newCount));
+	}
+
 	private onMessage(clientId: string, raw: RawData): void {
+		const wsConn = this.clients.get(clientId);
+		if (wsConn) {
+			(wsConn as WSType & { isAlive: boolean }).isAlive = true;
+		}
+
 		const str = raw.toString();
 		const parsed = parseIncomingMessage(str);
 
@@ -320,6 +330,14 @@ export class WebSocketHandler extends TrackedService<WebSocketHandlerEvents> {
 				code: "PARSE_ERROR",
 				message: "Could not parse message as JSON",
 			});
+			return;
+		}
+
+		// Application-level liveness probe (Carbon Tough Choice 1)
+		if (parsed.type === "ping") {
+			if (wsConn && wsConn.readyState === WS_OPEN) {
+				wsConn.send(JSON.stringify({ type: "pong" }));
+			}
 			return;
 		}
 
@@ -345,14 +363,11 @@ export class WebSocketHandler extends TrackedService<WebSocketHandlerEvents> {
 
 	private startHeartbeat(): void {
 		this.heartbeatTimer = this.repeating(() => {
-			for (const [clientId, wsConn] of this.clients) {
+			for (const [clientId, wsConn] of [...this.clients.entries()]) {
 				const aliveWs = wsConn as WSType & { isAlive: boolean };
 				if (!aliveWs.isAlive) {
-					// Dead connection — terminate
-					this.clients.delete(clientId);
-					const count = this.tracker.removeClient(clientId);
-					this.emit("client_disconnected", { clientId, clientCount: count });
-					this.broadcast(createClientCountMessage(count));
+					// Dead connection — clean up once (registry + tracker + event) and terminate
+					this.handleDisconnect(clientId);
 					wsConn.terminate();
 					continue;
 				}

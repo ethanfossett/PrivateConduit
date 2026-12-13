@@ -45,6 +45,9 @@ const API_PREFIX = "/api";
 /** Maximum file size returned by getFileContent (1 MiB). */
 export const MAX_FILE_READ_BYTES = 1024 * 1024;
 
+/** Maximum cached per-session synthetic system prompts (LRU cap). */
+export const MAX_INJECTED_SYSTEM_PROMPTS = 500;
+
 /** Encode a single URL path segment safely. */
 function enc(segment: string): string {
 	return encodeURIComponent(segment);
@@ -971,6 +974,7 @@ export class OpenCodeClient {
 
 	async deleteSession(sessionId: string): Promise<void> {
 		await this.delete(`/session/${enc(sessionId)}`);
+		this.injectedSystemPrompts.delete(sessionId);
 	}
 
 	async updateSession(
@@ -1095,12 +1099,15 @@ export class OpenCodeClient {
 		// history (mapMessage skips them) and persist in OpenCode's context, so
 		// only inject when the prompt actually changed.
 		if (prompt.system) {
-			if (this.injectedSystemPrompts.get(sessionId) !== prompt.system) {
+			if (this.injectedSystemPrompts.get(sessionId) === prompt.system) {
+				// Refresh LRU position on hit
+				this.recordInjectedSystemPrompt(sessionId, prompt.system);
+			} else {
 				await this.post(`/session/${enc(sessionId)}/synthetic`, {
 					text: prompt.system,
 					resume: false,
 				});
-				this.injectedSystemPrompts.set(sessionId, prompt.system);
+				this.recordInjectedSystemPrompt(sessionId, prompt.system);
 			}
 		} else {
 			this.injectedSystemPrompts.delete(sessionId);
@@ -1713,7 +1720,10 @@ export class OpenCodeClient {
 			.split("/")
 			.map(encodeURIComponent)
 			.join("/")}`;
-		const res = await fetch(url, { headers: this.headers });
+		const res = await fetch(url, {
+			headers: this.headers,
+			signal: AbortSignal.timeout(this.timeout),
+		});
 		if (!res.ok) {
 			throw new OpenCodeApiError(
 				`GET /api/fs/read/${safePath} failed with ${res.status}`,
@@ -1847,7 +1857,12 @@ export class OpenCodeClient {
 			"Content-Type": "application/octet-stream",
 			...this.getAuthHeaders(),
 		};
-		const res = await fetch(url, { method: "POST", headers, body: content });
+		const res = await fetch(url, {
+			method: "POST",
+			headers,
+			body: content,
+			signal: AbortSignal.timeout(this.timeout),
+		});
 		if (!res.ok) {
 			let responseBody: unknown;
 			try {
@@ -2193,6 +2208,18 @@ export class OpenCodeClient {
 	}
 
 	// ─── Internal HTTP methods ─────────────────────────────────────────────
+
+	private recordInjectedSystemPrompt(sessionId: string, prompt: string): void {
+		if (this.injectedSystemPrompts.has(sessionId)) {
+			this.injectedSystemPrompts.delete(sessionId);
+		}
+		this.injectedSystemPrompts.set(sessionId, prompt);
+		while (this.injectedSystemPrompts.size > MAX_INJECTED_SYSTEM_PROMPTS) {
+			const oldestKey = this.injectedSystemPrompts.keys().next().value;
+			if (oldestKey === undefined) break;
+			this.injectedSystemPrompts.delete(oldestKey);
+		}
+	}
 
 	private async request(
 		method: string,

@@ -54,8 +54,18 @@ export function wireSessionLifecycle(deps: SessionLifecycleWiringDeps): void {
 	});
 
 	// Track sessions deleted while a "created" handler is awaiting rebuild.
-	// Prevents startPolling() for sessions that were deleted during the async gap.
+	// Bounded FIFO so deleted session IDs never accumulate unboundedly.
+	const MAX_DELETED_SESSIONS = 256;
 	const deletedSessions = new Set<string>();
+	function recordDeletedSession(sid: string): void {
+		deletedSessions.delete(sid);
+		deletedSessions.add(sid);
+		while (deletedSessions.size > MAX_DELETED_SESSIONS) {
+			const oldest = deletedSessions.values().next().value;
+			if (oldest === undefined) break;
+			deletedSessions.delete(oldest);
+		}
+	}
 
 	sessionMgr.on("session_lifecycle", async (ev) => {
 		const sid = ev.sessionId;
@@ -63,7 +73,7 @@ export function wireSessionLifecycle(deps: SessionLifecycleWiringDeps): void {
 
 		if (ev.type === "created") {
 			deletedSessions.delete(sid); // clear stale flag from recycled IDs
-			const existingMessages = await rebuildTranslatorFromHistory(
+			await rebuildTranslatorFromHistory(
 				translator,
 				(id) => client.getMessages(id),
 				sid,
@@ -72,22 +82,18 @@ export function wireSessionLifecycle(deps: SessionLifecycleWiringDeps): void {
 
 			if (deletedSessions.has(sid)) {
 				sessionLog.debug(
-					`Skipping poller start for ${sid.slice(0, 12)} — deleted during init`,
+					`Cleaning up rebuilt translator for ${sid.slice(0, 12)} — deleted during init`,
 				);
+				translator.reset(sid);
 				deletedSessions.delete(sid); // clean up — only needed for the await window
 				return;
 			}
-
-			if (existingMessages) {
-				pollerManager.startPolling(sid, existingMessages);
-			} else {
-				sessionLog.debug(
-					`Skipping poller start for ${sid.slice(0, 12)} — no seed messages`,
-				);
-			}
+			// Do not start a MessagePoller on idle newly-created sessions;
+			// monitoring-reducer.ts owns poller startup if/when the session becomes
+			// busy without SSE coverage.
 		} else {
 			// deleted — mark for guard, then clean up poller, activity, SSE tracker, and monitoring state
-			deletedSessions.add(sid);
+			recordDeletedSession(sid);
 			pollerManager.stopPolling(sid);
 			statusPoller.clearMessageActivity(sid);
 			sseTracker.remove(sid);

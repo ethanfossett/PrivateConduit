@@ -1,4 +1,9 @@
 import { NODECODE_MODEL_ID } from "../nodecode.js";
+import {
+	createSSEParser,
+	type SSEFrame,
+	SSEFrameTooLargeError,
+} from "../sse-parser.js";
 
 import type { ChatReasoning } from "./types.js";
 
@@ -84,12 +89,8 @@ export async function streamNodeCode(
 		}
 		reader = response.body.getReader();
 		const decoder = new TextDecoder();
-		let buffer = "";
 		let reply = "";
-		let seenText = false;
-		let eventName = "";
-		let dataLines: string[] = [];
-		let dataBytes = 0;
+		let completedReply: string | undefined;
 
 		const unreadableError = () =>
 			new ChatStreamError(
@@ -105,17 +106,10 @@ export async function streamNodeCode(
 					: `${backend} reported a stream error.`,
 			);
 
-		const dispatchEvent = (): string | undefined => {
-			const currentEvent = eventName;
-			eventName = "";
-			if (dataLines.length === 0) return undefined;
-			const data = dataLines.join("\n");
-			dataLines = [];
-			dataBytes = 0;
-
-			if (currentEvent === "error") throw streamError();
-			if (!data) return undefined;
-			if (data === "[DONE]") {
+		const handleFrame = (frame: SSEFrame): string | undefined => {
+			if (frame.event === "error") throw streamError();
+			if (!frame.data) return undefined;
+			if (frame.data === "[DONE]") {
 				if (!reply.trim())
 					throw new ChatStreamError(`${backend} returned no answer text.`);
 				return reply;
@@ -123,7 +117,7 @@ export async function streamNodeCode(
 
 			let parsed: unknown;
 			try {
-				parsed = JSON.parse(data);
+				parsed = JSON.parse(frame.data);
 			} catch {
 				throw unreadableError();
 			}
@@ -182,39 +176,17 @@ export async function streamNodeCode(
 			return undefined;
 		};
 
-		const processLine = (line: string): string | undefined => {
-			if (Buffer.byteLength(line) > MAX_FRAME_BYTES) {
-				throw new ChatStreamError(
-					`${backend} sent an oversized response frame.`,
-				);
-			}
-			if (line === "") return dispatchEvent();
-			if (line.startsWith(":")) return undefined;
-			const colon = line.indexOf(":");
-			const field = colon === -1 ? line : line.slice(0, colon);
-			const rawValue = colon === -1 ? "" : line.slice(colon + 1);
-			const value = rawValue.startsWith(" ") ? rawValue.slice(1) : rawValue;
-			if (field === "data") {
-				dataBytes += Buffer.byteLength(value) + (dataLines.length > 0 ? 1 : 0);
-				if (dataBytes > MAX_FRAME_BYTES) {
-					throw new ChatStreamError(
-						`${backend} sent an oversized response frame.`,
-					);
+		const parser = createSSEParser({
+			maxFrameBytes: MAX_FRAME_BYTES,
+			onFrame(frame) {
+				if (completedReply !== undefined) return;
+				const finished = handleFrame(frame);
+				if (finished !== undefined) {
+					completedReply = finished;
+					parser.reset();
 				}
-				dataLines.push(value);
-			} else if (field === "event") {
-				eventName = value;
-			}
-			return undefined;
-		};
-
-		const findLineEnd = (text: string): number => {
-			const cr = text.indexOf("\r");
-			const lf = text.indexOf("\n");
-			if (cr === -1) return lf;
-			if (lf === -1) return cr;
-			return Math.min(cr, lf);
-		};
+			},
+		});
 
 		for (;;) {
 			deadline(
@@ -222,46 +194,18 @@ export async function streamNodeCode(
 				`${backend} stopped sending updates. Any text received is shown below.`,
 			);
 			const chunk = await reader.read();
-			let decoded = chunk.done
+			const decoded = chunk.done
 				? decoder.decode()
 				: decoder.decode(chunk.value, { stream: true });
-			if (!seenText && decoded.length > 0) {
-				seenText = true;
-				if (decoded.startsWith("\uFEFF")) decoded = decoded.slice(1);
+			if (decoded.length > 0) {
+				parser.feed(decoded);
+				if (completedReply !== undefined) return completedReply;
 			}
-			buffer += decoded;
-
-			let end = findLineEnd(buffer);
-			while (end >= 0) {
-				const ch = buffer[end];
-				if (ch === "\r" && end === buffer.length - 1 && !chunk.done) {
-					break;
-				}
-				const line = buffer.slice(0, end);
-				const advance =
-					ch === "\r" && buffer[end + 1] === "\n" ? end + 2 : end + 1;
-				buffer = buffer.slice(advance);
-				const finished = processLine(line);
-				if (finished !== undefined) return finished;
-				end = findLineEnd(buffer);
-			}
-
 			if (chunk.done) {
-				if (buffer.length > 0) {
-					const tail = buffer;
-					buffer = "";
-					const finished = processLine(tail);
-					if (finished !== undefined) return finished;
-				}
-				const finished = dispatchEvent();
-				if (finished !== undefined) return finished;
+				parser.end();
+				if (completedReply !== undefined) return completedReply;
 				throw new ChatStreamError(
 					`${backend} disconnected before finishing. Any text received is shown below.`,
-				);
-			}
-			if (Buffer.byteLength(buffer) > MAX_FRAME_BYTES) {
-				throw new ChatStreamError(
-					`${backend} sent an oversized response frame.`,
 				);
 			}
 		}
@@ -273,6 +217,9 @@ export async function streamNodeCode(
 			throw new ChatStreamError(
 				`${backend} did not finish in time. Any text received is shown below.`,
 			);
+		if (error instanceof SSEFrameTooLargeError) {
+			throw new ChatStreamError(`${backend} sent an oversized response frame.`);
+		}
 		if (error instanceof ChatStreamError) throw error;
 		throw new ChatStreamError(
 			`Could not read the ${backend} response. Any text received is shown below.`,

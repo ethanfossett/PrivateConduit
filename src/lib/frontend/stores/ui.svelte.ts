@@ -98,12 +98,20 @@ export function getContextColor(): string {
 
 export function collapseSidebar(): void {
 	uiState.sidebarCollapsed = true;
-	localStorage.setItem(SIDEBAR_STORAGE_KEY, "true");
+	try {
+		localStorage.setItem(SIDEBAR_STORAGE_KEY, "true");
+	} catch {
+		/* ignore */
+	}
 }
 
 export function expandSidebar(): void {
 	uiState.sidebarCollapsed = false;
-	localStorage.setItem(SIDEBAR_STORAGE_KEY, "false");
+	try {
+		localStorage.setItem(SIDEBAR_STORAGE_KEY, "false");
+	} catch {
+		/* ignore */
+	}
 }
 
 export function toggleSidebar(): void {
@@ -187,6 +195,10 @@ export function confirm(
 	text: string,
 	actionLabel = "Confirm",
 ): Promise<boolean> {
+	if (uiState.confirmDialog) {
+		uiState.confirmDialog.resolve(false);
+		uiState.confirmDialog = null;
+	}
 	return new Promise((resolve) => {
 		uiState.confirmDialog = { text, actionLabel, resolve };
 	});
@@ -323,6 +335,10 @@ export function setClientCount(count: number): void {
 
 /** Reset transient per-session UI state (for project switch). */
 export function resetProjectUI(): void {
+	if (uiState.confirmDialog) {
+		uiState.confirmDialog.resolve(false);
+		uiState.confirmDialog = null;
+	}
 	uiState.rewindActive = false;
 	uiState.rewindSelectedUuid = null;
 	uiState.planMode = false;

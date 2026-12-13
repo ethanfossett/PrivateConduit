@@ -41,17 +41,14 @@ export function createScrollController(
 		return "following";
 	}
 
-	function scrollToBottom(): void {
-		if (!container) return;
-		programmaticScrollCount++;
-		container.scrollTop = container.scrollHeight;
+	function scheduleProgrammaticReset(): void {
 		// Safety reset: setTimeout(0) fires in the NEXT task, which is after
 		// the current rendering cycle (scroll events + rAF). This means:
-		//   scrollToBottom() → scroll events fire → rAF fires → setTimeout fires
+		//   programmatic scroll → scroll events fire → rAF fires → setTimeout fires
 		// By the time the timer fires, all scroll events from this
-		// scrollToBottom() call have been processed and have consumed their
+		// programmatic scroll have been processed and have consumed their
 		// counter slots. The reset cleans up any unconsumed slots (e.g. when
-		// scrollToBottom() didn't change position and no event fired).
+		// scrollTop didn't change position and no event fired).
 		// Unlike rAF, setTimeout(0) won't fire BETWEEN scroll events, so
 		// it can't zero the counter while events are still pending.
 		if (!resetTimerScheduled) {
@@ -61,6 +58,13 @@ export function createScrollController(
 				resetTimerScheduled = false;
 			}, 0);
 		}
+	}
+
+	function scrollToBottom(): void {
+		if (!container) return;
+		programmaticScrollCount++;
+		container.scrollTop = container.scrollHeight;
+		scheduleProgrammaticReset();
 	}
 
 	function startSettle(): void {
@@ -199,6 +203,8 @@ export function createScrollController(
 			requestAnimationFrame(() => {
 				if (!container) return;
 				const newScrollHeight = container.scrollHeight;
+				programmaticScrollCount++;
+				scheduleProgrammaticReset();
 				container.scrollTop =
 					prevScrollTop + (newScrollHeight - prevScrollHeight);
 			});

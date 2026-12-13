@@ -57,12 +57,17 @@ export interface SessionSwitchDeps {
 		loadPreRenderedHistory(
 			sessionId: string,
 			offset?: number,
+			clientId?: string,
 		): Promise<{
 			messages: HistoryMessage[];
 			hasMore: boolean;
 			total?: number;
 		}>;
-		seedPaginationCursor(sessionId: string, messageId: string): void;
+		seedPaginationCursor(
+			sessionId: string,
+			messageId: string,
+			clientId?: string,
+		): void;
 		getLastMessageAtMap?(): ReadonlyMap<string, number>;
 	};
 	readonly wsHandler: {
@@ -281,7 +286,13 @@ export async function resolveSessionHistory(
 		SessionSwitchDeps,
 		"messageCache" | "sessionMgr" | "log" | "forkMeta" | "statusPoller"
 	>,
+	clientId?: string,
 ): Promise<SessionHistorySource> {
+	const loadHistory = () =>
+		clientId !== undefined
+			? deps.sessionMgr.loadPreRenderedHistory(sessionId, undefined, clientId)
+			: deps.sessionMgr.loadPreRenderedHistory(sessionId);
+
 	const events = await deps.messageCache.getEvents(sessionId);
 	const classification = classifyHistorySource(events);
 
@@ -306,7 +317,7 @@ export async function resolveSessionHistory(
 				`Session ${sessionId.slice(0, 16)}: cache incomplete (head=${cacheHeadComplete}, content=${!cacheContentIncomplete}, tail=${cacheTailComplete}, processing=${processing}) — using REST`,
 			);
 			try {
-				const history = await deps.sessionMgr.loadPreRenderedHistory(sessionId);
+				const history = await loadHistory();
 				const freshUpdatedAt = deps.sessionMgr
 					.getLastMessageAtMap?.()
 					?.get(sessionId);
@@ -330,7 +341,7 @@ export async function resolveSessionHistory(
 				`Fork session ${sessionId.slice(0, 16)}: SSE cache has ${events.length} events but lacks inherited messages — using REST`,
 			);
 			try {
-				const history = await deps.sessionMgr.loadPreRenderedHistory(sessionId);
+				const history = await loadHistory();
 				return { kind: "rest-history", history };
 			} catch (err) {
 				deps.log.warn(
@@ -362,7 +373,7 @@ export async function resolveSessionHistory(
 				`Session ${sessionId.slice(0, 16)}: cache stale (cached updatedAt ${cachedUpdatedAt}, fresh ${freshUpdatedAt}) — using REST`,
 			);
 			try {
-				const history = await deps.sessionMgr.loadPreRenderedHistory(sessionId);
+				const history = await loadHistory();
 				// Update stored timestamp so subsequent switches to this session
 				// don't re-detect staleness and re-fetch REST.
 				deps.messageCache.setOpenCodeUpdatedAt?.(sessionId, freshUpdatedAt);
@@ -396,7 +407,7 @@ export async function resolveSessionHistory(
 	}
 
 	try {
-		const history = await deps.sessionMgr.loadPreRenderedHistory(sessionId);
+		const history = await loadHistory();
 		return { kind: "rest-history", history };
 	} catch (err) {
 		deps.log.warn(
@@ -428,7 +439,7 @@ export async function switchClientToSession(
 	// Resolve history source — cache-first, paginated REST fallback, no full-fetch
 	const source: SessionHistorySource = options?.skipHistory
 		? { kind: "empty" }
-		: await resolveSessionHistory(sessionId, deps);
+		: await resolveSessionHistory(sessionId, deps, clientId);
 
 	// Patch missing done event for idle sessions served from cache
 	const patchedSource = patchMissingDone(source, deps.statusPoller, sessionId);
@@ -438,7 +449,7 @@ export async function switchClientToSession(
 	if (patchedSource.kind === "cached-events" && patchedSource.hasMore) {
 		const oldestMsgId = extractOldestMessageId(patchedSource.events);
 		if (oldestMsgId) {
-			deps.sessionMgr.seedPaginationCursor(sessionId, oldestMsgId);
+			deps.sessionMgr.seedPaginationCursor(sessionId, oldestMsgId, clientId);
 		}
 	}
 
@@ -450,20 +461,11 @@ export async function switchClientToSession(
 	});
 	deps.wsHandler.sendTo(clientId, message);
 
-	// Send processing status
+	// Send processing status (poller lifecycle is owned exclusively by
+	// monitoring-reducer.ts when statusPoller detects busy without SSE).
 	deps.wsHandler.sendTo(clientId, {
 		type: "status",
 		status: deps.statusPoller?.isProcessing(sessionId) ? "processing" : "idle",
 		sessionId,
 	});
-
-	// Start poller without seeding — the poller will self-seed on first poll.
-	// Avoids a full getMessages() fetch that can OOM on large sessions.
-	if (
-		!options?.skipPollerSeed &&
-		deps.pollerManager &&
-		!deps.pollerManager.isPolling(sessionId)
-	) {
-		deps.pollerManager.startPolling(sessionId);
-	}
 }
