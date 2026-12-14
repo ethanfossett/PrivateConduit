@@ -1,7 +1,7 @@
 // ─── UI Store ────────────────────────────────────────────────────────────────
-// Global UI state: sidebar, modals, toasts, scroll, rewind, plan mode, banners.
+// Global UI state: sidebar, modals, toasts, scroll, banners.
 
-import type { BannerConfig, PanelId, Toast, ToastVariant } from "../types.js";
+import type { BannerConfig, Toast, ToastVariant } from "../types.js";
 import { generateUuid } from "../utils/format.js";
 
 // ─── Constants ──────────────────────────────────────────────────────────────
@@ -49,23 +49,8 @@ export const uiState = $state({
 		resolve: (result: boolean) => void;
 	} | null,
 
-	// Info panels
-	openPanels: new Set<PanelId>(),
-
 	// Banners
 	banners: [] as BannerConfig[],
-
-	// Rewind mode
-	rewindActive: false,
-	rewindSelectedUuid: null as string | null,
-
-	// Plan mode
-	planMode: false,
-	planContent: null as string | null,
-	planApproval: null as {
-		onApprove: () => void;
-		onReject: () => void;
-	} | null,
 
 	// Image lightbox
 	lightboxSrc: null as string | null,
@@ -211,30 +196,6 @@ export function resolveConfirm(result: boolean): void {
 	}
 }
 
-// ─── Info panel actions ─────────────────────────────────────────────────────
-
-export function openPanel(id: PanelId): void {
-	uiState.openPanels = new Set([...uiState.openPanels, id]);
-}
-
-export function closePanel(id: PanelId): void {
-	const next = new Set(uiState.openPanels);
-	next.delete(id);
-	uiState.openPanels = next;
-}
-
-export function closeAllPanels(): void {
-	uiState.openPanels = new Set();
-}
-
-export function togglePanel(id: PanelId): void {
-	if (uiState.openPanels.has(id)) {
-		closePanel(id);
-	} else {
-		openPanel(id);
-	}
-}
-
 // ─── Banner actions ─────────────────────────────────────────────────────────
 
 export function showBanner(config: BannerConfig): void {
@@ -245,45 +206,6 @@ export function showBanner(config: BannerConfig): void {
 
 export function removeBanner(id: string): void {
 	uiState.banners = uiState.banners.filter((b) => b.id !== id);
-}
-
-// ─── Rewind actions ─────────────────────────────────────────────────────────
-
-export function enterRewindMode(): void {
-	uiState.rewindActive = true;
-	uiState.rewindSelectedUuid = null;
-}
-
-export function exitRewindMode(): void {
-	uiState.rewindActive = false;
-	uiState.rewindSelectedUuid = null;
-}
-
-export function selectRewindMessage(uuid: string | null): void {
-	uiState.rewindSelectedUuid = uuid;
-}
-
-// ─── Plan mode actions ──────────────────────────────────────────────────────
-
-export function enterPlanMode(): void {
-	uiState.planMode = true;
-}
-
-export function exitPlanMode(): void {
-	uiState.planMode = false;
-	uiState.planContent = null;
-	uiState.planApproval = null;
-}
-
-export function setPlanContent(content: string): void {
-	uiState.planContent = content;
-}
-
-export function setPlanApproval(
-	onApprove: () => void,
-	onReject: () => void,
-): void {
-	uiState.planApproval = { onApprove, onReject };
 }
 
 // ─── Lightbox actions ───────────────────────────────────────────────────────
@@ -339,17 +261,11 @@ export function resetProjectUI(): void {
 		uiState.confirmDialog.resolve(false);
 		uiState.confirmDialog = null;
 	}
-	uiState.rewindActive = false;
-	uiState.rewindSelectedUuid = null;
-	uiState.planMode = false;
-	uiState.planContent = null;
-	uiState.planApproval = null;
 	uiState.lightboxSrc = null;
 	uiState.contextPercent = 0;
 	uiState.sidebarPanel = "sessions";
 	uiState.fileViewerOpen = false;
 	uiState.fileViewerPath = null;
-	uiState.openPanels = new Set();
 	uiState.banners = [];
 	// Close mobile sidebar overlay so the app isn't blocked after project switch.
 	uiState.mobileSidebarOpen = false;

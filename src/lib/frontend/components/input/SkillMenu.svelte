@@ -19,14 +19,14 @@
 		type="button"
 		aria-label="Skills"
 		title="Activate a skill"
-		class="w-8 h-8 rounded-[10px] bg-transparent border border-border text-text-muted cursor-pointer flex items-center justify-center transition-[background,color] duration-150 touch-manipulation active:opacity-70 hover:text-text"
+		class="w-8 h-8 max-md:min-h-[44px] max-md:min-w-[44px] rounded-[10px] bg-transparent border border-border text-text-muted cursor-pointer flex items-center justify-center transition-[background,color] duration-150 touch-manipulation active:opacity-70 hover:text-text"
 		onclick={onToggle}
 	>
 		<Icon name="sparkles" size={15} />
 	</button>
 	<div
 		id="skill-menu"
-		class="absolute bottom-[calc(100%+8px)] left-0 min-w-[220px] max-w-[340px] max-h-[320px] overflow-y-auto bg-bg-surface border border-border rounded-[10px] p-1 shadow-[0_-4px_24px_rgba(var(--shadow-rgb),0.4)] z-20"
+		class="absolute bottom-[calc(100%+8px)] left-0 min-w-[220px] w-[min(340px,calc(100vw-1.5rem))] max-w-[calc(100vw-1.5rem)] max-h-[320px] overflow-y-auto bg-bg-surface border border-border rounded-[10px] p-1 shadow-[0_-4px_24px_rgba(var(--shadow-rgb),0.4)] z-20"
 		class:hidden={!open}
 	>
 		{#if skills.length === 0}

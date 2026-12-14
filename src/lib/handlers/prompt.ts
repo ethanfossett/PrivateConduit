@@ -8,6 +8,9 @@ import { resolveSession } from "./resolve-session.js";
 import { withSubmissionReceipt } from "./submission.js";
 import type { HandlerDeps, PromptOptions } from "./types.js";
 
+const READ_ONLY_SYSTEM_GUARDRAIL =
+	"\n\n[CONDUIT READ-ONLY / PLAN MODE: Inspect, read, search, and plan only. Do NOT modify, write, or delete files or execute mutating shell commands.]";
+
 // ─── Per-session input draft store ──────────────────────────────────────────
 // Stores the last input_sync text per session so that newly connecting clients
 // (e.g. opening on a different device) receive the current draft.
@@ -132,8 +135,15 @@ async function sendPrompt(
 		loadRelaySettings(deps.config.configDir).sessionVariants?.[activeId] ??
 		deps.overrides.getVariant(activeId);
 	if (variant) prompt.variant = variant;
-	const systemPrompt = deps.overrides.getSystemPrompt(activeId);
-	if (systemPrompt) prompt.system = systemPrompt;
+	const systemPrompt = deps.overrides.getSystemPrompt?.(activeId);
+	const readOnly = deps.overrides.isReadOnly?.(activeId) ?? false;
+	if (systemPrompt && readOnly) {
+		prompt.system = `${systemPrompt}${READ_ONLY_SYSTEM_GUARDRAIL}`;
+	} else if (systemPrompt) {
+		prompt.system = systemPrompt;
+	} else if (readOnly) {
+		prompt.system = READ_ONLY_SYSTEM_GUARDRAIL.trimStart();
+	}
 
 	deps.wsHandler.sendToSession(activeId, {
 		type: "status",

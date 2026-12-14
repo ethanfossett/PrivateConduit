@@ -95,3 +95,35 @@ export async function handleSwitchAgent(
 		);
 	}
 }
+
+export async function handleSetReadOnly(
+	deps: HandlerDeps,
+	clientId: string,
+	payload: PayloadMap["set_read_only"],
+): Promise<void> {
+	const { enabled, sessionId: payloadSessionId } = payload;
+	const sessionId =
+		payloadSessionId ?? deps.wsHandler.getClientSession(clientId);
+	if (!sessionId) {
+		deps.log.warn(
+			`client=${clientId} set_read_only with no session — ignoring`,
+		);
+		return;
+	}
+
+	deps.overrides.setReadOnly(sessionId, enabled);
+	saveRelaySettings(
+		{ sessionReadOnly: { [sessionId]: enabled } },
+		deps.config.configDir,
+	);
+	const msg = {
+		type: "read_only_info" as const,
+		enabled,
+		sessionId,
+	};
+	deps.wsHandler.sendTo(clientId, msg);
+	deps.wsHandler.sendToSession(sessionId, msg);
+	deps.log.info(
+		`client=${clientId} session=${sessionId} Read-Only mode ${enabled ? "enabled" : "disabled"}`,
+	);
+}

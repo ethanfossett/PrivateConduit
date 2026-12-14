@@ -68,14 +68,6 @@ vi.mock(
 	"../../../src/lib/frontend/components/overlays/SettingsPanel.svelte",
 	emptyComponent,
 );
-vi.mock(
-	"../../../src/lib/frontend/components/overlays/InfoPanels.svelte",
-	emptyComponent,
-);
-vi.mock(
-	"../../../src/lib/frontend/components/overlays/RewindBanner.svelte",
-	emptyComponent,
-);
 
 // Feature components
 vi.mock(
@@ -84,10 +76,6 @@ vi.mock(
 );
 vi.mock(
 	"../../../src/lib/frontend/components/terminal/TerminalPanel.svelte",
-	emptyComponent,
-);
-vi.mock(
-	"../../../src/lib/frontend/components/chat/PlanMode.svelte",
 	emptyComponent,
 );
 vi.mock(
@@ -173,7 +161,6 @@ vi.mock("../../../src/lib/frontend/stores/ui.svelte.js", () => ({
 	uiState: {
 		sidebarCollapsed: false,
 		sidebarWidth: 256,
-		rewindActive: false,
 		fileViewerOpen: false,
 		fileViewerWidth: 400,
 	},

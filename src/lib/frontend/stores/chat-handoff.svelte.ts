@@ -52,3 +52,52 @@ export function completeChatHandoff(
 	saveDraft(key, pending.text);
 	clearChatHandoff();
 }
+
+// ─── Code → Chat Handoff ────────────────────────────────────────────────────
+
+export interface CodeToChatHandoff {
+	text: string;
+	sourceProject?: string | null;
+	sourceSessionId?: string;
+}
+
+const CODE_TO_CHAT_MAX_CHARS = 12_000;
+const HANDOFF_EXPIRY_MS = 10 * 60_000;
+
+export const codeToChatHandoff = $state<{ pending: CodeToChatHandoff | null }>({
+	pending: null,
+});
+
+let codeToChatExpiration: ReturnType<typeof setTimeout> | undefined;
+
+export function clearCodeToChatHandoff(): void {
+	clearTimeout(codeToChatExpiration);
+	codeToChatExpiration = undefined;
+	codeToChatHandoff.pending = null;
+}
+
+export function stageCodeToChatHandoff(
+	text: string,
+	meta?: { sourceProject?: string | null; sourceSessionId?: string },
+): void {
+	clearCodeToChatHandoff();
+	const trimmed = text.trim().slice(0, CODE_TO_CHAT_MAX_CHARS);
+	if (!trimmed) return;
+	codeToChatHandoff.pending = {
+		text: trimmed,
+		...(meta?.sourceProject !== undefined && {
+			sourceProject: meta.sourceProject,
+		}),
+		...(meta?.sourceSessionId !== undefined && {
+			sourceSessionId: meta.sourceSessionId,
+		}),
+	};
+	codeToChatExpiration = setTimeout(clearCodeToChatHandoff, HANDOFF_EXPIRY_MS);
+}
+
+export function consumeCodeToChatHandoff(): CodeToChatHandoff | null {
+	const pending = codeToChatHandoff.pending;
+	if (!pending) return null;
+	clearCodeToChatHandoff();
+	return pending;
+}

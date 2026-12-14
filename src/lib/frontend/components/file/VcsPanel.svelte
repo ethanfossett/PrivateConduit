@@ -170,7 +170,10 @@
 		class="fixed top-0 right-0 z-[151] h-dvh w-full max-w-[520px] flex flex-col bg-bg-alt border-l border-border shadow-[0_0_24px_rgba(var(--shadow-rgb),0.4)]"
 	>
 		<!-- Header -->
-		<div class="flex items-center gap-2 px-4 py-2.5 border-b border-border-subtle shrink-0 min-h-[44px]">
+		<div
+			class="flex items-center gap-2 px-4 py-2.5 border-b border-border-subtle shrink-0 min-h-[44px]"
+			style="padding-top: calc(env(safe-area-inset-top, 0px) + 0.625rem); padding-left: calc(env(safe-area-inset-left, 0px) + 1rem); padding-right: calc(env(safe-area-inset-right, 0px) + 1rem);"
+		>
 			<Icon name="git-fork" size={16} />
 			<span class="flex-1 font-brand font-semibold text-text truncate">
 				Review run
@@ -178,7 +181,7 @@
 			</span>
 			<button
 				type="button"
-				class="flex items-center justify-center w-7 h-7 rounded-md border-none bg-transparent text-text-muted cursor-pointer transition-[background,color] duration-150 hover:bg-[rgba(var(--overlay-rgb),0.04)] hover:text-text"
+				class="flex items-center justify-center w-7 h-7 max-md:min-w-[44px] max-md:min-h-[44px] rounded-md border-none bg-transparent text-text-muted cursor-pointer transition-[background,color] duration-150 hover:bg-[rgba(var(--overlay-rgb),0.04)] hover:text-text"
 				title="Refresh"
 				onclick={refresh}
 			>
@@ -186,7 +189,7 @@
 			</button>
 			<button
 				type="button"
-				class="flex items-center justify-center w-7 h-7 rounded-md border-none bg-transparent text-text-muted cursor-pointer transition-[background,color] duration-150 hover:bg-[rgba(var(--overlay-rgb),0.04)] hover:text-text"
+				class="flex items-center justify-center w-7 h-7 max-md:min-w-[44px] max-md:min-h-[44px] rounded-md border-none bg-transparent text-text-muted cursor-pointer transition-[background,color] duration-150 hover:bg-[rgba(var(--overlay-rgb),0.04)] hover:text-text"
 				title="Close"
 				onclick={onClose}
 			>
@@ -227,7 +230,10 @@
 		</section>
 
 		<!-- Body -->
-		<div class="flex-1 overflow-y-auto px-3 py-2">
+		<div
+			class="flex-1 overflow-y-auto px-3 py-2"
+			style="padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 0.5rem); padding-left: calc(env(safe-area-inset-left, 0px) + 0.75rem); padding-right: calc(env(safe-area-inset-right, 0px) + 0.75rem);"
+		>
 			{#if loading && files.length === 0}
 				<div class="flex items-center justify-center py-10 text-text-dimmer text-sm">
 					<BlockGrid cols={5} mode="fast" blockSize={1.5} gap={0.5} class="shrink-0" />
@@ -256,7 +262,7 @@
 
 				<button
 					type="button"
-					class="w-full mt-3 py-1.5 px-3 rounded-lg text-xs font-medium border cursor-pointer transition-colors duration-100 font-brand bg-transparent text-text-dimmer border-border-subtle hover:bg-[rgba(var(--overlay-rgb),0.04)] hover:text-text"
+					class="w-full mt-3 py-1.5 px-3 max-md:min-h-[44px] rounded-lg text-xs font-medium border cursor-pointer transition-colors duration-100 font-brand bg-transparent text-text-dimmer border-border-subtle hover:bg-[rgba(var(--overlay-rgb),0.04)] hover:text-text"
 					onclick={showDiff ? refresh : loadDiff}
 				>
 					{showDiff ? "Hide diff" : "Show diff"}

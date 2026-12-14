@@ -130,6 +130,7 @@ const validMessageTypes: IncomingMessageType[] = [
 	"get_references",
 	"get_server_info",
 	"reload_config",
+	"set_read_only",
 ];
 
 const arbValidMessageType: fc.Arbitrary<IncomingMessageType> = fc.constantFrom(
@@ -477,7 +478,7 @@ describe("Ticket 2.2 — WebSocket Message Router PBT", () => {
 			expect(isRouteError(invalidResult)).toBe(true);
 
 			// Verify our test list has exactly the right number (matches production)
-			expect(validMessageTypes).toHaveLength(95);
+			expect(validMessageTypes).toHaveLength(96);
 
 			// Verify no duplicates
 			const uniqueTypes = new Set(validMessageTypes);

@@ -4,6 +4,7 @@
 // of constructing session_switched messages manually.
 
 import { isLastTurnActive } from "../event-classify.js";
+import { loadRelaySettings } from "../relay/relay-settings.js";
 import type { HistoryMessage, RequestId } from "../shared-types.js";
 import type { RelayMessage } from "../types.js";
 
@@ -90,6 +91,12 @@ export interface SessionSwitchDeps {
 			sessionId: string,
 		): { forkMessageId: string; parentID: string } | undefined;
 	};
+	/** Optional overrides & configDir used to restore and emit per-session Read-Only state on switch. */
+	readonly overrides?: {
+		isReadOnly?(sessionId: string): boolean;
+		setReadOnly?(sessionId: string, enabled: boolean): void;
+	};
+	readonly configDir?: string;
 }
 
 // ─── Pure functions ─────────────────────────────────────────────────────────
@@ -468,4 +475,23 @@ export async function switchClientToSession(
 		status: deps.statusPoller?.isProcessing(sessionId) ? "processing" : "idle",
 		sessionId,
 	});
+
+	// Restore and emit per-session Read-Only state when overrides/configDir are supplied.
+	if (deps.overrides || deps.configDir !== undefined) {
+		let persistedReadOnly = false;
+		if (deps.configDir) {
+			const relaySettings = loadRelaySettings(deps.configDir);
+			persistedReadOnly = Boolean(relaySettings.sessionReadOnly?.[sessionId]);
+		}
+		const inMemoryReadOnly = deps.overrides?.isReadOnly?.(sessionId) ?? false;
+		const enabled = inMemoryReadOnly || persistedReadOnly;
+		if (!inMemoryReadOnly && persistedReadOnly) {
+			deps.overrides?.setReadOnly?.(sessionId, true);
+		}
+		deps.wsHandler.sendTo(clientId, {
+			type: "read_only_info",
+			enabled,
+			sessionId,
+		});
+	}
 }

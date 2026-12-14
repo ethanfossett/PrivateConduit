@@ -26,7 +26,10 @@ import {
 	loadDraft,
 	saveDraft,
 } from "../utils/drafts.js";
-import { stageChatHandoff } from "./chat-handoff.svelte.js";
+import {
+	consumeCodeToChatHandoff,
+	stageChatHandoff,
+} from "./chat-handoff.svelte.js";
 import { navigate } from "./router.svelte.js";
 
 export interface LiveVoiceHandle {
@@ -602,9 +605,34 @@ export function createConversationController(
 		void run(async () => {
 			try {
 				await refresh();
-				const id = new URL(location.href).searchParams.get("c");
-				if (id && state.conversations.some((item) => item.id === id)) {
-					display(await api.getConversation(id));
+				const incomingCodeHandoff = consumeCodeToChatHandoff();
+				if (incomingCodeHandoff && state.enabled) {
+					const created = await api.createConversation({ temporary: false });
+					const summary: ChatSummary = {
+						id: created.id,
+						title: created.title,
+						updatedAt: created.updatedAt,
+						...(created.archived !== undefined && {
+							archived: created.archived,
+						}),
+						...(created.pinned !== undefined && { pinned: created.pinned }),
+					};
+					state.conversations = [
+						summary,
+						...state.conversations.filter((item) => item.id !== created.id),
+					];
+					saveDraft(
+						draftKey("conversation", created.id),
+						incomingCodeHandoff.text,
+					);
+					display(created);
+					state.feedback =
+						"Code excerpt loaded into draft. Review before sending.";
+				} else {
+					const id = new URL(location.href).searchParams.get("c");
+					if (id && state.conversations.some((item) => item.id === id)) {
+						display(await api.getConversation(id));
+					}
 				}
 			} finally {
 				state.loading = false;

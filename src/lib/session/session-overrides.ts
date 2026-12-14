@@ -17,6 +17,7 @@ interface SessionState {
 	agent?: string;
 	variant?: string;
 	systemPrompt?: string;
+	readOnly?: boolean;
 	modelUserSelected: boolean;
 	processingTimer: ReturnType<typeof setTimeout> | null;
 	processingTimeoutCallback: (() => void) | null;
@@ -145,6 +146,18 @@ export class SessionOverrides extends TrackedService {
 	/** Get the custom system prompt for a session (undefined if unset). */
 	getSystemPrompt(sessionId: string): string | undefined {
 		return this.sessions.get(sessionId)?.systemPrompt;
+	}
+
+	// ─── Per-Session Read-Only / Plan Safety Mode ───────────────────────────
+
+	/** Enable or disable Read-Only safety mode for a session. */
+	setReadOnly(sessionId: string, enabled: boolean): void {
+		this.getOrCreate(sessionId).readOnly = enabled;
+	}
+
+	/** Whether Read-Only safety mode is enabled for a session. */
+	isReadOnly(sessionId: string): boolean {
+		return this.sessions.get(sessionId)?.readOnly ?? false;
 	}
 
 	// ─── Per-Session Variant (Thinking Level) ───────────────────────────────

@@ -362,6 +362,7 @@ export async function createProjectRelay(
 				getSessionParentMap: () => sessionMgr.getSessionParentMap(),
 				listPendingQuestions: () => client.listPendingQuestions(),
 				listPendingPermissions: () => client.listPendingPermissions(),
+				replyPermission: (opts) => client.replyPermission(opts),
 				listReferences: () => client.listReferences(),
 				statusPoller,
 				slug: config.slug,

@@ -219,6 +219,7 @@ export interface Provider {
 	id: string;
 	name: string;
 	location?: "loopback" | "network";
+	endpointPort?: number;
 	models?: Array<{
 		id: string;
 		name: string;
@@ -1378,10 +1379,14 @@ export class OpenCodeClient {
 					? ("loopback" as const)
 					: ("network" as const)
 				: undefined;
+			const endpointPort = endpoint?.port
+				? Number.parseInt(endpoint.port, 10)
+				: undefined;
 			return {
 				id: p.id,
 				name: p.name ?? p.id,
 				...(location && { location }),
+				...(endpointPort && Number.isFinite(endpointPort) && { endpointPort }),
 				models: modelsByProvider.get(p.id) ?? [],
 			};
 		});

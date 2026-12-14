@@ -235,11 +235,15 @@
 {#if visible && (filePath || loading)}
 	<div id="file-viewer" class="file-viewer-pane" style="--file-viewer-w: {uiState.fileViewerWidth}%">
 		<!-- Header -->
-		<div class="flex items-center gap-2 px-4 py-2.5 border-b border-border-subtle shrink-0 min-h-[44px]">
+		<div
+			class="flex items-center gap-2 px-4 py-2.5 border-b border-border-subtle shrink-0 min-h-[44px]"
+			style="padding-top: calc(env(safe-area-inset-top, 0px) + 0.625rem); padding-left: calc(env(safe-area-inset-left, 0px) + 1rem); padding-right: calc(env(safe-area-inset-right, 0px) + 1rem);"
+		>
 			<!-- Mobile: file browser button (opens sidebar to files panel) -->
 			<button
-			class="fv-btn flex lg:hidden items-center justify-center w-7 h-7 rounded-md border-none bg-transparent text-text-muted cursor-pointer shrink-0 transition-[background,color] duration-150 hover:bg-[rgba(var(--overlay-rgb),0.04)] hover:text-text"
-			onclick={handleOpenFileBrowser}
+				type="button"
+				class="fv-btn flex lg:hidden items-center justify-center w-7 h-7 max-md:min-w-[44px] max-md:min-h-[44px] rounded-md border-none bg-transparent text-text-muted cursor-pointer shrink-0 transition-[background,color] duration-150 hover:bg-[rgba(var(--overlay-rgb),0.04)] hover:text-text"
+				onclick={handleOpenFileBrowser}
 				title="File browser"
 			>
 				<Icon name="folder-tree" size={16} />
@@ -270,8 +274,9 @@
 
 			{#if canEdit && !editing}
 				<button
-				class="fv-btn flex items-center justify-center w-7 h-7 rounded-md border-none bg-transparent text-text-muted cursor-pointer shrink-0 transition-[background,color] duration-150 hover:bg-[rgba(var(--overlay-rgb),0.04)] hover:text-text"
-				onclick={startEditing}
+					type="button"
+					class="fv-btn flex items-center justify-center w-7 h-7 max-md:min-w-[44px] max-md:min-h-[44px] rounded-md border-none bg-transparent text-text-muted cursor-pointer shrink-0 transition-[background,color] duration-150 hover:bg-[rgba(var(--overlay-rgb),0.04)] hover:text-text"
+					onclick={startEditing}
 					title="Edit file"
 				>
 					<Icon name="pencil" size={16} />
@@ -279,8 +284,9 @@
 			{/if}
 			{#if editing}
 				<button
-				class="fv-btn flex items-center justify-center w-7 h-7 rounded-md border-none bg-transparent text-accent cursor-pointer shrink-0 transition-[background,color] duration-150 hover:bg-[rgba(var(--overlay-rgb),0.04)] disabled:opacity-40 disabled:cursor-default"
-				onclick={saveFile}
+					type="button"
+					class="fv-btn flex items-center justify-center w-7 h-7 max-md:min-w-[44px] max-md:min-h-[44px] rounded-md border-none bg-transparent text-accent cursor-pointer shrink-0 transition-[background,color] duration-150 hover:bg-[rgba(var(--overlay-rgb),0.04)] disabled:opacity-40 disabled:cursor-default"
+					onclick={saveFile}
 					disabled={saving}
 					title="Save (Ctrl/Cmd+S)"
 				>
@@ -288,15 +294,17 @@
 				</button>
 			{/if}
 			<button
-			class="fv-btn flex items-center justify-center w-7 h-7 rounded-md border-none bg-transparent text-text-muted cursor-pointer shrink-0 transition-[background,color] duration-150 hover:bg-[rgba(var(--overlay-rgb),0.04)] hover:text-text"
-			onclick={editing ? cancelEditing : handleCopy}
+				type="button"
+				class="fv-btn flex items-center justify-center w-7 h-7 max-md:min-w-[44px] max-md:min-h-[44px] rounded-md border-none bg-transparent text-text-muted cursor-pointer shrink-0 transition-[background,color] duration-150 hover:bg-[rgba(var(--overlay-rgb),0.04)] hover:text-text"
+				onclick={editing ? cancelEditing : handleCopy}
 				title={editing ? "Discard changes" : "Copy contents"}
 			>
 				<Icon name={editing ? "x" : copyIcon} size={16} />
 			</button>
 			<button
-			class="fv-btn flex items-center justify-center w-7 h-7 rounded-md border-none bg-transparent text-text-muted cursor-pointer shrink-0 transition-[background,color] duration-150 hover:bg-[rgba(var(--overlay-rgb),0.04)] hover:text-text"
-			onclick={handleClose}
+				type="button"
+				class="fv-btn flex items-center justify-center w-7 h-7 max-md:min-w-[44px] max-md:min-h-[44px] rounded-md border-none bg-transparent text-text-muted cursor-pointer shrink-0 transition-[background,color] duration-150 hover:bg-[rgba(var(--overlay-rgb),0.04)] hover:text-text"
+				onclick={handleClose}
 				title="Close"
 			>
 				<Icon name="x" size={16} />
@@ -304,7 +312,10 @@
 		</div>
 
 		<!-- Body -->
-		<div class="flex-1 overflow-auto">
+		<div
+			class="flex-1 overflow-auto"
+			style="padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 0.75rem); padding-left: calc(env(safe-area-inset-left, 0px) + 0px); padding-right: calc(env(safe-area-inset-right, 0px) + 0px);"
+		>
 			{#if loading}
 				<div class="flex items-center justify-center py-12 text-text-dimmer text-sm">
 					<BlockGrid cols={5} mode="fast" blockSize={1.5} gap={0.5} class="shrink-0" />
@@ -319,11 +330,11 @@
 				<div class="fv-code flex min-h-0">
 					<pre
 						class="fv-gutter shrink-0 py-3 pr-2 pl-3.5 text-right select-none border-r border-border-subtle min-w-[44px] sticky left-0 bg-bg z-[1] font-mono leading-[1.55] text-text-dimmer/50"
-						style="font-size: {fontSize}px"
+						style="font-size: max(var(--fv-min-input-font, 0px), {fontSize}px)"
 					>{draftLineNumbers}</pre>
 					<textarea
-						class="fv-content flex-1 py-3 px-3.5 min-w-0 font-mono leading-[1.55] text-text-secondary bg-transparent border-none outline-none resize-none"
-						style="font-size: {fontSize}px"
+						class="fv-content flex-1 py-3 px-3.5 min-w-0 font-mono text-[16px] md:text-[14px] leading-[1.55] text-text-secondary bg-transparent border-none outline-none resize-none"
+						style="font-size: max(var(--fv-min-input-font, 0px), {fontSize}px)"
 						rows={Math.max(20, draft.split("\n").length + 1)}
 						spellcheck="false"
 						autocapitalize="off"

@@ -19,7 +19,48 @@ export interface RouteTransition {
 
 const MAX_TRANSITION_LOG = 50;
 
+export const LAST_CODE_ROUTE_KEY = "conduit.lastCodeRoute";
+
+const CODE_PROJECT_ROUTE_RE = /^\/p\/[^/?#]+(\/s\/[^/?#]+)?\/?$/;
+
 // ─── Helpers ────────────────────────────────────────────────────────────────
+
+/** Check whether a path is a valid Code project or session route (/p/:slug[/s/:sessionId]). */
+export function isValidCodeProjectRoute(path: string): boolean {
+	return CODE_PROJECT_ROUTE_RE.test(path);
+}
+
+/** Persist the last visited Code project/session route in localStorage. */
+export function setLastCodeRoute(path: string): void {
+	if (!isValidCodeProjectRoute(path)) return;
+	try {
+		localStorage.setItem(LAST_CODE_ROUTE_KEY, path);
+	} catch {
+		// localStorage may be unavailable (private browsing / SSR / sandboxed iframe)
+	}
+}
+
+/** Retrieve the last visited Code project/session route, falling back to "/". */
+export function getLastCodeRoute(): string {
+	try {
+		const stored = localStorage.getItem(LAST_CODE_ROUTE_KEY);
+		if (stored && isValidCodeProjectRoute(stored)) {
+			return stored;
+		}
+	} catch {
+		// localStorage unavailable
+	}
+	return "/";
+}
+
+/** Clear any persisted last Code route from localStorage. */
+export function clearLastCodeRoute(): void {
+	try {
+		localStorage.removeItem(LAST_CODE_ROUTE_KEY);
+	} catch {
+		// localStorage unavailable
+	}
+}
 
 /** Strip query string and hash from a path, returning only the pathname. */
 function stripQuery(path: string): string {
@@ -170,6 +211,7 @@ function applyRoute(
 	window.history[historyMethod](null, "", path);
 	routerState.path = pathname;
 	syncSlugState(pathname);
+	setLastCodeRoute(pathname);
 	recordTransition(from, pathname);
 }
 
@@ -186,8 +228,10 @@ export function replaceRoute(path: string): void {
 // ─── Browser history listener ───────────────────────────────────────────────
 
 if (typeof window !== "undefined") {
+	setLastCodeRoute(window.location.pathname);
 	window.addEventListener("popstate", () => {
 		routerState.path = window.location.pathname;
 		syncSlugState(window.location.pathname);
+		setLastCodeRoute(window.location.pathname);
 	});
 }

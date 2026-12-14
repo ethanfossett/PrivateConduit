@@ -371,7 +371,7 @@
 {#snippet cmdBlock(cmd: string, key: string)}
 	<div class="group/cmd flex items-start gap-1.5 bg-black/[0.04] dark:bg-white/[0.06] rounded px-2.5 py-1.5 font-mono text-xs text-text leading-relaxed">
 		<span class="flex-1 whitespace-pre-wrap break-all select-all">{cmd}</span>
-		<button type="button" class="shrink-0 p-0.5 text-text-muted hover:text-text opacity-0 group-hover/cmd:opacity-100 transition-opacity cursor-pointer" title="Copy" onclick={() => handleCopy(cmd, key)}>
+		<button type="button" class="shrink-0 p-0.5 max-md:min-w-[44px] max-md:min-h-[44px] flex items-center justify-center text-text-muted hover:text-text opacity-100 md:opacity-0 md:group-hover/cmd:opacity-100 touch:opacity-100 transition-opacity cursor-pointer" title="Copy" aria-label="Copy command" onclick={() => handleCopy(cmd, key)}>
 			{#if copiedKey === key}<Icon name="check" size={13} class="text-green-500" />{:else}<Icon name="copy" size={13} />{/if}
 		</button>
 	</div>
@@ -381,17 +381,23 @@
 	<!-- svelte-ignore a11y_click_events_have_key_events -->
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div class="fixed inset-0 z-[200] flex items-center justify-center bg-[rgba(var(--overlay-rgb),0.15)] backdrop-blur-sm" onclick={handleBackdropClick}>
-		<div id="settings-panel" class="bg-bg border border-border rounded-xl shadow-2xl max-w-lg w-full mx-4 flex flex-col max-h-[80vh] max-md:max-w-none max-md:mx-0 max-md:h-full max-md:max-h-none max-md:rounded-none">
+		<div id="settings-panel" class="bg-bg border border-border rounded-xl shadow-2xl max-w-lg w-full mx-4 flex flex-col max-h-[80dvh] max-md:max-w-none max-md:mx-0 max-md:h-dvh max-md:max-h-none max-md:rounded-none">
 			<!-- Header -->
-			<div class="flex items-center justify-between px-5 py-3 border-b border-border">
+			<div
+				class="flex items-center justify-between px-5 py-3 border-b border-border"
+				style="padding-top: calc(env(safe-area-inset-top, 0px) + 0.75rem); padding-left: calc(env(safe-area-inset-left, 0px) + 1.25rem); padding-right: calc(env(safe-area-inset-right, 0px) + 1.25rem);"
+			>
 				<h2 class="text-lg font-semibold text-text font-brand">Settings</h2>
-				<button class="text-text-muted hover:text-text p-1 cursor-pointer border-none bg-transparent" onclick={() => onClose?.()}>
+				<button type="button" aria-label="Close settings" class="text-text-muted hover:text-text p-1 max-md:min-w-[44px] max-md:min-h-[44px] flex items-center justify-center cursor-pointer border-none bg-transparent" onclick={() => onClose?.()}>
 					<Icon name="x" size={16} />
 				</button>
 			</div>
 
 			<!-- Tabs -->
-			<div class="flex border-b border-border px-5 gap-1 font-brand overflow-x-auto [scrollbar-width:none]">
+			<div
+				class="flex border-b border-border px-5 gap-1 font-brand overflow-x-auto [scrollbar-width:none]"
+				style="padding-left: calc(env(safe-area-inset-left, 0px) + 1.25rem); padding-right: calc(env(safe-area-inset-right, 0px) + 1.25rem);"
+			>
 				{#each [
 					{ id: "notifications", label: "Alerts" },
 					{ id: "appearance", label: "Theme" },
@@ -414,7 +420,10 @@
 			</div>
 
 			<!-- Tab content -->
-			<div class="flex-1 overflow-y-auto p-5">
+			<div
+				class="flex-1 overflow-y-auto p-5"
+				style="padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 1.25rem); padding-left: calc(env(safe-area-inset-left, 0px) + 1.25rem); padding-right: calc(env(safe-area-inset-right, 0px) + 1.25rem);"
+			>
 
 				<!-- ═══ Notifications ═══ -->
 				{#if activeTab === "notifications"}
@@ -431,7 +440,7 @@
 						/>
 						{#if notifSettings.push && !pushUnavailable}
 							<div class="px-2 py-1.5 text-xs">
-								<button type="button" class="underline" disabled={pushTestBusy} onclick={testPush}>Send test notification</button>
+								<button type="button" class="underline max-md:min-h-[44px] inline-flex items-center" disabled={pushTestBusy} onclick={testPush}>Send test notification</button>
 								{#if pushTestStatus}<p class="mt-1 text-text-muted" role="status">{pushTestStatus}</p>{/if}
 							</div>
 						{/if}
@@ -507,7 +516,7 @@
 						</span>
 					<button
 						type="button"
-					class="flex items-center gap-1.5 px-2.5 py-1 text-xs rounded border border-border text-text-muted hover:text-text hover:border-text-muted transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed font-brand"
+						class="flex items-center gap-1.5 px-2.5 py-1 max-md:min-h-[44px] text-xs rounded border border-border text-text-muted hover:text-text hover:border-text-muted transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed font-brand"
 						data-testid="scan-now-btn"
 						disabled={scanInFlight}
 						onclick={handleScanNow}
@@ -535,12 +544,12 @@
 					<div id="instance-settings-list" class="space-y-1 font-brand">
 							{#each instances as inst}
 								<div class="border border-border rounded-lg">
-									<button class="flex items-center justify-between w-full px-3 py-2 text-left text-sm hover:bg-white/[0.03] cursor-pointer bg-transparent border-none" onclick={() => handleToggleInstance(inst.id)}>
+									<button class="flex items-center justify-between w-full px-3 py-2 max-md:min-h-[44px] text-left text-sm hover:bg-white/[0.03] cursor-pointer bg-transparent border-none" onclick={() => handleToggleInstance(inst.id)}>
 										<div class="flex items-center gap-2 min-w-0">
 											<span class={"w-2 h-2 rounded-full shrink-0 " + instanceStatusColor(inst.status)}></span>
 											{#if renamingInstanceId === inst.id}
 												<!-- svelte-ignore a11y_autofocus -->
-												<input type="text" class="px-1.5 py-0.5 text-sm border border-accent rounded bg-bg text-text w-36" bind:value={renameValue} onkeydown={handleRenameKeydown} onclick={(e) => e.stopPropagation()} onfocusout={submitRename} autofocus />
+												<input type="text" class="px-1.5 py-0.5 text-[16px] md:text-sm border border-accent rounded bg-bg text-text w-36" bind:value={renameValue} onkeydown={handleRenameKeydown} onclick={(e) => e.stopPropagation()} onfocusout={submitRename} autofocus />
 											{:else}
 												<span class="font-medium text-text truncate">{inst.name}</span>
 											{/if}
@@ -553,11 +562,11 @@
 									{#if expandedInstanceId === inst.id}
 										<div class="flex flex-wrap gap-2 px-3 py-2 border-t border-border">
 											{#if inst.managed}
-												<button class="px-3 py-1 text-xs rounded border border-border text-text hover:bg-white/[0.05] cursor-pointer bg-transparent" onclick={() => handleStart(inst.id)}>Start</button>
-												<button class="px-3 py-1 text-xs rounded border border-border text-text hover:bg-white/[0.05] cursor-pointer bg-transparent" onclick={() => handleStop(inst.id)}>Stop</button>
+												<button class="px-3 py-1 max-md:min-h-[44px] text-xs rounded border border-border text-text hover:bg-white/[0.05] cursor-pointer bg-transparent" onclick={() => handleStart(inst.id)}>Start</button>
+												<button class="px-3 py-1 max-md:min-h-[44px] text-xs rounded border border-border text-text hover:bg-white/[0.05] cursor-pointer bg-transparent" onclick={() => handleStop(inst.id)}>Stop</button>
 											{/if}
-											<button class="px-3 py-1 text-xs rounded border border-border text-accent hover:bg-accent/10 cursor-pointer bg-transparent" data-testid="rename-instance-btn" onclick={() => startRename(inst.id, inst.name)}>Rename</button>
-											<button class="px-3 py-1 text-xs rounded border border-red-700 text-red-500 hover:bg-red-500/10 cursor-pointer bg-transparent" onclick={() => handleRemove(inst.id, inst.name)}>Remove</button>
+											<button class="px-3 py-1 max-md:min-h-[44px] text-xs rounded border border-border text-accent hover:bg-accent/10 cursor-pointer bg-transparent" data-testid="rename-instance-btn" onclick={() => startRename(inst.id, inst.name)}>Rename</button>
+											<button class="px-3 py-1 max-md:min-h-[44px] text-xs rounded border border-red-700 text-red-500 hover:bg-red-500/10 cursor-pointer bg-transparent" onclick={() => handleRemove(inst.id, inst.name)}>Remove</button>
 										</div>
 									{/if}
 								</div>
@@ -569,7 +578,7 @@
 					<div class="mt-2 space-y-2 font-brand">
 							<p class="text-sm text-text-muted mb-3">No OpenCode instances detected. Start one from your terminal and it will appear here automatically.</p>
 							<div class="border border-border rounded-lg overflow-hidden">
-								<button type="button" class="flex items-center gap-2 w-full px-3 py-2.5 text-left text-sm font-medium text-text hover:bg-white/[0.03] cursor-pointer bg-transparent border-none" onclick={() => toggleScenario("direct")}>
+								<button type="button" class="flex items-center gap-2 w-full px-3 py-2.5 max-md:min-h-[44px] text-left text-sm font-medium text-text hover:bg-white/[0.03] cursor-pointer bg-transparent border-none" onclick={() => toggleScenario("direct")}>
 									<Icon name={expandedScenario === "direct" ? "chevron-down" : "chevron-right"} size={14} class="text-text-muted shrink-0" />
 									<span>Quick Start — Direct API Key</span>
 								</button>
@@ -584,7 +593,7 @@
 								{/if}
 							</div>
 							<div class="border border-border rounded-lg overflow-hidden">
-								<button type="button" class="flex items-center gap-2 w-full px-3 py-2.5 text-left text-sm font-medium text-text hover:bg-white/[0.03] cursor-pointer bg-transparent border-none" onclick={() => toggleScenario("ccs")}>
+								<button type="button" class="flex items-center gap-2 w-full px-3 py-2.5 max-md:min-h-[44px] text-left text-sm font-medium text-text hover:bg-white/[0.03] cursor-pointer bg-transparent border-none" onclick={() => toggleScenario("ccs")}>
 									<Icon name={expandedScenario === "ccs" ? "chevron-down" : "chevron-right"} size={14} class="text-text-muted shrink-0" />
 									<span>Multi-Provider — Via CCS</span>
 									{#if ccsDetected}<Icon name="circle-check" size={14} class="text-green-500 ml-auto shrink-0" />{:else if proxyResult === null}<span class="text-xs text-text-muted animate-pulse ml-auto">detecting...</span>{/if}
@@ -607,7 +616,7 @@
 								{/if}
 							</div>
 							<div class="border border-border rounded-lg overflow-hidden">
-								<button type="button" class="flex items-center gap-2 w-full px-3 py-2.5 text-left text-sm font-medium text-text hover:bg-white/[0.03] cursor-pointer bg-transparent border-none" onclick={() => toggleScenario("custom")}>
+								<button type="button" class="flex items-center gap-2 w-full px-3 py-2.5 max-md:min-h-[44px] text-left text-sm font-medium text-text hover:bg-white/[0.03] cursor-pointer bg-transparent border-none" onclick={() => toggleScenario("custom")}>
 									<Icon name={expandedScenario === "custom" ? "chevron-down" : "chevron-right"} size={14} class="text-text-muted shrink-0" />
 									<span>Custom Setup</span>
 								</button>
@@ -633,7 +642,7 @@
 						</span>
 						<button
 							type="button"
-							class="flex items-center gap-1.5 px-2.5 min-h-[36px] text-xs rounded border border-border text-text-muted hover:text-text hover:border-text-muted transition-colors cursor-pointer font-brand"
+							class="flex items-center gap-1.5 px-2.5 min-h-[44px] md:min-h-[36px] text-xs rounded border border-border text-text-muted hover:text-text hover:border-text-muted transition-colors cursor-pointer font-brand"
 							data-testid="mcp-refresh-btn"
 							onclick={() => requestMcp(wsSend)}
 						>
@@ -660,25 +669,25 @@
 									<div class="flex flex-wrap gap-2 mt-2">
 										{#if mcpCanConnect(server)}
 											<button
-												class="px-3 min-h-[36px] text-xs rounded border border-border text-text hover:bg-white/[0.05] cursor-pointer bg-transparent"
+												class="px-3 min-h-[44px] md:min-h-[36px] text-xs rounded border border-border text-text hover:bg-white/[0.05] cursor-pointer bg-transparent"
 												data-testid="mcp-connect-btn"
 												onclick={() => handleMcpConnect(server.name)}
 											>Connect</button>
 										{/if}
 										{#if mcpCanDisconnect(server)}
 											<button
-												class="px-3 min-h-[36px] text-xs rounded border border-border text-text hover:bg-white/[0.05] cursor-pointer bg-transparent"
+												class="px-3 min-h-[44px] md:min-h-[36px] text-xs rounded border border-border text-text hover:bg-white/[0.05] cursor-pointer bg-transparent"
 												data-testid="mcp-disconnect-btn"
 												onclick={() => handleMcpDisconnect(server.name)}
 											>Disconnect</button>
 										{/if}
 										<button
-											class="px-3 min-h-[36px] text-xs rounded border border-border text-accent hover:bg-accent/10 cursor-pointer bg-transparent"
+											class="px-3 min-h-[44px] md:min-h-[36px] text-xs rounded border border-border text-accent hover:bg-accent/10 cursor-pointer bg-transparent"
 											data-testid="mcp-edit-btn"
 											onclick={() => handleMcpEdit(server.name)}
 										>Edit</button>
 										<button
-											class="px-3 min-h-[36px] text-xs rounded border border-red-700 text-red-500 hover:bg-red-500/10 cursor-pointer bg-transparent"
+											class="px-3 min-h-[44px] md:min-h-[36px] text-xs rounded border border-red-700 text-red-500 hover:bg-red-500/10 cursor-pointer bg-transparent"
 											data-testid="mcp-remove-btn"
 											onclick={() => handleMcpRemove(server.name)}
 										>Remove</button>
@@ -721,13 +730,13 @@
 									</div>
 									{#if !cred.active}
 										<button
-											class="px-2.5 min-h-[36px] text-xs rounded border border-border text-text hover:bg-white/[0.05] cursor-pointer bg-transparent shrink-0"
+											class="px-2.5 min-h-[44px] md:min-h-[36px] text-xs rounded border border-border text-text hover:bg-white/[0.05] cursor-pointer bg-transparent shrink-0"
 											data-testid="credential-activate-btn"
 											onclick={() => handleActivateCredential(cred.id)}
 										>Activate</button>
 									{/if}
 									<button
-										class="px-2.5 min-h-[36px] text-xs rounded border border-red-700 text-red-500 hover:bg-red-500/10 cursor-pointer bg-transparent shrink-0"
+										class="px-2.5 min-h-[44px] md:min-h-[36px] text-xs rounded border border-red-700 text-red-500 hover:bg-red-500/10 cursor-pointer bg-transparent shrink-0"
 										data-testid="credential-delete-btn"
 										onclick={() => handleDeleteCredential(cred.id, cred.label || cred.integrationID)}
 									>Delete</button>
@@ -745,7 +754,7 @@
 						<input
 							type="text"
 							placeholder="Integration (e.g. anthropic)"
-							class="w-full px-2.5 min-h-[40px] text-sm border border-border rounded bg-bg text-text placeholder:text-text-muted"
+							class="w-full px-2.5 min-h-[44px] md:min-h-[40px] text-[16px] md:text-sm border border-border rounded bg-bg text-text placeholder:text-text-muted"
 							data-testid="credential-integration-input"
 							bind:value={credIntegrationID}
 						/>
@@ -753,14 +762,14 @@
 							type="password"
 							placeholder="API key"
 							autocomplete="off"
-							class="w-full px-2.5 min-h-[40px] text-sm border border-border rounded bg-bg text-text placeholder:text-text-muted"
+							class="w-full px-2.5 min-h-[44px] md:min-h-[40px] text-[16px] md:text-sm border border-border rounded bg-bg text-text placeholder:text-text-muted"
 							data-testid="credential-key-input"
 							bind:value={credKey}
 						/>
 						<input
 							type="text"
 							placeholder="Label (optional)"
-							class="w-full px-2.5 min-h-[40px] text-sm border border-border rounded bg-bg text-text placeholder:text-text-muted"
+							class="w-full px-2.5 min-h-[44px] md:min-h-[40px] text-[16px] md:text-sm border border-border rounded bg-bg text-text placeholder:text-text-muted"
 							data-testid="credential-label-input"
 							bind:value={credLabel}
 						/>

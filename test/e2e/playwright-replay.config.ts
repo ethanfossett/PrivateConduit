@@ -28,6 +28,7 @@ export default defineConfig({
 		"notification-session-nav-replay.spec.ts",
 		"fork-session.spec.ts",
 		"fork-session-messages.spec.ts",
+		"track3-ux-privacy.spec.ts",
 	],
 	fullyParallel: true,
 	forbidOnly: !!process.env["CI"],
@@ -70,6 +71,7 @@ export default defineConfig({
 				"client-recovery.spec.ts",
 				"conversation.spec.ts",
 				"terminal.spec.ts",
+				"track3-ux-privacy.spec.ts",
 			],
 			use: {
 				viewport: { width: 390, height: 844 },

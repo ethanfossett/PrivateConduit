@@ -518,6 +518,7 @@ export function handleDelta(
 	// If no current assistant message, create one.
 	if (needsNewMessage) {
 		const uuid = generateUuid();
+		const activeModel = discoveryState.currentModelId;
 		const assistantMsg: AssistantMessage = {
 			type: "assistant",
 			uuid,
@@ -525,6 +526,7 @@ export function handleDelta(
 			html: "",
 			finalized: false,
 			...(messageId != null && { messageId }),
+			...(activeModel ? { model: activeModel } : {}),
 		};
 		setMessages([...getMessages(), assistantMsg]);
 		phaseToStreaming();

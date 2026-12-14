@@ -7,6 +7,7 @@
 
 import { RelayError } from "../errors.js";
 import type { OpenCodeClient } from "../instance/opencode-client.js";
+import { isReadOnlySafeTool } from "../relay/sse-wiring.js";
 import type { PayloadMap } from "./payloads.js";
 import { mergeProjectOverlay } from "./project-overlay.js";
 import { resolveSession } from "./resolve-session.js";
@@ -41,7 +42,13 @@ export async function handlePermissionResponse(
 	clientId: string,
 	payload: PayloadMap["permission_response"],
 ): Promise<void> {
-	const { requestId, decision, persistScope, persistPattern } = payload;
+	const {
+		requestId,
+		decision,
+		persistScope,
+		persistPattern,
+		overrideReadOnly,
+	} = payload;
 	if (inFlightPermissionReplies.has(requestId)) return;
 
 	inFlightPermissionReplies.add(requestId);
@@ -55,6 +62,12 @@ export async function handlePermissionResponse(
 		const sessionId = result?.sessionId || selectedSession;
 		if (!result) return;
 
+		const readOnlyRestricted = Boolean(
+			sessionId &&
+				deps.overrides.isReadOnly?.(sessionId) &&
+				!isReadOnlySafeTool(result.toolName),
+		);
+
 		// Narrow pattern-scoped approvals must NOT send "always" to OpenCode,
 		// because OpenCode's "always" reply persists ALL `save` resources
 		// project-wide. Reply "once" for this request and persist only the exact
@@ -63,7 +76,24 @@ export async function handlePermissionResponse(
 			decision === "allow_always" &&
 			persistScope === "pattern" &&
 			Boolean(persistPattern);
-		const upstreamDecision = isNarrowPatternPersist ? "once" : result.mapped;
+
+		let upstreamDecision: "once" | "always" | "reject" = isNarrowPatternPersist
+			? "once"
+			: result.mapped;
+		let resolvedDecision: string = result.mapped;
+
+		if (readOnlyRestricted) {
+			if (result.mapped !== "reject" && !overrideReadOnly) {
+				upstreamDecision = "reject";
+				resolvedDecision = "reject";
+				deps.log.info(
+					`client=${clientId} session=${sessionId} Read-Only mode blocked mutating permission for ${result.toolName}`,
+				);
+			} else if (upstreamDecision === "always") {
+				// Never persist allow_always rules while Read-Only is active.
+				upstreamDecision = "once";
+			}
+		}
 
 		deps.log.info(
 			`client=${clientId} session=${sessionId} ${result.toolName}: ${upstreamDecision}`,
@@ -93,11 +123,11 @@ export async function handlePermissionResponse(
 		deps.wsHandler.broadcast({
 			type: "permission_resolved",
 			requestId,
-			decision: result.mapped,
+			decision: resolvedDecision,
 		});
 
-		// Persist to OpenCode when the user chose "Always Allow"
-		if (decision === "allow_always" && persistScope) {
+		// Persist to OpenCode when the user chose "Always Allow" (never while Read-Only is active on mutating tools)
+		if (decision === "allow_always" && persistScope && !readOnlyRestricted) {
 			await persistPermissionRule(
 				deps,
 				sessionId,

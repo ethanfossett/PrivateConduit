@@ -333,7 +333,7 @@
 						{#if isRenaming}
 							<input
 								type="text"
-								class="flex-1 min-w-0 bg-input-bg border border-accent rounded py-px px-1 text-xs text-text outline-none font-brand"
+								class="flex-1 min-w-0 bg-input-bg border border-accent rounded py-px px-1 text-[16px] md:text-xs text-text outline-none font-brand"
 								bind:value={renameValue}
 								onkeydown={(e) => handleRenameKeydown(e, project.slug)}
 								onblur={() => commitProjectRename(project.slug)}
@@ -360,7 +360,8 @@
 								</span>
 							{/if}
 							<button
-								class="proj-more-btn shrink-0 w-5 h-5 border-none rounded p-0 bg-transparent cursor-pointer flex items-center justify-center text-text-dimmer hover:text-text hover:bg-bg-alt transition-colors duration-100"
+								type="button"
+								class="proj-more-btn shrink-0 w-5 h-5 max-md:min-w-[44px] max-md:min-h-[44px] border-none rounded p-0 bg-transparent cursor-pointer flex items-center justify-center text-text-dimmer hover:text-text hover:bg-bg-alt transition-colors duration-100"
 								title="More options"
 								onclick={(e) => {
 									e.preventDefault();
@@ -401,7 +402,7 @@
 						{#if isRenaming}
 							<input
 								type="text"
-								class="flex-1 min-w-0 bg-input-bg border border-accent rounded py-px px-1 text-xs text-text outline-none font-brand"
+								class="flex-1 min-w-0 bg-input-bg border border-accent rounded py-px px-1 text-[16px] md:text-xs text-text outline-none font-brand"
 								bind:value={renameValue}
 								onkeydown={(e) => handleRenameKeydown(e, project.slug)}
 								onblur={() => commitProjectRename(project.slug)}
@@ -428,7 +429,8 @@
 								</span>
 							{/if}
 							<button
-								class="proj-more-btn shrink-0 w-5 h-5 border-none rounded p-0 bg-transparent cursor-pointer flex items-center justify-center text-text-dimmer hover:text-text hover:bg-bg-alt transition-colors duration-100"
+								type="button"
+								class="proj-more-btn shrink-0 w-5 h-5 max-md:min-w-[44px] max-md:min-h-[44px] border-none rounded p-0 bg-transparent cursor-pointer flex items-center justify-center text-text-dimmer hover:text-text hover:bg-bg-alt transition-colors duration-100"
 								title="More options"
 								onclick={(e) => {
 									e.preventDefault();
@@ -457,7 +459,7 @@
 							<select
 								name="instance"
 								id="instance-selector"
-								class="w-full bg-input-bg border border-border rounded-md py-1.5 px-2 text-base text-text outline-none focus:border-accent"
+								class="w-full bg-input-bg border border-border rounded-md py-1.5 px-2 max-md:min-h-[44px] text-[16px] md:text-base text-text outline-none focus:border-accent"
 								bind:value={addInstanceId}
 							>
 								{#each instanceState.instances as inst}
@@ -472,7 +474,7 @@
 							<!-- svelte-ignore a11y_click_events_have_key_events -->
 							<!-- svelte-ignore a11y_no_static_element_interactions -->
 							<span
-								class="text-sm text-text-dimmer cursor-pointer hover:text-text-secondary px-1.5 py-0.5"
+								class="inline-flex items-center text-sm text-text-dimmer cursor-pointer hover:text-text-secondary px-1.5 py-0.5 max-md:min-h-[44px] max-md:px-3"
 								onclick={handleCancelAdd}
 							>
 								Cancel
@@ -480,7 +482,7 @@
 							<!-- svelte-ignore a11y_click_events_have_key_events -->
 							<!-- svelte-ignore a11y_no_static_element_interactions -->
 							<span
-								class="text-sm font-medium text-accent cursor-pointer hover:text-accent/80 px-1.5 py-0.5 rounded bg-accent/10 hover:bg-accent/15 transition-colors"
+								class="inline-flex items-center text-sm font-medium text-accent cursor-pointer hover:text-accent/80 px-1.5 py-0.5 max-md:min-h-[44px] max-md:px-3 rounded bg-accent/10 hover:bg-accent/15 transition-colors"
 								class:opacity-50={adding}
 								onclick={handleSubmitAdd}
 							>
@@ -494,7 +496,7 @@
 						<!-- svelte-ignore a11y_click_events_have_key_events -->
 						<!-- svelte-ignore a11y_no_static_element_interactions -->
 						<div
-							class="flex items-center gap-2 w-full px-3 py-2 text-xs text-text-muted cursor-pointer transition-colors duration-150 hover:bg-[rgba(var(--overlay-rgb),0.04)] hover:text-text-secondary"
+							class="flex items-center gap-2 w-full px-3 py-2 max-md:min-h-[44px] text-xs text-text-muted cursor-pointer transition-colors duration-150 hover:bg-[rgba(var(--overlay-rgb),0.04)] hover:text-text-secondary"
 							onclick={handleShowAddForm}
 						>
 							<Icon name="plus" size={13} />

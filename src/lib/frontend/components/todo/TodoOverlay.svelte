@@ -106,7 +106,7 @@
 
 			<!-- Items -->
 			{#if !collapsed}
-				<div class="todo-items px-4 pt-1 pb-2">
+				<div class="todo-items px-4 pt-1 pb-2 max-h-[30dvh] overflow-y-auto">
 					{#each items as item (item.id)}
 						<TodoItemRow {item} />
 					{/each}

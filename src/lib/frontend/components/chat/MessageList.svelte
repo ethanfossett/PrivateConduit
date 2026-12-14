@@ -10,10 +10,6 @@
 	import { splitAtForkPoint } from "../../utils/fork-split.js";
 	import ForkContextBlock from "./ForkContextBlock.svelte";
 	import ForkDivider from "./ForkDivider.svelte";
-	import {
-		uiState,
-		selectRewindMessage,
-	} from "../../stores/ui.svelte.js";
 	import { permissionsState, getLocalPermissions } from "../../stores/permissions.svelte.js";
 	import { createScrollController } from "../../stores/scroll-controller.svelte.js";
 	import type {
@@ -156,22 +152,6 @@
 		}
 	});
 
-	// ─── Rewind mode click delegation ──────────────────────────────────────────
-
-	function handleRewindClick(e: MouseEvent) {
-		if (!uiState.rewindActive) return;
-
-		// Find the closest message element with a data-uuid attribute
-		const target = e.target as HTMLElement;
-		const msgEl = target.closest("[data-uuid]") as HTMLElement | null;
-		if (msgEl) {
-			e.preventDefault();
-			e.stopPropagation();
-			const uuid = msgEl.dataset.uuid ?? null;
-			selectRewindMessage(uuid);
-		}
-	}
-
 	// ─── Scroll button text ────────────────────────────────────────────────────
 
 	const scrollButtonText = $derived(
@@ -241,11 +221,11 @@
 	<!-- Message rendering snippet (shared between fork and normal paths) -->
 	{#snippet messageItem(msg: GroupedMessage)}
 		{#if msg.type === "user"}
-			<div class="msg-container" class:rewind-point={uiState.rewindActive}>
+			<div class="msg-container">
 				<UserMessage message={msg as UserMsg} />
 			</div>
 		{:else if msg.type === "assistant"}
-			<div class="msg-container" class:rewind-point={uiState.rewindActive}>
+			<div class="msg-container">
 				<AssistantMessage message={msg as AssistantMsg} />
 			</div>
 		{:else if msg.type === "thinking"}
@@ -275,10 +255,8 @@
 		{/if}
 	{/snippet}
 
-	<!-- Single render loop for ALL messages (click delegation for rewind mode) -->
-	<!-- svelte-ignore a11y_click_events_have_key_events -->
-	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<div onclick={uiState.rewindActive ? handleRewindClick : undefined}>
+	<!-- Single render loop for ALL messages -->
+	<div>
 	{#if forkSplit && forkSplit.inherited.length > 0}
 		<ForkContextBlock>
 			{#each inheritedGrouped as msg (msg.uuid)}
@@ -303,14 +281,14 @@
 
 	<!-- Pending permission requests (only for current session) -->
 	{#each localPermissions as perm (perm.id)}
-		<div class="max-w-[760px] mx-auto mb-3 px-5">
+		<div class="mb-3">
 			<PermissionCard request={perm} />
 		</div>
 	{/each}
 
 	<!-- Pending user questions (always rendered at bottom, not inline) -->
 	{#each permissionsState.pendingQuestions as question (question.toolId)}
-		<div class="max-w-[760px] mx-auto mb-3 px-5">
+		<div class="mb-3">
 			<QuestionCard request={question} />
 		</div>
 	{/each}
@@ -318,8 +296,8 @@
 	<!-- Scroll-to-bottom button -->
 	<button
 		id="scroll-btn"
-		class="sticky bottom-3 left-1/2 -translate-x-1/2 bg-bg-alt border border-border rounded-full px-4 py-1.5 text-xs text-text-secondary cursor-pointer z-5 font-sans hover:bg-bg-surface"
-		class:hidden={!scrollCtrl.isDetached}
+		type="button"
+		class="sticky bottom-3 left-1/2 -translate-x-1/2 {scrollCtrl.isDetached ? 'inline-flex' : 'hidden'} items-center justify-center bg-bg-alt border border-border rounded-full px-4 py-1.5 max-md:min-h-[44px] max-md:min-w-[44px] text-xs text-text-secondary cursor-pointer z-5 font-sans hover:bg-bg-surface"
 		title="Scroll to bottom"
 		onclick={() => scrollCtrl.requestFollow()}
 	>

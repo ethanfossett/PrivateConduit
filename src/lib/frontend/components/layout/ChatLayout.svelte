@@ -19,8 +19,6 @@
 	import SystemPromptModal from "../overlays/SystemPromptModal.svelte";
 	import SettingsPanel from "../overlays/SettingsPanel.svelte";
 	import DebugPanel from "../debug/DebugPanel.svelte";
-	import InfoPanels from "../overlays/InfoPanels.svelte";
-	import RewindBanner from "../overlays/RewindBanner.svelte";
 	import TodoOverlay from "../todo/TodoOverlay.svelte";
 	import TerminalPanel from "../terminal/TerminalPanel.svelte";
 	import FileViewer from "../file/FileViewer.svelte";
@@ -385,27 +383,45 @@
 		}
 	});
 
-	// ─── Visual viewport tracking (keyboard avoidance when terminal is open) ──
-	// CSS dvh does NOT account for the virtual keyboard. We listen to the
-	// visualViewport API and constrain #app height so the terminal stays above
-	// the keyboard and xterm.js refits via its ResizeObserver.
-	// Active whenever the terminal panel is open on a mobile-width viewport.
-	$effect(() => {
-		const isMobile = typeof window !== "undefined" && window.innerWidth <= 768;
-		if (!terminalState.panelOpen || !isMobile) {
-			vvHeight = null;
-			return;
-		}
-		const vv = window.visualViewport;
-		if (!vv) return;
+	// ─── Universal visual viewport tracking (keyboard avoidance + orientation) ─
+	// CSS dvh does NOT account for the virtual keyboard on iOS Safari.
+	// Listen to window resize/orientationchange to reactively track the mobile
+	// breakpoint, and listen to visualViewport resize/scroll whenever on mobile
+	// (regardless of whether the terminal panel is open) so #input-area,
+	// messages, and terminal stay above the soft keyboard.
+	const MOBILE_VIEWPORT_MAX_WIDTH = 768;
 
-		function onViewportResize() {
-			// biome-ignore lint/style/noNonNullAssertion: safe — guarded above
-			vvHeight = Math.round(vv!.height);
+	$effect(() => {
+		if (typeof window === "undefined") return;
+
+		function syncVisualViewport() {
+			if (window.innerWidth > MOBILE_VIEWPORT_MAX_WIDTH) {
+				vvHeight = null;
+				return;
+			}
+			const vv = window.visualViewport;
+			if (!vv) {
+				vvHeight = null;
+				return;
+			}
+			const nextHeight = Math.round(vv.height);
+			vvHeight =
+				nextHeight > 0 && nextHeight < window.innerHeight ? nextHeight : null;
 		}
-		onViewportResize(); // capture initial height
-		vv.addEventListener("resize", onViewportResize);
-		return () => vv.removeEventListener("resize", onViewportResize);
+
+		syncVisualViewport();
+		window.addEventListener("resize", syncVisualViewport);
+		window.addEventListener("orientationchange", syncVisualViewport);
+		const vv = window.visualViewport;
+		vv?.addEventListener("resize", syncVisualViewport);
+		vv?.addEventListener("scroll", syncVisualViewport);
+
+		return () => {
+			window.removeEventListener("resize", syncVisualViewport);
+			window.removeEventListener("orientationchange", syncVisualViewport);
+			vv?.removeEventListener("resize", syncVisualViewport);
+			vv?.removeEventListener("scroll", syncVisualViewport);
+		};
 	});
 
 	// ─── QR modal event bridge (Header dispatches "qr:show") ─────────────────
@@ -536,11 +552,6 @@
 		<!-- Todo Sticky Overlay -->
 		<TodoOverlay items={todoItems} />
 
-		<!-- Rewind Banner -->
-		{#if uiState.rewindActive}
-			<RewindBanner />
-		{/if}
-
 		<!-- Messages + Input area (hidden when terminal is mobile-maximized) -->
 		{#if !mobileMaximized}
 			<div class="flex flex-col flex-1 min-h-0">
@@ -573,9 +584,6 @@
 				<TerminalPanel onTabBarTouchStart={handleTabBarTouchStart} />
 			</div>
 		{/if}
-
-		<!-- Info Panels (absolute positioned floating panels) -->
-		<InfoPanels />
 	</div>
 	<!-- /#app -->
 

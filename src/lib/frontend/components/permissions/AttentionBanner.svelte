@@ -84,7 +84,8 @@
 					{sessionCount === 1 ? "1 session" : `${sessionCount} sessions`} need{sessionCount === 1 ? "s" : ""} attention
 				</div>
 				<button
-					class="shrink-0 text-text-secondary hover:text-text cursor-pointer p-0.5 -m-0.5 rounded transition-colors"
+					type="button"
+					class="shrink-0 flex items-center justify-center text-text-secondary hover:text-text cursor-pointer p-0.5 -m-0.5 max-md:min-w-[44px] max-md:min-h-[44px] max-md:-m-2 rounded transition-colors"
 					onclick={dismiss}
 					aria-label="Dismiss notification"
 				>
@@ -96,7 +97,8 @@
 			<div class="flex flex-col gap-1.5">
 				{#each [...sessionGroups] as [sessionId, entry] (sessionId)}
 					<button
-						class="text-left text-xs text-accent hover:text-accent/80 hover:underline cursor-pointer truncate px-1 py-0.5 rounded transition-colors"
+						type="button"
+						class="flex items-center text-left text-xs text-accent hover:text-accent/80 hover:underline cursor-pointer truncate px-1 py-0.5 max-md:min-h-[44px] rounded transition-colors"
 						onclick={() => goToSession(sessionId)}
 					>
 						{getSessionTitle(sessionId)} ({itemLabel(entry)})

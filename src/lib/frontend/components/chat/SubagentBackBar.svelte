@@ -46,7 +46,7 @@
 			</span>
 			<button
 				type="button"
-				class="subagent-back-btn inline-flex items-center gap-1 py-0.5 px-2.5 rounded border-none bg-brand-a text-white font-mono text-sm font-semibold cursor-pointer whitespace-nowrap transition-opacity duration-150 tracking-wide hover:opacity-85 max-md:text-xs max-md:px-2"
+				class="subagent-back-btn inline-flex items-center justify-center gap-1 py-0.5 px-2.5 rounded border-none bg-brand-a text-white font-mono text-sm font-semibold cursor-pointer whitespace-nowrap transition-opacity duration-150 tracking-wide hover:opacity-85 max-md:min-h-[44px] max-md:min-w-[44px] max-md:text-xs max-md:px-3"
 				onclick={navigateBack}
 				title="Back to {parentTitle}"
 			>

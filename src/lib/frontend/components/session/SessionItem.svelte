@@ -81,7 +81,8 @@
 	const indicator = $derived(getSessionIndicator(session.id, sessionState.currentId));
 
 	const itemClass = $derived(
-		"session-item group flex items-center gap-1 py-1.5 px-2.5 rounded-md cursor-pointer relative text-base transition-colors duration-100" +
+		"session-item group flex items-center gap-1 px-2.5 rounded-md cursor-pointer relative text-base transition-colors duration-100" +
+			(isRenaming ? " py-1.5" : "") +
 			(active
 				? " active bg-bg-surface text-text"
 				: " text-text-secondary hover:bg-sidebar-hover hover:text-text"),
@@ -90,6 +91,9 @@
 	// ─── Handlers ───────────────────────────────────────────────────────────────
 
 	function handleClick(e: MouseEvent) {
+		if (href && (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)) {
+			return;
+		}
 		e.preventDefault();
 		if (!isRenaming) {
 			onswitchsession?.(session.id);
@@ -162,14 +166,10 @@
 	}
 </script>
 
-<!-- svelte-ignore a11y_click_events_have_key_events -->
-<!-- svelte-ignore a11y_no_static_element_interactions -->
-<a
-	href={href || undefined}
-	class="{itemClass} no-underline"
+<div
+	class={itemClass}
 	style={active ? "box-shadow: inset 3px 0 0 var(--color-brand-a), inset 3px 0 12px rgba(255,45,123,0.1);" : ""}
 	data-session-id={session.id}
-	onclick={handleClick}
 >
 	<!-- Selection circle (cleanup mode) -->
 	{#if cleanupMode}
@@ -182,61 +182,89 @@
 		</button>
 	{/if}
 
-	<!-- Session indicator dot: attention > done-unviewed > processing -->
-	{#if indicator === "attention"}
-		<span class="w-[7px] h-[7px] rounded-full shrink-0 bg-brand-b"></span>
-	{:else if indicator === "done-unviewed"}
-		<span class="w-[7px] h-[7px] rounded-full shrink-0 border-[1.5px] border-brand-b bg-transparent"></span>
-	{:else if isProcessing}
-		<span
-			class="session-processing-dot w-[7px] h-[7px] rounded-full shrink-0 animate-pulse-dot {active ? 'bg-brand-a' : 'bg-accent'}"
-		></span>
-	{/if}
+	{#if isRenaming}
+		<!-- Session indicator dot: attention > done-unviewed > processing -->
+		{#if indicator === "attention"}
+			<span class="w-[7px] h-[7px] rounded-full shrink-0 bg-brand-b"></span>
+		{:else if indicator === "done-unviewed"}
+			<span class="w-[7px] h-[7px] rounded-full shrink-0 border-[1.5px] border-brand-b bg-transparent"></span>
+		{:else if isProcessing}
+			<span
+				class="session-processing-dot w-[7px] h-[7px] rounded-full shrink-0 animate-pulse-dot {active ? 'bg-brand-a' : 'bg-accent'}"
+			></span>
+		{/if}
 
-	<!-- Title -->
-	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<span
-		class="session-item-title flex-1 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap font-brand"
-		ondblclick={handleDblClick}
-	>
-		{#if isRenaming}
+		<!-- Rename input (not nested inside <a>) -->
+		<span class="session-item-title flex-1 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap font-brand">
 			<input
 				type="text"
-			class="session-rename-input w-full bg-input-bg border border-accent rounded py-px px-1 text-xs text-text outline-none font-brand"
+				class="session-rename-input w-full bg-input-bg border border-accent rounded py-px px-1 text-[16px] md:text-xs text-text outline-none font-brand"
 				bind:value={renameValue}
 				onkeydown={handleRenameKeydown}
 				onblur={handleRenameBlur}
 				onclick={handleRenameClick}
 				use:focusOnMount
 			/>
-		{:else}
-			<span class="session-title-inner inline-block pr-[3em]">{displayTitle}</span>
+		</span>
+
+		<!-- Fork indicator -->
+		{#if session.parentID}
+			<span
+				class="ml-1 text-xs text-text-dimmer shrink-0"
+				title="Forked session"
+			>
+				<Icon name="git-fork" size={11} class="inline-block align-[-1px]" />
+			</span>
 		{/if}
-	</span>
-
-	<!-- Fork indicator -->
-	{#if session.parentID}
-		<span
-			class="ml-1 text-xs text-text-dimmer shrink-0"
-			title="Forked session"
+	{:else}
+		<a
+			href={href || undefined}
+			class="flex flex-1 min-w-0 items-center gap-1 py-1.5 no-underline text-inherit"
+			onclick={handleClick}
+			ondblclick={handleDblClick}
 		>
-			<Icon name="git-fork" size={11} class="inline-block align-[-1px]" />
-		</span>
+			<!-- Session indicator dot: attention > done-unviewed > processing -->
+			{#if indicator === "attention"}
+				<span class="w-[7px] h-[7px] rounded-full shrink-0 bg-brand-b"></span>
+			{:else if indicator === "done-unviewed"}
+				<span class="w-[7px] h-[7px] rounded-full shrink-0 border-[1.5px] border-brand-b bg-transparent"></span>
+			{:else if isProcessing}
+				<span
+					class="session-processing-dot w-[7px] h-[7px] rounded-full shrink-0 animate-pulse-dot {active ? 'bg-brand-a' : 'bg-accent'}"
+				></span>
+			{/if}
+
+			<!-- Title -->
+			<span class="session-item-title flex-1 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap font-brand">
+				<span class="session-title-inner inline-block pr-[3em]">{displayTitle}</span>
+			</span>
+
+			<!-- Fork indicator -->
+			{#if session.parentID}
+				<span
+					class="ml-1 text-xs text-text-dimmer shrink-0"
+					title="Forked session"
+				>
+					<Icon name="git-fork" size={11} class="inline-block align-[-1px]" />
+				</span>
+			{/if}
+
+			<!-- Meta (time ago + message count) -->
+			{#if metaText}
+				<span
+					class="session-item-meta shrink-0 text-sm text-text-dimmer whitespace-nowrap font-brand"
+				>
+					{metaText}
+				</span>
+			{/if}
+		</a>
 	{/if}
 
-	<!-- Meta (time ago + message count) -->
-	{#if metaText && !isRenaming}
-		<span
-		class="session-item-meta shrink-0 text-sm text-text-dimmer whitespace-nowrap font-brand"
-		>
-			{metaText}
-		</span>
-	{/if}
-
-	<!-- Three-dot more button -->
+	<!-- Three-dot more button (sibling of <a>, never nested inside <a>) -->
 	{#if !isRenaming && !cleanupMode}
 		<button
 			bind:this={moreBtnEl}
+			type="button"
 			class="session-more-btn shrink-0 w-5 h-5 border-none rounded p-0 bg-transparent cursor-pointer flex items-center justify-center transition-[opacity,color] duration-100
 			{active
 				? 'text-text-muted group-hover:text-text-secondary hover:text-text hover:bg-bg-alt'
@@ -247,4 +275,4 @@
 			<Icon name="ellipsis" size={13} />
 		</button>
 	{/if}
-</a>
+</div>

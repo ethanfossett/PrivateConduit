@@ -31,23 +31,16 @@ const localStorageMock = vi.hoisted(() => {
 });
 
 import {
-	closePanel,
 	collapseSidebar,
 	confirm,
 	dismissToast,
-	enterPlanMode,
-	enterRewindMode,
-	exitPlanMode,
-	exitRewindMode,
 	expandSidebar,
-	openPanel,
 	removeBanner,
 	resetProjectUI,
 	resolveConfirm,
 	setSidebarPanel,
 	showBanner,
 	showToast,
-	togglePanel,
 	toggleSidebar,
 	uiState,
 } from "../../../src/lib/frontend/stores/ui.svelte.js";
@@ -62,13 +55,7 @@ beforeEach(() => {
 	uiState.mobileSidebarOpen = false;
 	uiState.toasts = [];
 	uiState.confirmDialog = null;
-	uiState.openPanels = new Set();
 	uiState.banners = [];
-	uiState.rewindActive = false;
-	uiState.rewindSelectedUuid = null;
-	uiState.planMode = false;
-	uiState.planContent = null;
-	uiState.planApproval = null;
 	uiState.lightboxSrc = null;
 	uiState.contextPercent = 0;
 	uiState.clientCount = 0;
@@ -205,36 +192,6 @@ describe("resolveConfirm", () => {
 	});
 });
 
-// ─── Panel actions ──────────────────────────────────────────────────────────
-
-describe("openPanel", () => {
-	it("adds panel to openPanels set", () => {
-		openPanel("usage-panel");
-		expect(uiState.openPanels.has("usage-panel")).toBe(true);
-	});
-});
-
-describe("closePanel", () => {
-	it("removes panel from openPanels set", () => {
-		openPanel("usage-panel");
-		closePanel("usage-panel");
-		expect(uiState.openPanels.has("usage-panel")).toBe(false);
-	});
-});
-
-describe("togglePanel", () => {
-	it("opens a closed panel", () => {
-		togglePanel("status-panel");
-		expect(uiState.openPanels.has("status-panel")).toBe(true);
-	});
-
-	it("closes an open panel", () => {
-		openPanel("status-panel");
-		togglePanel("status-panel");
-		expect(uiState.openPanels.has("status-panel")).toBe(false);
-	});
-});
-
 // ─── Banner actions ─────────────────────────────────────────────────────────
 
 describe("showBanner", () => {
@@ -284,45 +241,6 @@ describe("removeBanner", () => {
 		expect(uiState.banners).toHaveLength(1);
 		// biome-ignore lint/style/noNonNullAssertion: safe — guarded by length check
 		expect(uiState.banners[0]!.id).toBe("b2");
-	});
-});
-
-// ─── Rewind mode ────────────────────────────────────────────────────────────
-
-describe("enterRewindMode", () => {
-	it("activates rewind mode and clears selected uuid", () => {
-		enterRewindMode();
-		expect(uiState.rewindActive).toBe(true);
-		expect(uiState.rewindSelectedUuid).toBeNull();
-	});
-});
-
-describe("exitRewindMode", () => {
-	it("deactivates rewind mode", () => {
-		enterRewindMode();
-		exitRewindMode();
-		expect(uiState.rewindActive).toBe(false);
-		expect(uiState.rewindSelectedUuid).toBeNull();
-	});
-});
-
-// ─── Plan mode ──────────────────────────────────────────────────────────────
-
-describe("enterPlanMode", () => {
-	it("activates plan mode", () => {
-		enterPlanMode();
-		expect(uiState.planMode).toBe(true);
-	});
-});
-
-describe("exitPlanMode", () => {
-	it("deactivates plan mode and clears related state", () => {
-		enterPlanMode();
-		uiState.planContent = "some plan";
-		exitPlanMode();
-		expect(uiState.planMode).toBe(false);
-		expect(uiState.planContent).toBeNull();
-		expect(uiState.planApproval).toBeNull();
 	});
 });
 

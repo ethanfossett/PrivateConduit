@@ -83,7 +83,6 @@ const fetchMock = vi.hoisted(() => {
 
 import {
 	applyTheme,
-	closeThemePicker,
 	DEFAULT_THEME_ID,
 	getCurrentTheme,
 	getThemeLists,
@@ -91,7 +90,6 @@ import {
 	loadThemes,
 	onThemeChange,
 	themeState,
-	toggleThemePicker,
 } from "../../../src/lib/frontend/stores/theme.svelte.js";
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
@@ -199,7 +197,6 @@ function resetState() {
 	themeState.themes = {};
 	themeState.customThemeIds = [];
 	themeState.themesLoaded = false;
-	themeState.pickerOpen = false;
 	themeState.computedVars = {};
 	themeState.variant = "light";
 	localStorageMock.clear();
@@ -215,22 +212,6 @@ beforeEach(() => {
 describe("DEFAULT_THEME_ID", () => {
 	it("is 'conduit'", () => {
 		expect(DEFAULT_THEME_ID).toBe("conduit");
-	});
-});
-
-describe("toggleThemePicker / closeThemePicker", () => {
-	it("toggles pickerOpen state", () => {
-		expect(themeState.pickerOpen).toBe(false);
-		toggleThemePicker();
-		expect(themeState.pickerOpen).toBe(true);
-		toggleThemePicker();
-		expect(themeState.pickerOpen).toBe(false);
-	});
-
-	it("closeThemePicker sets pickerOpen to false", () => {
-		themeState.pickerOpen = true;
-		closeThemePicker();
-		expect(themeState.pickerOpen).toBe(false);
 	});
 });
 

@@ -22,6 +22,7 @@
 	import { closeMobileSidebar, confirm, toggleHideSubagentSessions, uiState } from "../../stores/ui.svelte.js";
 	import SessionItem from "./SessionItem.svelte";
 	import SessionContextMenu from "./SessionContextMenu.svelte";
+	import DirectoryAutocomplete from "../project/DirectoryAutocomplete.svelte";
 	import Icon from "../shared/Icon.svelte";
 	import BlockGrid from "../shared/BlockGrid.svelte";
 
@@ -43,6 +44,10 @@
 	// Cleanup mode state
 	let cleanupMode = $state(false);
 	let selectedForDeletion = $state<Set<string>>(new Set());
+
+	// Inline move session modal state
+	let moveModalSessionId = $state<string | null>(null);
+	let moveDirectory = $state("");
 
 	// ─── Derived ────────────────────────────────────────────────────────────────
 
@@ -206,17 +211,39 @@
 	}
 
 	function handleCtxMove(id: string) {
-		const directory = window.prompt(
-			"Move session to directory (absolute or relative path):",
-		);
-		if (directory?.trim()) {
-			wsSend({
-				type: "move_session",
-				sessionId: id,
-				directory: directory.trim(),
-			});
-		}
+		moveModalSessionId = id;
+		moveDirectory = "";
 	}
+
+	function closeMoveModal() {
+		moveModalSessionId = null;
+		moveDirectory = "";
+	}
+
+	function submitMoveSession(e?: Event) {
+		e?.preventDefault();
+		const id = moveModalSessionId;
+		const directory = moveDirectory.trim();
+		if (!id || !directory) return;
+		wsSend({
+			type: "move_session",
+			sessionId: id,
+			directory,
+		});
+		closeMoveModal();
+	}
+
+	$effect(() => {
+		if (!moveModalSessionId) return;
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.key === "Escape") {
+				e.preventDefault();
+				closeMoveModal();
+			}
+		};
+		document.addEventListener("keydown", onKeyDown);
+		return () => document.removeEventListener("keydown", onKeyDown);
+	});
 
 	function resetCleanupMode() {
 		cleanupMode = false;
@@ -372,7 +399,7 @@
 				placeholder="Search sessions..."
 				autocomplete="off"
 				spellcheck="false"
-			class="w-full bg-input-bg border border-border rounded-lg py-1.5 px-2.5 text-xs text-text outline-none focus:border-accent placeholder:text-text-dimmer font-brand"
+				class="w-full bg-input-bg border border-border rounded-lg py-1.5 px-2.5 text-[16px] md:text-sm text-text outline-none focus:border-accent placeholder:text-text-dimmer font-brand"
 				value={localSearchValue}
 				oninput={handleSearchInput}
 				onkeydown={handleSearchKeydown}
@@ -388,7 +415,7 @@
 				<h3 class="px-3 text-xs text-text-muted">Needs attention</h3>
 				{#each needsAttention as session (session.id)}
 					<button type="button" class="block min-h-[44px] w-full truncate px-3 text-left text-sm text-accent"
-						onclick={() => { switchToSession(session.id, wsSend); }}>{session.title}</button>
+						onclick={() => handleSwitchSession(session.id)}>{session.title}</button>
 				{/each}
 			</section>
 		{/if}
@@ -487,4 +514,52 @@
 		onmove={handleCtxMove}
 		onclose={handleCloseContextMenu}
 	/>
+{/if}
+
+{#if moveModalSessionId}
+	<!-- svelte-ignore a11y_click_events_have_key_events -->
+	<!-- svelte-ignore a11y_no_static_element_interactions -->
+	<div
+		class="fixed inset-0 z-[500] flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
+		onclick={closeMoveModal}
+	>
+		<div
+			role="dialog"
+			aria-modal="true"
+			aria-labelledby="move-session-dialog-title"
+			tabindex="-1"
+			class="w-full max-w-[420px] rounded-xl border border-border bg-bg-surface p-4 shadow-xl font-brand"
+			onclick={(e) => e.stopPropagation()}
+		>
+			<h2 id="move-session-dialog-title" class="text-sm font-semibold text-text mb-1">
+				Move session
+			</h2>
+			<p class="text-xs text-text-muted mb-3">
+				Choose a directory (absolute or relative path) to move this session to.
+			</p>
+			<form onsubmit={submitMoveSession} class="space-y-3">
+				<DirectoryAutocomplete
+					bind:value={moveDirectory}
+					placeholder="/path/to/directory"
+					onsubmit={submitMoveSession}
+				/>
+				<div class="flex items-center justify-end gap-2">
+					<button
+						type="button"
+						class="min-h-[44px] md:min-h-[34px] rounded-lg border border-border bg-transparent px-3.5 py-1.5 text-xs font-medium text-text-muted cursor-pointer hover:bg-bg-alt hover:text-text transition-colors"
+						onclick={closeMoveModal}
+					>
+						Cancel
+					</button>
+					<button
+						type="submit"
+						disabled={!moveDirectory.trim()}
+						class="min-h-[44px] md:min-h-[34px] rounded-lg border-none bg-accent px-3.5 py-1.5 text-xs font-medium text-bg cursor-pointer hover:opacity-90 disabled:opacity-40 disabled:cursor-default transition-opacity"
+					>
+						Move
+					</button>
+				</div>
+			</form>
+		</div>
+	</div>
 {/if}

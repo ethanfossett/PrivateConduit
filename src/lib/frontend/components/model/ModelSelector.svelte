@@ -11,19 +11,28 @@
 	import {
 		discoveryState,
 		getActiveModel,
+		getCurrentProviderLocality,
 		getProviderGroups,
 		formatModelName,
 		isProviderConfigured,
 	} from "../../stores/discovery.svelte.js";
+	import { getProxyDetection } from "../../stores/instance.svelte.js";
 	import { sessionState } from "../../stores/session.svelte.js";
 	import { showToast } from "../../stores/ui.svelte.js";
 	import { wsSend } from "../../stores/ws.svelte.js";
+	import {
+		classifyProviderLocality,
+		formatLocalityLabel,
+		type ProviderLocality,
+	} from "../../utils/provider-locality.js";
 	import type { ModelCost, ModelInfo, ProviderGroup } from "../../types.js";
 
 	// ─── State ──────────────────────────────────────────────────────────────────
 
 	let dropdownOpen = $state(false);
 	let variantRef: ModelVariant | undefined = $state();
+	let triggerEl: HTMLButtonElement | undefined = $state();
+	let dropdownPos = $state({ left: 12, bottom: 12 });
 
 	// ─── Derived ────────────────────────────────────────────────────────────────
 
@@ -56,14 +65,29 @@
 		return "Select model";
 	});
 
+	const currentLocality = $derived(getCurrentProviderLocality());
+
 	const providerLocation = $derived.by(() => {
-		const id = discoveryState.currentProviderId;
-		const provider = discoveryState.providers.find((entry) => entry.id === id);
-		if (provider?.location === "loopback") return "On OpenCode host";
-		if (provider?.location === "network") return "Network provider";
-		if (["nodecode", "openai", "anthropic", "google", "openrouter", "opencode", "opencode-go", "github-copilot"].includes(id)) return "Hosted";
-		return id ? "Endpoint unknown" : "";
+		if (!discoveryState.currentProviderId && !discoveryState.currentModelId) {
+			return "";
+		}
+		return formatLocalityLabel(currentLocality);
 	});
+
+	function getGroupLocality(group: ProviderGroup): ProviderLocality {
+		const proxy = getProxyDetection();
+		const sampleModelId = group.models[0]?.id;
+		return classifyProviderLocality({
+			providerId: group.provider.id,
+			...(group.provider.name ? { providerName: group.provider.name } : {}),
+			...(group.provider.location ? { location: group.provider.location } : {}),
+			...(group.provider.endpointPort !== undefined
+				? { endpointPort: group.provider.endpointPort }
+				: {}),
+			...(sampleModelId ? { modelId: sampleModelId } : {}),
+			detectedProxyPort: proxy?.found ? proxy.port : null,
+		});
+	}
 
 	const hasModel = $derived(!!discoveryState.currentModelId);
 
@@ -150,9 +174,24 @@
 
 	// ─── Handlers ───────────────────────────────────────────────────────────────
 
+	function updateDropdownPosition() {
+		if (!triggerEl) return;
+		const rect = triggerEl.getBoundingClientRect();
+		const panelWidth = Math.min(320, Math.max(180, window.innerWidth - 24));
+		const left = Math.max(
+			12,
+			Math.min(rect.left, window.innerWidth - panelWidth - 12),
+		);
+		const bottom = Math.max(8, window.innerHeight - rect.top + 4);
+		dropdownPos = { left, bottom };
+	}
+
 	function toggleDropdown(e: MouseEvent) {
 		e.stopPropagation();
 		variantRef?.close();
+		if (!dropdownOpen) {
+			updateDropdownPosition();
+		}
 		dropdownOpen = !dropdownOpen;
 		if (!dropdownOpen) modelQuery = "";
 	}
@@ -195,17 +234,29 @@
 			document.removeEventListener("keydown", handleKeydown);
 		};
 	});
+
+	$effect(() => {
+		if (!dropdownOpen) return;
+		updateDropdownPosition();
+		window.addEventListener("resize", updateDropdownPosition);
+		window.addEventListener("scroll", updateDropdownPosition, true);
+		return () => {
+			window.removeEventListener("resize", updateDropdownPosition);
+			window.removeEventListener("scroll", updateDropdownPosition, true);
+		};
+	});
 </script>
 
 <div id="model-display" class="relative inline-flex items-center" use:clickOutside={() => { dropdownOpen = false; }}>
 	<!-- Model button -->
 	<button
-	class="model-btn inline-flex items-center gap-[2px] h-9 px-2 border-none bg-transparent text-text-muted text-xs font-medium cursor-pointer whitespace-nowrap transition-[background,color] duration-150 rounded-[10px] max-w-[180px] max-sm:max-w-[120px] hover:bg-bg-alt hover:text-text-secondary font-brand {hasModel ? '' : 'opacity-50'}"
+		bind:this={triggerEl}
+		class="model-btn inline-flex items-center gap-[2px] h-9 max-md:min-h-[44px] px-2 border-none bg-transparent text-text-muted text-xs font-medium cursor-pointer whitespace-nowrap transition-[background,color] duration-150 rounded-[10px] max-w-[180px] max-sm:max-w-[120px] hover:bg-bg-alt hover:text-text-secondary font-brand {hasModel ? '' : 'opacity-50'}"
 		title="Switch model"
 		onclick={toggleDropdown}
 	>
 		<span class="model-label overflow-hidden text-ellipsis whitespace-nowrap">
-			{displayName}{#if providerLocation}<span class="ms-1 text-[10px] font-normal text-text-muted">· {providerLocation}</span>{/if}
+			{displayName}{#if providerLocation}<span class="ms-1 text-[10px] font-normal {currentLocality === 'local' ? 'text-success' : 'text-text-muted'}" data-testid="model-locality-label">· {providerLocation}</span>{/if}
 		</span>
 		<Icon name="chevron-down" size={10} class="shrink-0 opacity-50" />
 	</button>
@@ -216,13 +267,14 @@
 	<!-- Model dropdown -->
 	{#if dropdownOpen}
 		<div
-		class="model-dropdown absolute bottom-[calc(100%+4px)] left-0 min-w-80 max-w-[90vw] max-h-[400px] overflow-y-auto bg-bg-alt border border-border rounded-xl shadow-[0_-4px_24px_rgba(var(--shadow-rgb),0.4)] z-[200] py-1.5 font-brand"
+			class="model-dropdown fixed w-[min(20rem,calc(100vw-1.5rem))] max-w-[calc(100vw-1.5rem)] max-h-[400px] overflow-y-auto bg-bg-alt border border-border rounded-xl shadow-[0_-4px_24px_rgba(var(--shadow-rgb),0.4)] z-[200] py-1.5 font-brand"
+			style="left: {dropdownPos.left}px; bottom: {dropdownPos.bottom}px;"
 		>
 			<div class="sticky top-0 z-[1] bg-bg-alt px-2 py-1.5">
 				<input
 					type="text"
 					placeholder="Search models…"
-					class="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-sm text-text outline-none placeholder:text-text-dimmer"
+					class="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-[16px] md:text-sm text-text outline-none placeholder:text-text-dimmer"
 					bind:value={modelQuery}
 					onclick={(e) => e.stopPropagation()}
 				/>
@@ -235,11 +287,17 @@
 				</div>
 			{:else}
 				{#each visibleGroups as group (group.provider.id)}
+					{@const groupLocality = getGroupLocality(group)}
 					<div class={providerSectionClass(group)}>
 						<div
-							class="model-provider-header py-2 px-3.5 pt-2 text-sm font-semibold uppercase tracking-[0.5px] text-text-dimmer"
+							class="model-provider-header flex items-center justify-between gap-2 py-2 px-3.5 pt-2 text-sm font-semibold uppercase tracking-[0.5px] text-text-dimmer"
 						>
-							{group.provider.name || group.provider.id}
+							<span class="truncate">{group.provider.name || group.provider.id}</span>
+							<span
+								class="shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-medium normal-case tracking-normal {groupLocality === 'local' ? 'border-success/35 bg-success/10 text-success' : 'border-border bg-bg text-text-muted'}"
+							>
+								{formatLocalityLabel(groupLocality)}
+							</span>
 						</div>
 						{#each group.models as model (model.id)}
 							{@const cost = formatCost(model.cost)}

@@ -19,7 +19,10 @@
 		query: string;
 		visible: boolean;
 		commands: CommandInfo[];
-		onSelect: (command: string) => void;
+		onSelect: (
+			command: string,
+			meta?: { command: CommandInfo; trigger: "enter" | "tab" | "click" },
+		) => void;
 		onClose: () => void;
 	} = $props();
 
@@ -70,12 +73,20 @@
 				return true;
 			}
 
-			case "Tab":
+			case "Tab": {
+				e.preventDefault();
+				const selected = filtered[activeIndex];
+				if (filtered.length > 0 && selected) {
+					selectCommand(selected, "tab");
+				}
+				return true;
+			}
+
 			case "Enter": {
 				e.preventDefault();
 				const selected = filtered[activeIndex];
 				if (filtered.length > 0 && selected) {
-					selectCommand(selected);
+					selectCommand(selected, "enter");
 				}
 				return true;
 			}
@@ -93,8 +104,11 @@
 
 	// ─── Helpers ────────────────────────────────────────────────────────────────
 
-	function selectCommand(cmd: CommandInfo): void {
-		onSelect(`/${cmd.name} `);
+	function selectCommand(
+		cmd: CommandInfo,
+		trigger: "enter" | "tab" | "click",
+	): void {
+		onSelect(`/${cmd.name} `, { command: cmd, trigger });
 	}
 
 	function scrollActiveIntoView(): void {
@@ -123,7 +137,7 @@
 					aria-selected={i === activeIndex}
 					onmousedown={(e) => {
 						e.preventDefault();
-						selectCommand(cmd);
+						selectCommand(cmd, "click");
 					}}
 					onmouseenter={() => {
 						activeIndex = i;

@@ -6,6 +6,7 @@ import type {
 	ProjectsListResponse,
 } from "../../shared-types.js";
 import { getVersion } from "../../version.js";
+import { BodyTooLargeError, readBody } from "../http-utils.js";
 import { matchRoute } from "../route-match.js";
 import { serveStaticFile } from "../static-files.js";
 
@@ -27,6 +28,7 @@ export interface RouterProject {
 export interface ProjectRouteDeps {
 	staticDir: string;
 	getProjects: () => RouterProject[];
+	addProject?: ((directory: string) => Promise<RouterProject>) | undefined;
 	removeProject?: ((slug: string) => Promise<void>) | undefined;
 	codeReview?: ((slug: string) => Promise<object>) | undefined;
 	createWorktree?: ((slug: string) => Promise<object>) | undefined;
@@ -113,6 +115,95 @@ export async function handleProjectApiRoutes(
 				version: getVersion(),
 			} satisfies ProjectsListResponse),
 		);
+		return true;
+	}
+
+	// Add project API
+	if (pathname === "/api/projects" && req.method === "POST") {
+		if (!deps.addProject) {
+			res.writeHead(501, { "Content-Type": "application/json" });
+			res.end(
+				JSON.stringify({
+					error: {
+						code: "NOT_SUPPORTED",
+						message: "Adding projects is not supported in this mode",
+					},
+				} satisfies ApiError),
+			);
+			return true;
+		}
+		let rawBody: string;
+		try {
+			rawBody = await readBody(req, 16_384);
+		} catch (err) {
+			const status = err instanceof BodyTooLargeError ? 413 : 400;
+			res.writeHead(status, { "Content-Type": "application/json" });
+			res.end(
+				JSON.stringify({
+					error: {
+						code:
+							err instanceof BodyTooLargeError
+								? "BODY_TOO_LARGE"
+								: "INVALID_PROJECT",
+						message:
+							err instanceof Error
+								? err.message
+								: "Could not read request body",
+					},
+				} satisfies ApiError),
+			);
+			return true;
+		}
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(rawBody);
+		} catch {
+			res.writeHead(400, { "Content-Type": "application/json" });
+			res.end(
+				JSON.stringify({
+					error: {
+						code: "INVALID_PROJECT",
+						message: "Request body must be valid JSON",
+					},
+				} satisfies ApiError),
+			);
+			return true;
+		}
+		const directory =
+			parsed &&
+			typeof parsed === "object" &&
+			!Array.isArray(parsed) &&
+			typeof (parsed as { directory?: unknown }).directory === "string"
+				? (parsed as { directory: string }).directory.trim()
+				: "";
+		if (!directory) {
+			res.writeHead(400, { "Content-Type": "application/json" });
+			res.end(
+				JSON.stringify({
+					error: {
+						code: "INVALID_PROJECT",
+						message: "Project directory path is required",
+					},
+				} satisfies ApiError),
+			);
+			return true;
+		}
+		try {
+			const created = await deps.addProject(directory);
+			res.writeHead(201, { "Content-Type": "application/json" });
+			res.end(JSON.stringify({ project: serializeProject(created) }));
+		} catch (err) {
+			res.writeHead(400, { "Content-Type": "application/json" });
+			res.end(
+				JSON.stringify({
+					error: {
+						code: "INVALID_PROJECT",
+						message:
+							err instanceof Error ? err.message : "Invalid project directory",
+					},
+				} satisfies ApiError),
+			);
+		}
 		return true;
 	}
 

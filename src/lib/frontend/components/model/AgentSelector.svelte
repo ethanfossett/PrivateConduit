@@ -1,6 +1,6 @@
 <!-- ─── Agent Selector ──────────────────────────────────────────────────────── -->
 <!-- Dropdown picker for switching between OpenCode agents. -->
-<!-- Uses a body-level portal so the dropdown escapes all ancestor clipping. -->
+<!-- Renders declaratively with fixed viewport-clamped positioning. -->
 
 <script lang="ts">
 	import Icon from "../shared/Icon.svelte";
@@ -17,7 +17,8 @@
 
 	let dropdownOpen = $state(false);
 	let triggerEl: HTMLButtonElement | undefined = $state();
-	let portalEl: HTMLDivElement | undefined = $state();
+	let dropdownEl: HTMLDivElement | undefined = $state();
+	let dropdownPos = $state({ left: 8, bottom: 8 });
 
 	// ─── Derived ────────────────────────────────────────────────────────────────
 
@@ -25,9 +26,7 @@
 	const visibleAgents = $derived(discoveryState.agents);
 
 	/** Effective active agent — falls back to first visible when activeAgentId is null. */
-	const effectiveAgent = $derived(
-		getActiveAgent() ?? visibleAgents[0],
-	);
+	const effectiveAgent = $derived(getActiveAgent() ?? visibleAgents[0]);
 	const shouldHide = $derived(visibleAgents.length <= 1);
 
 	/** Display name for the trigger button. */
@@ -51,47 +50,28 @@
 		return agent.id === (discoveryState.activeAgentId ?? visibleAgents[0]?.id);
 	}
 
-	/** Position the portal dropdown above the trigger button. */
-	function positionPortal() {
-		if (!triggerEl || !portalEl) return;
+	/** Compute fixed coordinates clamped within the viewport so the menu never clips. */
+	function updatePosition() {
+		if (!triggerEl) return;
 		const rect = triggerEl.getBoundingClientRect();
-		portalEl.style.position = "fixed";
-		portalEl.style.left = `${rect.left}px`;
-		portalEl.style.bottom = `${window.innerHeight - rect.top + 4}px`;
-		portalEl.style.zIndex = "9999";
+		const panelWidth = Math.min(224, window.innerWidth - 16);
+		const left = Math.max(
+			8,
+			Math.min(rect.left, window.innerWidth - panelWidth - 8),
+		);
+		const bottom = Math.max(8, window.innerHeight - rect.top + 4);
+		dropdownPos = { left, bottom };
 	}
 
 	// ─── Handlers ───────────────────────────────────────────────────────────────
 
 	function open() {
+		updatePosition();
 		dropdownOpen = true;
-		// Create portal container on body
-		portalEl = document.createElement("div");
-		portalEl.id = "agent-dropdown-portal";
-		document.body.appendChild(portalEl);
-
-		// Build dropdown content
-		portalEl.innerHTML = buildDropdownHTML();
-		positionPortal();
-
-		// Attach click handlers to items
-		for (const btn of portalEl.querySelectorAll<HTMLButtonElement>("[data-agent-id]")) {
-			btn.addEventListener("click", (e) => {
-				e.stopPropagation();
-				const agentId = btn.dataset.agentId;
-				if (!agentId) return;
-				const agent = visibleAgents.find((a) => a.id === agentId);
-				if (agent) handleAgentClick(agent);
-			});
-		}
 	}
 
 	function close() {
 		dropdownOpen = false;
-		if (portalEl) {
-			portalEl.remove();
-			portalEl = undefined;
-		}
 	}
 
 	function toggleDropdown(e: MouseEvent) {
@@ -130,44 +110,8 @@
 		if (!dropdownOpen) return;
 		const target = e.target as HTMLElement;
 		if (triggerEl?.contains(target)) return;
-		if (portalEl?.contains(target)) return;
+		if (dropdownEl?.contains(target)) return;
 		close();
-	}
-
-	/** Build dropdown HTML string for portal injection. */
-	function buildDropdownHTML(): string {
-		if (visibleAgents.length === 0) {
-			return `<div style="position:fixed; z-index:9999;" class="w-56 max-w-[90vw] bg-bg-alt border border-border rounded-xl shadow-[0_-4px_24px_rgba(var(--shadow-rgb),0.4)] py-1.5">
-				<div class="py-4 px-3.5 text-center text-base text-text-dimmer">No agents available</div>
-			</div>`;
-		}
-		const items = visibleAgents
-			.map((agent) => {
-				const active = isActive(agent);
-				const check = active
-					? '<span style="color:var(--color-accent);font-weight:bold">&#10003; </span>'
-					: "";
-				const desc = agent.description
-					? `<span style="display:block;font-size:10px;color:var(--color-text-dimmer);line-height:1.3;margin-top:2px">${escapeHtml(agent.description)}</span>`
-					: "";
-				const activeStyle = active ? "color:var(--color-accent);" : "";
-				return `<button data-agent-id="${escapeAttr(agent.id)}" style="display:flex;align-items:baseline;gap:8px;width:100%;padding:6px 14px;margin:0;border:none;background:transparent;color:var(--color-text);font-family:var(--font-brand);font-size:12px;text-align:left;cursor:pointer;line-height:1.4;${activeStyle}" onmouseenter="this.style.background='var(--color-bg-alt)'" onmouseleave="this.style.background='transparent'">
-					<span style="flex:1;min-width:0">
-						<span style="display:flex;align-items:center;gap:4px">${check}${escapeHtml(displayLabel(agent))}</span>
-						${desc}
-					</span>
-				</button>`;
-			})
-			.join("");
-		return `<div class="agent-dropdown-panel" style="width:14rem;max-width:90vw;background:var(--color-bg-alt);border:1px solid var(--color-border);border-radius:12px;box-shadow:0 -4px 24px rgba(var(--shadow-rgb),0.4);padding:6px 0">${items}</div>`;
-	}
-
-	function escapeHtml(s: string): string {
-		return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-	}
-
-	function escapeAttr(s: string): string {
-		return s.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
 	}
 
 	// ─── Lifecycle ──────────────────────────────────────────────────────────────
@@ -178,11 +122,17 @@
 		return () => {
 			document.removeEventListener("click", handleOutsideClick);
 			document.removeEventListener("keydown", handleKeydown);
-			// Clean up portal on unmount
-			if (portalEl) {
-				portalEl.remove();
-				portalEl = undefined;
-			}
+		};
+	});
+
+	$effect(() => {
+		if (!dropdownOpen) return;
+		updatePosition();
+		window.addEventListener("resize", updatePosition);
+		window.addEventListener("scroll", updatePosition, true);
+		return () => {
+			window.removeEventListener("resize", updatePosition);
+			window.removeEventListener("scroll", updatePosition, true);
 		};
 	});
 </script>
@@ -190,7 +140,9 @@
 <div id="agent-selector" class:hidden={shouldHide}>
 	<button
 		bind:this={triggerEl}
-	class="inline-flex items-center gap-[2px] h-9 px-2 border-none bg-transparent text-text-muted text-xs font-medium cursor-pointer whitespace-nowrap transition-[background,color] duration-150 rounded-[10px] max-w-[160px] hover:bg-bg-alt hover:text-text-secondary font-brand"
+		type="button"
+		aria-expanded={dropdownOpen}
+		class="inline-flex items-center gap-[2px] h-9 max-md:min-h-[44px] px-2 border-none bg-transparent text-text-muted text-xs font-medium cursor-pointer whitespace-nowrap transition-[background,color] duration-150 rounded-[10px] max-w-[160px] hover:bg-bg-alt hover:text-text-secondary font-brand"
 		title="Switch agent"
 		onclick={toggleDropdown}
 	>
@@ -199,4 +151,45 @@
 		</span>
 		<Icon name="chevron-down" size={10} class="shrink-0 opacity-50" />
 	</button>
+
+	{#if dropdownOpen}
+		<div
+			bind:this={dropdownEl}
+			class="agent-dropdown-panel fixed z-[9999] w-56 max-w-[calc(100vw-1rem)] bg-bg-alt border border-border rounded-xl shadow-[0_-4px_24px_rgba(var(--shadow-rgb),0.4)] py-1.5 font-brand"
+			style="left: {dropdownPos.left}px; bottom: {dropdownPos.bottom}px;"
+		>
+			{#if visibleAgents.length === 0}
+				<div class="py-4 px-3.5 text-center text-base text-text-dimmer">
+					No agents available
+				</div>
+			{:else}
+				{#each visibleAgents as agent (agent.id)}
+					{@const active = isActive(agent)}
+					<button
+						type="button"
+						data-agent-id={agent.id}
+						class="flex items-baseline gap-2 w-full py-1.5 px-3.5 max-md:min-h-[44px] m-0 border-none bg-transparent text-xs text-left cursor-pointer leading-[1.4] transition-colors duration-100 hover:bg-bg font-brand {active ? 'text-accent' : 'text-text'}"
+						onclick={(e) => {
+							e.stopPropagation();
+							handleAgentClick(agent);
+						}}
+					>
+						<span class="flex-1 min-w-0">
+							<span class="flex items-center gap-1">
+								{#if active}
+									<span class="text-accent font-bold">&#10003;</span>
+								{/if}
+								{displayLabel(agent)}
+							</span>
+							{#if agent.description}
+								<span class="block text-[10px] text-text-dimmer leading-[1.3] mt-0.5">
+									{agent.description}
+								</span>
+							{/if}
+						</span>
+					</button>
+				{/each}
+			{/if}
+		</div>
+	{/if}
 </div>

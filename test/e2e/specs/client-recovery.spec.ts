@@ -97,7 +97,12 @@ test("reviews the Git commit and shows the isolated branch before opening it", a
 	);
 	const app = new AppPage(page);
 	await app.goto(relayUrl);
-	await page.getByRole("button", { name: "Review run" }).click();
+	if (await app.isMobileViewport()) {
+		await page.locator("#header-more-btn").click();
+		await page.getByRole("menuitem", { name: "Review changes (VCS)" }).click();
+	} else {
+		await page.getByRole("button", { name: "Review run" }).click();
+	}
 	await expect(page.getByText(/Synthetic checkpoint/)).toBeVisible();
 	await expect(page.getByText(/1 ahead, 0 behind/)).toBeVisible();
 	await page.getByRole("button", { name: "Start in a new worktree" }).click();
@@ -131,7 +136,9 @@ test("a disconnected submission keeps the draft and does not add a sent bubble",
 	rejectReconnect = true;
 	socket?.close();
 	await expect(page.locator("#reconnect-banner")).toBeVisible();
-	await app.input.press("Enter");
+	await app.input.press(
+		(await app.isMobileViewport()) ? "Control+Enter" : "Enter",
+	);
 	await expect(app.input).toHaveValue("Retain this disconnected message");
 	await expect(page.locator(".msg-user")).toHaveCount(before);
 	rejectReconnect = false;
@@ -654,8 +661,14 @@ test("NodeCode connects, tests, and opens a chat on the selected model", async (
 			server.send(raw);
 		});
 	});
-	await new AppPage(page).goto(relayUrl);
-	await page.locator("#header-settings-btn").click();
+	const app = new AppPage(page);
+	await app.goto(relayUrl);
+	if (await app.isMobileViewport()) {
+		await page.locator("#header-more-btn").click();
+		await page.getByRole("menuitem", { name: "Settings" }).click();
+	} else {
+		await page.locator("#header-settings-btn").click();
+	}
 	await page.getByRole("button", { name: "Integrations", exact: true }).click();
 	const card = page.getByRole("region", { name: "NodeCode · Cyber v1" });
 	await card.getByLabel("NodeCode API key").fill("sk-nc-browser-mock");

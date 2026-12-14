@@ -10,7 +10,7 @@
 		assessPermissionRisk,
 		formatPermissionDetails,
 	} from "../../utils/permission-risk.js";
-	let { request }: { request: PermissionRequest } = $props();
+	let { request, inline = false }: { request: PermissionRequest; inline?: boolean } = $props();
 
 	let resolved = $state<"allow" | "allow_always" | "deny" | null>(null);
 	let showAlwaysOptions = $state(false);
@@ -57,7 +57,7 @@
 </script>
 
 <div
-	class="my-2 mx-auto max-w-[760px] px-4"
+	class={inline ? "" : "my-2 mx-auto max-w-[760px] px-5"}
 	data-request-id={request.requestId}
 >
 	<div
@@ -105,7 +105,7 @@
 				{#if details.truncated}
 					<button
 						type="button"
-						class="mt-1 text-xs text-accent hover:underline cursor-pointer bg-transparent border-none p-0"
+						class="mt-1 max-md:min-h-[44px] inline-flex items-center text-xs text-accent hover:underline cursor-pointer bg-transparent border-none p-0"
 						onclick={() => { expanded = !expanded; }}
 					>
 						{expanded ? "Collapse" : "Show full details"}
@@ -143,14 +143,16 @@
 						<div class="text-xs text-text-secondary mb-0.5">Always allow:</div>
 						{#each alwaysPatterns as pattern}
 							<button
-								class="w-full text-left px-3 py-2 rounded-lg border border-border cursor-pointer font-mono text-xs text-text-secondary hover:bg-success/[0.06] hover:text-success/80 hover:border-success/15 break-all"
+								type="button"
+								class="w-full text-left px-3 py-2 max-md:min-h-[44px] rounded-lg border border-border cursor-pointer font-mono text-xs text-text-secondary hover:bg-success/[0.06] hover:text-success/80 hover:border-success/15 break-all"
 								onclick={() => handleAlwaysAllowPattern(pattern)}
 							>
 								{pattern}
 							</button>
 						{/each}
 						<button
-							class="w-full text-left px-3 py-2 rounded-lg border border-amber-500/30 cursor-pointer font-sans text-xs font-medium text-amber-300 hover:bg-amber-500/10"
+							type="button"
+							class="w-full text-left px-3 py-2 max-md:min-h-[44px] rounded-lg border border-amber-500/30 cursor-pointer font-sans text-xs font-medium text-amber-300 hover:bg-amber-500/10"
 							onclick={handleAlwaysAllowTool}
 						>
 							All <span class="font-mono">{request.toolName}</span> operations
@@ -163,7 +165,8 @@
 							No narrow pattern was provided. Confirm allowing ALL <span class="font-mono font-semibold">{request.toolName}</span> operations (*)?
 						</div>
 						<button
-							class="w-full text-left px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 cursor-pointer font-sans text-xs font-medium text-amber-200 hover:bg-amber-500/20"
+							type="button"
+							class="w-full text-left px-3 py-2 max-md:min-h-[44px] rounded-lg border border-amber-500/40 bg-amber-500/10 cursor-pointer font-sans text-xs font-medium text-amber-200 hover:bg-amber-500/20"
 							onclick={handleAlwaysAllowTool}
 						>
 							All <span class="font-mono">{request.toolName}</span> operations

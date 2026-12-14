@@ -57,6 +57,7 @@ import {
 	handleDefaultModelInfo,
 	handleModelInfo,
 	handleModelList,
+	handleReadOnlyInfo,
 	handleSkillList,
 	handleSystemPromptInfo,
 	handleVariantInfo,
@@ -575,6 +576,9 @@ export function handleMessage(msg: RelayMessage): void {
 			break;
 		case "agent_info":
 			handleAgentInfo(msg);
+			break;
+		case "read_only_info":
+			handleReadOnlyInfo(msg);
 			break;
 		case "system_prompt_info":
 			handleSystemPromptInfo(msg);

@@ -3,7 +3,7 @@
 <!-- Command menu triggered by "/" prefix. -->
 
 <script lang="ts">
-	import { onDestroy, untrack } from "svelte";
+	import { onDestroy, onMount, untrack } from "svelte";
 	import Icon from "../shared/Icon.svelte";
 	import AgentSelector from "../model/AgentSelector.svelte";
 	import AttachMenu from "./AttachMenu.svelte";
@@ -15,23 +15,42 @@
 	import ModelSelector from "../model/ModelSelector.svelte";
 	// biome-ignore lint/style/useImportType: SubagentBackBar is used as a value for bind:this
 	import SubagentBackBar from "../chat/SubagentBackBar.svelte";
+	import ChatDictation from "../chat/ChatDictation.svelte";
 	import PastePreview from "../chat/PastePreview.svelte";
-	import SkillMenu from "./SkillMenu.svelte";
+	import SecretReviewModal from "./SecretReviewModal.svelte";
 	import { addUserMessage, inputSyncState, isProcessing } from "../../stores/chat.svelte.js";
 	import {
 		cancelInboxItem,
 		getQueuedItems,
 		setInboxDelivery,
 	} from "../../stores/inbox.svelte.js";
-	import { discoveryState, extractSlashQuery } from "../../stores/discovery.svelte.js";
-	import { extractAtQuery, fileTreeState, filterFiles } from "../../stores/file-tree.svelte.js";
+	import {
+		discoveryState,
+		extractSlashQuery,
+		formatModelName,
+		getActiveModel,
+		getCurrentProviderLocality,
+		isCurrentSessionReadOnly,
+		toggleReadOnlyMode,
+	} from "../../stores/discovery.svelte.js";
+	import {
+		extractAtQuery,
+		fileTreeState,
+		filterFiles,
+		isSensitiveAutocompletePath,
+	} from "../../stores/file-tree.svelte.js";
 	import {
 		filterReferences,
 		findReferenceByMention,
 		referenceMentionAttachment,
 		referenceState,
 	} from "../../stores/reference.svelte.js";
-	import type { PendingAttachment, PromptFileAttachment, SkillInfo } from "../../types.js";
+	import type {
+		CommandInfo,
+		PendingAttachment,
+		PromptFileAttachment,
+		SkillInfo,
+	} from "../../types.js";
 	import {
 		detectMimeType,
 		fetchFileContent,
@@ -45,21 +64,28 @@
 	import { clearAcceptedDraft, draftKey, loadDraft, saveDraft } from "../../utils/drafts.js";
 	import { slugState } from "../../stores/router.svelte.js";
 	import { sessionState } from "../../stores/session.svelte.js";
-	import { showToast } from "../../stores/ui.svelte.js";
-	import { uiState } from "../../stores/ui.svelte.js";
+	import { confirm, showToast, uiState } from "../../stores/ui.svelte.js";
 	import { hasUnconfirmedSubmission } from "../../utils/submission-identity.js";
 	import { submissionState, submitPrompt } from "../../stores/submissions.svelte.js";
 	import { wsSend } from "../../stores/ws.svelte.js";
 	import { formatFileSize } from "../../utils/format.js";
 	import { buildAttachedMessage, parseAtReferences } from "../../utils/file-attach.js";
 	import type { FileAttachment } from "../../utils/file-attach.js";
+	import {
+		formatLocalityLabel,
+		isHostedLocality,
+	} from "../../utils/provider-locality.js";
+	import {
+		decodeTextDataUrl,
+		type SecretMatch,
+		scanOutboundPayload,
+	} from "../../utils/secret-scanner.js";
 
 	// ─── State ─────────────────────────────────────────────────────────────────
 
 	let inputText = $state("");
 	let textareaEl: HTMLTextAreaElement | undefined = $state();
 	let attachMenuOpen = $state(false);
-	let skillMenuOpen = $state(false);
 	let pendingAttachments = $state<PendingAttachment[]>([]);
 	let preparingSend = $state(false);
 	let unconfirmedSend = $state(false);
@@ -67,10 +93,50 @@
 	let fileMenuRef: FileMenu | undefined = $state();
 	let subagentBackBarRef: SubagentBackBar | undefined = $state();
 	let cursorPos = $state(0);
-	let isRecording = $state(false);
-	let isTranscribing = $state(false);
-	let mediaRecorder: MediaRecorder | null = null;
-	let recordedChunks: Blob[] = [];
+	let isCoarsePointer = $state(false);
+	let dictationActive = $state(false);
+	let isDragOver = $state(false);
+	let dragDepth = 0;
+
+	type SecretReviewDecision = "redact" | "send_anyway" | "cancel";
+	let secretReview = $state<{
+		matches: SecretMatch[];
+		providerLabel: string;
+		localityLabel: string;
+		resolve: (decision: SecretReviewDecision) => void;
+	} | null>(null);
+
+	function requestSecretReview(
+		matches: SecretMatch[],
+		providerLabel: string,
+		localityLabel: string,
+	): Promise<SecretReviewDecision> {
+		if (secretReview) {
+			secretReview.resolve("cancel");
+			secretReview = null;
+		}
+		return new Promise((resolve) => {
+			secretReview = { matches, providerLabel, localityLabel, resolve };
+		});
+	}
+
+	function resolveSecretReview(decision: SecretReviewDecision): void {
+		if (!secretReview) return;
+		const current = secretReview;
+		secretReview = null;
+		current.resolve(decision);
+	}
+
+	onMount(() => {
+		if (typeof window.matchMedia !== "function") return;
+		const mq = window.matchMedia("(pointer: coarse)");
+		isCoarsePointer = mq.matches;
+		const onChange = (event: MediaQueryListEvent) => {
+			isCoarsePointer = event.matches;
+		};
+		mq.addEventListener("change", onChange);
+		return () => mq.removeEventListener("change", onChange);
+	});
 
 	// ─── Per-session input drafts ─────────────────────────────────────────────
 	// Each session keeps its own unsent input text. Switching sessions saves the
@@ -110,6 +176,10 @@
 	onDestroy(() => {
 		destroyed = true;
 		attachmentGeneration++;
+		if (secretReview) {
+			secretReview.resolve("cancel");
+			secretReview = null;
+		}
 		if (previousDraftKey && !attachmentsLoading) persistAttachments(previousDraftKey, pendingAttachments);
 		if (inputSyncTimer) clearTimeout(inputSyncTimer);
 		if (previousDraftKey) persistDraft(previousDraftKey, inputText);
@@ -222,10 +292,30 @@
 
 	// ─── Derived ───────────────────────────────────────────────────────────────
 
-	const canSend = $derived(!preparingSend && !attachmentsLoading && (inputText.trim().length > 0 || pendingAttachments.length > 0));
+	const canSend = $derived(
+		!preparingSend &&
+			!attachmentsLoading &&
+			!dictationActive &&
+			(inputText.trim().length > 0 || pendingAttachments.length > 0),
+	);
 	const showContextMini = $derived(uiState.contextPercent > 0);
 	const hasSystemPrompt = $derived(discoveryState.systemPrompt.trim().length > 0);
 	const queuedItems = $derived(getQueuedItems());
+	const isReadOnly = $derived(isCurrentSessionReadOnly());
+	const activeLocality = $derived(getCurrentProviderLocality());
+	const isHostedModel = $derived(isHostedLocality(activeLocality));
+	const activeProviderLabel = $derived.by(() => {
+		const provider = discoveryState.providers.find(
+			(p) => p.id === discoveryState.currentProviderId,
+		);
+		const model = getActiveModel();
+		if (provider?.name && model) return `${provider.name} (${formatModelName(model)})`;
+		if (provider?.name) return provider.name;
+		if (discoveryState.currentProviderId) return discoveryState.currentProviderId;
+		if (discoveryState.currentModelId) return discoveryState.currentModelId;
+		return "Selected provider";
+	});
+	const sandboxPosture = $derived(discoveryState.sandboxPosture);
 
 	// ─── Auto-resize textarea ──────────────────────────────────────────────────
 
@@ -283,14 +373,21 @@
 			handleCommandClose();
 			return;
 		}
-		if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-			e.preventDefault();
-			sendMessage("steer");
+		if (e.key === "Enter" && !e.isComposing) {
+			if (e.metaKey || e.ctrlKey) {
+				e.preventDefault();
+				sendMessage("steer");
+				return;
+			}
+			if (!e.shiftKey && !isCoarsePointer) {
+				e.preventDefault();
+				sendMessage("steer");
+			}
 		}
 	}
 
 	async function sendMessage(delivery?: "steer" | "queue") {
-		if (preparingSend || attachmentsLoading) return;
+		if (preparingSend || attachmentsLoading || dictationActive) return;
 		const originalText = inputText;
 		const text = inputText.trim();
 		const originalAttachments = [...pendingAttachments];
@@ -333,6 +430,13 @@
 						cursor = nextIndex;
 						continue;
 					}
+					if (!ref.endsWith("/") && isSensitiveAutocompletePath(ref)) {
+						const allowed = await confirm(
+							`Include sensitive file @${ref} in this prompt?`,
+							"Include file",
+						);
+						if (!allowed) return;
+					}
 					try {
 						if (ref.endsWith("/")) {
 							// Directory: fetch listing
@@ -367,9 +471,65 @@
 			const imageAttachments = originalAttachments.filter(
 				(att) => att.kind === "image",
 			);
-			for (const attachment of originalAttachments) {
-				if (attachment.kind === "image") continue;
-				attachments.push({ uri: attachment.dataUrl, name: attachment.name });
+			const nonImageAttachments = originalAttachments.filter(
+				(att) => att.kind !== "image",
+			);
+
+			// Pre-send secret scan on hosted & proxy-hosted models (zero friction on local models)
+			let displayAttachments = originalAttachments;
+			const resolvedAttachmentUris = new Map<string, string>();
+			if (isHostedModel) {
+				const decodedById = new Map<
+					string,
+					{ text: string; encode: (redacted: string) => string }
+				>();
+				const textAttachments: Array<{ id: string; name: string; content: string }> = [];
+				for (const att of nonImageAttachments) {
+					const decoded = decodeTextDataUrl(att.dataUrl, att.mime, att.name);
+					if (decoded) {
+						decodedById.set(att.id, decoded);
+						textAttachments.push({
+							id: att.id,
+							name: att.name,
+							content: decoded.text,
+						});
+					}
+				}
+				const scan = scanOutboundPayload({
+					promptText: messageText,
+					textAttachments,
+				});
+				if (scan.hasSecrets) {
+					const decision = await requestSecretReview(
+						scan.matches,
+						activeProviderLabel,
+						formatLocalityLabel(activeLocality),
+					);
+					if (decision === "cancel") return;
+					if (decision === "redact") {
+						const redacted = scan.redactAll();
+						messageText = redacted.promptText;
+						for (const [attId, redactedText] of redacted.redactedAttachments) {
+							const codec = decodedById.get(attId);
+							if (codec) {
+								resolvedAttachmentUris.set(attId, codec.encode(redactedText));
+							}
+						}
+						if (resolvedAttachmentUris.size > 0) {
+							displayAttachments = originalAttachments.map((att) => {
+								const nextUri = resolvedAttachmentUris.get(att.id);
+								return nextUri ? { ...att, dataUrl: nextUri } : att;
+							});
+						}
+					}
+				}
+			}
+
+			for (const attachment of nonImageAttachments) {
+				attachments.push({
+					uri: resolvedAttachmentUris.get(attachment.id) ?? attachment.dataUrl,
+					name: attachment.name,
+				});
 			}
 
 			// Collect image data URLs from pending images (legacy field).
@@ -400,7 +560,7 @@
 				...(delivery && { delivery }),
 			}, targetProject ?? "standalone", () => targetSession === sessionState.currentId && targetProject === slugState.current && inputText === originalText && originalAttachments.length === pendingAttachments.length && originalAttachments.every((attachment, i) => attachment.id === pendingAttachments[i]?.id) && !destroyed);
 			if (!submission) return;
-			if (!submission.recovered) addUserMessage(messageText, images, delivery === "queue", originalAttachments.length ? originalAttachments : undefined, submission.requestId);
+			if (!submission.recovered) addUserMessage(messageText, images, delivery === "queue", displayAttachments.length ? displayAttachments : undefined, submission.requestId);
 			if (!await submission.accepted) return;
 			if (targetSession !== sessionState.currentId || targetProject !== slugState.current) {
 				const acceptedKey = draftKey(targetProject ?? "standalone", targetSession);
@@ -454,14 +614,15 @@
 		sendMessage("queue");
 	}
 
-	// ─── Skill activation ──────────────────────────────────────────────────────
+	// ─── Tools popover actions (system prompt & skills) ───────────────────────
 
-	function toggleSkillMenu() {
-		skillMenuOpen = !skillMenuOpen;
+	function handleSystemPromptOpen() {
+		attachMenuOpen = false;
+		window.dispatchEvent(new CustomEvent("systemprompt:open"));
 	}
 
 	function handleSkillSelect(skill: SkillInfo) {
-		skillMenuOpen = false;
+		attachMenuOpen = false;
 		wsSend({
 			type: "activate_skill",
 			skillId: skill.id,
@@ -469,9 +630,7 @@
 		});
 	}
 
-	// ─── Voice dictation (local whisper server) ────────────────────────────────
-	// Records with MediaRecorder, posts to /api/stt (Conduit forwards to the local
-	// whisper.cpp server) and appends the transcript to the draft. Never auto-sends.
+	// ─── Voice dictation (shared ChatDictation lifecycle) ─────────────────────
 
 	function scheduleInputSync() {
 		if (inputSyncTimer) clearTimeout(inputSyncTimer);
@@ -485,69 +644,94 @@
 		}, 300);
 	}
 
-	async function toggleDictation() {
-		if (isTranscribing) return;
-		if (isRecording) {
-			mediaRecorder?.stop();
-			return;
-		}
-		try {
-			const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-			const candidates = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"];
-			const mimeType = candidates.find((type) => MediaRecorder.isTypeSupported(type));
-			const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
-			mediaRecorder = recorder;
-			recordedChunks = [];
-			recorder.ondataavailable = (event) => {
-				if (event.data.size > 0) recordedChunks.push(event.data);
-			};
-			recorder.onstop = async () => {
-				for (const track of stream.getTracks()) track.stop();
-				isRecording = false;
-				const blob = new Blob(recordedChunks, { type: recorder.mimeType || "audio/webm" });
-				recordedChunks = [];
-				mediaRecorder = null;
-				if (blob.size === 0) return;
-				isTranscribing = true;
-				try {
-					const response = await fetch("/api/stt", {
-						method: "POST",
-						headers: {
-							"Content-Type": blob.type,
-							"X-Conduit-Local-Dictation": "1",
-						},
-						body: blob,
-					});
-					if (!response.ok)
-						throw new Error(
-							response.status === 503
-								? "Dictation server offline — run scripts/stt-server.sh start"
-								: `Dictation failed (${response.status})`,
-						);
-					const { text } = (await response.json()) as { text?: string };
-					const transcript = (text ?? "").trim();
-					if (transcript) {
-						const separator = inputText.length > 0 && !/\s$/.test(inputText) ? " " : "";
-						inputText = `${inputText}${separator}${transcript}`;
-						cursorPos = inputText.length;
-						requestAnimationFrame(() => {
-							autoResize();
-							textareaEl?.focus();
-							textareaEl?.setSelectionRange(inputText.length, inputText.length);
-						});
-						scheduleInputSync();
-					}
-				} catch (error) {
-					showToast(error instanceof Error ? error.message : "Dictation failed", { variant: "warn" });
-				} finally {
-					isTranscribing = false;
+	function handleDictationTranscript(
+		capturedSessionId: string,
+		transcript: string,
+	): boolean {
+		if ((sessionState.currentId ?? "none") !== capturedSessionId) return false;
+		const separator = inputText.length > 0 && !/\s$/.test(inputText) ? " " : "";
+		inputText = `${inputText}${separator}${transcript}`;
+		cursorPos = inputText.length;
+		autoResize();
+		scheduleInputSync();
+		requestAnimationFrame(() => {
+			autoResize();
+			textareaEl?.focus();
+			textareaEl?.setSelectionRange(inputText.length, inputText.length);
+		});
+		return true;
+	}
+
+	// ─── Clipboard paste & drag-and-drop attachments ──────────────────────────
+
+	function handlePaste(e: ClipboardEvent) {
+		const clipboard = e.clipboardData;
+		if (!clipboard) return;
+		const extracted: File[] = [];
+		if (clipboard.items && clipboard.items.length > 0) {
+			for (const item of Array.from(clipboard.items)) {
+				if (item.kind === "file" || item.type.startsWith("image/")) {
+					const file = item.getAsFile();
+					if (file) extracted.push(file);
 				}
-			};
-			recorder.start();
-			isRecording = true;
-		} catch {
-			showToast("Microphone unavailable", { variant: "warn" });
+			}
 		}
+		if (
+			extracted.length === 0 &&
+			clipboard.files &&
+			clipboard.files.length > 0
+		) {
+			extracted.push(...Array.from(clipboard.files));
+		}
+		if (extracted.length === 0) return;
+
+		const plainText =
+			typeof clipboard.getData === "function"
+				? clipboard.getData("text/plain")
+				: "";
+		if (!plainText) {
+			e.preventDefault();
+		}
+		void processSelectedFiles(extracted);
+	}
+
+	function hasDraggedFiles(e: DragEvent): boolean {
+		const types = e.dataTransfer?.types;
+		if (!types) return false;
+		return Array.from(types).includes("Files");
+	}
+
+	function handleDragEnter(e: DragEvent) {
+		if (!hasDraggedFiles(e)) return;
+		e.preventDefault();
+		dragDepth += 1;
+		isDragOver = true;
+	}
+
+	function handleDragOver(e: DragEvent) {
+		if (!hasDraggedFiles(e)) return;
+		e.preventDefault();
+		if (e.dataTransfer) {
+			e.dataTransfer.dropEffect = "copy";
+		}
+		isDragOver = true;
+	}
+
+	function handleDragLeave(e: DragEvent) {
+		if (!hasDraggedFiles(e) && !isDragOver) return;
+		dragDepth = Math.max(0, dragDepth - 1);
+		if (dragDepth === 0) {
+			isDragOver = false;
+		}
+	}
+
+	function handleDrop(e: DragEvent) {
+		dragDepth = 0;
+		isDragOver = false;
+		const files = e.dataTransfer?.files;
+		if (!files || files.length === 0) return;
+		e.preventDefault();
+		void processSelectedFiles(files);
 	}
 
 	function toggleAttachMenu() {
@@ -591,12 +775,13 @@
 	 * exceed the API limit; arbitrary files are capped at the same 20 MiB limit
 	 * OpenCode enforces, with a clear toast when a file is too large.
 	 */
-	async function processSelectedFiles(files: FileList | null) {
-		if (!files || files.length === 0 || attachmentsLoading) return;
+	async function processSelectedFiles(files: FileList | File[] | null) {
+		const fileList = files ? Array.from(files) : [];
+		if (fileList.length === 0 || attachmentsLoading) return;
 		const targetKey = previousDraftKey;
 		const generation = attachmentGeneration;
 		const stillCurrent = () => !destroyed && targetKey === previousDraftKey && generation === attachmentGeneration;
-		for (const file of files) {
+		for (const file of fileList) {
 			const mime = detectMimeType(file);
 			try {
 				if (isImageMime(mime)) {
@@ -680,17 +865,32 @@
 		args: string,
 		delivery?: "steer" | "queue",
 	) {
-		if (!name || !sessionState.currentId || preparingSend || attachmentsLoading) return;
+		if (!name || !sessionState.currentId || preparingSend || attachmentsLoading || dictationActive) return;
 		if (pendingAttachments.length > 0) {
 			showToast("Slash commands do not accept attachments. Remove them before running the command.", { variant: "warn" });
 			return;
 		}
-		const display = `/${name}${args ? ` ${args}` : ""}`;
 		const targetSession = sessionState.currentId;
 		const targetProject = slugState.current;
 		const originalText = inputText;
+		let outboundArgs = args;
 		preparingSend = true;
 		try {
+			if (isHostedModel && outboundArgs.trim().length > 0) {
+				const scan = scanOutboundPayload({ promptText: outboundArgs });
+				if (scan.hasSecrets) {
+					const decision = await requestSecretReview(
+						scan.matches,
+						activeProviderLabel,
+						formatLocalityLabel(activeLocality),
+					);
+					if (decision === "cancel") return;
+					if (decision === "redact") {
+						outboundArgs = scan.redactAll().promptText;
+					}
+				}
+			}
+			const display = `/${name}${outboundArgs ? ` ${outboundArgs}` : ""}`;
 			if (inputSyncTimer) {
 				clearTimeout(inputSyncTimer);
 				inputSyncTimer = null;
@@ -698,7 +898,7 @@
 			const submission = await submitPrompt({
 				type: "run_command",
 				name,
-				text: args,
+				text: outboundArgs,
 				sessionId: sessionState.currentId ?? undefined,
 				...(delivery && { delivery }),
 			}, targetProject ?? "standalone", () => targetSession === sessionState.currentId && targetProject === slugState.current && inputText === originalText && !destroyed);
@@ -738,13 +938,40 @@
 
 	}
 
-	function handleCommandSelect(command: string) {
-		// Selecting a command runs it immediately (v2 command endpoint) rather
-		// than inserting literal "/name" text into the draft.
+	function handleCommandSelect(
+		command: string,
+		meta?: { command: CommandInfo; trigger: "enter" | "tab" | "click" },
+	) {
 		const name = command.trim().replace(/^\//, "").split(/\s+/)[0] ?? "";
 		if (!name) return;
-		// Any text typed after the slash query becomes the command arguments.
+		const cmdInfo =
+			meta?.command ?? discoveryState.commands.find((c) => c.name === name);
+		const hasArgsSpec = Boolean(cmdInfo?.args?.trim());
 		const args = slashQuery ? inputText.slice(slashQuery.end).trim() : "";
+
+		if (!args && (hasArgsSpec || meta?.trigger === "tab")) {
+			const start = slashQuery?.start ?? 0;
+			const end = slashQuery?.end ?? inputText.length;
+			const before = inputText.slice(0, start);
+			const after = inputText.slice(end);
+			const insertion = `/${name} `;
+			inputText = before + insertion + after;
+			const newCursorPos = start + insertion.length;
+			cursorPos = newCursorPos;
+			autoResize();
+			scheduleInputSync();
+			const expectedText = inputText;
+			requestAnimationFrame(() => {
+				if (textareaEl && inputText === expectedText) {
+					textareaEl.focus();
+					textareaEl.selectionStart = newCursorPos;
+					textareaEl.selectionEnd = newCursorPos;
+					cursorPos = newCursorPos;
+				}
+			});
+			return;
+		}
+
 		runSlashCommand(name, args);
 	}
 
@@ -790,14 +1017,11 @@
 		}
 	}
 
-	// Close attach / skill menus on outside click
+	// Close attach menu on outside click
 	function handleDocumentClick(e: MouseEvent) {
 		const target = e.target as HTMLElement;
 		if (attachMenuOpen && !target.closest("#attach-wrap")) {
 			attachMenuOpen = false;
-		}
-		if (skillMenuOpen && !target.closest("#skill-wrap")) {
-			skillMenuOpen = false;
 		}
 	}
 
@@ -808,9 +1032,14 @@
 		return () => document.removeEventListener("click", handleDocumentClick);
 	});
 
-	// Navigate to parent session on ESC — works regardless of focus
+	// Navigate to parent session or close attach menu on ESC — works regardless of focus
 	$effect(() => {
 		function handleGlobalEsc(e: KeyboardEvent) {
+			if (e.key === "Escape" && attachMenuOpen) {
+				e.preventDefault();
+				attachMenuOpen = false;
+				return;
+			}
 			if (
 				e.key === "Escape" &&
 				!inputText.trim() &&
@@ -847,7 +1076,7 @@
 
 <!-- Command Menu (above input when "/" is typed) -->
 {#if commandMenuVisible}
-	<div id="command-menu" class="relative w-full max-w-[760px] mx-auto px-4">
+	<div id="command-menu-wrap" class="relative w-full max-w-[760px] mx-auto px-4">
 		<CommandMenu
 			bind:this={commandMenuRef}
 			query={commandQuery}
@@ -924,9 +1153,14 @@
 			</div>
 		{/if}
 
+		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div
 			id="input-row"
-			class="flex flex-col bg-input-bg border border-border rounded-3xl py-1.5 px-1.5 transition-[border-color,box-shadow] duration-200 max-md:rounded-[20px] focus-within:border-text-dimmer focus-within:shadow-[0_0_0_1px_var(--color-border)]"
+			class="flex flex-col border rounded-3xl py-1.5 px-1.5 transition-[border-color,box-shadow,background-color] duration-200 max-md:rounded-[20px] focus-within:border-text-dimmer focus-within:shadow-[0_0_0_1px_var(--color-border)] {isDragOver ? 'border-accent bg-accent-bg/20' : 'border-border bg-input-bg'}"
+			ondragenter={handleDragEnter}
+			ondragover={handleDragOver}
+			ondragleave={handleDragLeave}
+			ondrop={handleDrop}
 		>
 
 			<!-- Textarea row -->
@@ -936,14 +1170,15 @@
 					rows="1"
 					placeholder="Message OpenCode&hellip;"
 					autocomplete="off"
-					enterkeyhint="send"
-					class="flex-1 min-w-0 bg-transparent border-none text-text text-base font-sans leading-[1.4] pt-2 pb-1 px-2.5 resize-none outline-none min-h-6 max-h-[120px] overflow-y-auto placeholder:text-text-muted"
+					enterkeyhint={isCoarsePointer ? "enter" : "send"}
+					class="flex-1 min-w-0 bg-transparent border-none text-text text-[16px] md:text-[14px] font-sans leading-[1.4] pt-2 pb-1 px-2.5 resize-none outline-none min-h-6 max-h-[120px] overflow-y-auto placeholder:text-text-muted"
 					bind:value={inputText}
 					bind:this={textareaEl}
 					oninput={handleInput}
 					onkeydown={handleKeydown}
 					onkeyup={handleKeyup}
 					onclick={handleClick}
+					onpaste={handlePaste}
 				></textarea>
 			</div>
 
@@ -964,81 +1199,73 @@
 				<p class="text-xs text-text-muted px-4 py-1" role="status">A previous send is unconfirmed. Check chat history before retrying. Nothing resends automatically.</p>
 			{/if}
 
-			<!-- Bottom row: attach + agent + model + send -->
+			<!-- Bottom row: attach + agent + model + dictation + send -->
 			<div id="input-bottom" class="flex items-center justify-between gap-1 max-md:flex-wrap max-md:gap-y-1.5">
 				<div
 					id="input-bottom-left"
 					class="flex items-center gap-1 min-w-0 flex-wrap"
 				>
-					<!-- Attach button + menu -->
-					<AttachMenu open={attachMenuOpen} onToggle={toggleAttachMenu} onCamera={handleAttachCamera} onPhotos={handleAttachPhotos} onFiles={handleAttachFiles} />
+					<!-- Consolidated + tools & attachments button + menu -->
+					<AttachMenu
+						open={attachMenuOpen}
+						active={pendingAttachments.length > 0 || hasSystemPrompt}
+						{hasSystemPrompt}
+						skills={discoveryState.skills}
+						onToggle={toggleAttachMenu}
+						onCamera={handleAttachCamera}
+						onPhotos={handleAttachPhotos}
+						onFiles={handleAttachFiles}
+						onSystemPrompt={handleSystemPromptOpen}
+						onSelectSkill={handleSkillSelect}
+					/>
 
 					<!-- Agent selector -->
 					<div id="agent-selector-wrap">
 						<AgentSelector />
 					</div>
 
-				<!-- Model selector -->
-				<ModelSelector />
+					<!-- Model selector -->
+					<ModelSelector />
 
-				<!-- System prompt editor (per chat) -->
-				<button
-					id="system-prompt-btn"
-					type="button"
-					class="shrink-0 w-8 h-8 rounded-[10px] bg-transparent border cursor-pointer flex items-center justify-center transition-[background,color] duration-150 touch-manipulation active:opacity-70"
-					class:border-accent={hasSystemPrompt}
-					class:text-accent={hasSystemPrompt}
-					class:border-border={!hasSystemPrompt}
-					class:text-text-muted={!hasSystemPrompt}
-					title={hasSystemPrompt ? "Edit system prompt" : "Set system prompt"}
-					onclick={() =>
-						window.dispatchEvent(new CustomEvent("systemprompt:open"))}
-				>
-					<Icon name="file-text" size={15} />
-				</button>
-
-				<!-- Skill picker (activate a skill in this chat) -->
-				<SkillMenu
-					open={skillMenuOpen}
-					skills={discoveryState.skills}
-					onToggle={toggleSkillMenu}
-					onSelect={handleSkillSelect}
-				/>
-
-			</div>
+					<!-- Read-Only / Plan safety toggle -->
+					<button
+						id="readonly-toggle-btn"
+						data-testid="readonly-toggle-btn"
+						type="button"
+						aria-pressed={isReadOnly}
+						title={isReadOnly
+							? "Read-Only / Plan safety mode active — edits & shell commands blocked"
+							: "Enable Read-Only / Plan safety mode"}
+						class="inline-flex items-center gap-1 h-8 max-md:min-h-[44px] px-2 rounded-[10px] border text-xs font-brand cursor-pointer transition-colors duration-150 touch-manipulation {isReadOnly ? 'border-warning/50 bg-warning-bg text-warning font-medium' : 'border-transparent bg-transparent text-text-muted hover:bg-bg-alt hover:text-text-secondary'}"
+						onclick={() => toggleReadOnlyMode(wsSend, sessionState.currentId ?? undefined)}
+					>
+						<Icon name="shield" size={13} class="shrink-0" />
+						<span>{isReadOnly ? "Read-Only" : "Plan"}</span>
+					</button>
+				</div>
 
 				<div
 					id="input-bottom-right"
 					class="flex items-center gap-1 shrink-0"
 				>
-					<!-- Dictation (local whisper) -->
-					<button
-						id="mic"
-						type="button"
-						class="shrink-0 w-8 h-8 rounded-[10px] bg-transparent border cursor-pointer flex items-center justify-center transition-[background,color,opacity] duration-150 touch-manipulation active:opacity-70 disabled:opacity-40 disabled:cursor-default"
-						class:border-accent={isRecording}
-						class:text-accent={isRecording}
-						class:bg-accent-bg={isRecording}
-						class:animate-pulse={isRecording}
-						class:border-border={!isRecording}
-						class:text-text-muted={!isRecording}
-						disabled={isTranscribing}
-						title={isTranscribing ? "Transcribing…" : isRecording ? "Stop recording" : "Dictate"}
-						aria-busy={isTranscribing}
-						onclick={toggleDictation}
-					>
-						<Icon
-						name={isTranscribing ? "loader" : "mic"}
-						size={18}
-						class={isTranscribing ? "animate-spin" : ""}
-					/>
-					</button>
+					<!-- Shared dictation lifecycle (keyed per session) -->
+					{#each [sessionState.currentId ?? "none"] as dictationSessionId (dictationSessionId)}
+						<ChatDictation
+							disabled={preparingSend || attachmentsLoading}
+							onCapture={() => {}}
+							onActivity={(active) => {
+								dictationActive = active;
+							}}
+							onTranscript={(transcript) =>
+								handleDictationTranscript(dictationSessionId, transcript)}
+						/>
+					{/each}
 					<!-- Queue button (only while a turn is running) -->
 					{#if isProcessing()}
 						<button
 							id="queue"
 							type="button"
-							class="shrink-0 h-8 px-2.5 rounded-[10px] bg-transparent border border-border text-text-muted cursor-pointer flex items-center gap-1 transition-[background,color,opacity] duration-150 touch-manipulation hover:bg-bg-alt hover:text-text disabled:opacity-25 disabled:cursor-default active:not-disabled:opacity-70"
+							class="shrink-0 h-8 max-md:min-h-[44px] max-md:min-w-[44px] px-2.5 rounded-[10px] bg-transparent border border-border text-text-muted cursor-pointer flex items-center justify-center gap-1 transition-[background,color,opacity] duration-150 touch-manipulation hover:bg-bg-alt hover:text-text disabled:opacity-25 disabled:cursor-default active:not-disabled:opacity-70"
 							disabled={!canSend}
 							title="Queue message (wait for this turn)"
 							onclick={handleQueueClick}
@@ -1051,7 +1278,7 @@
 					<button
 						id="send"
 						type="button"
-						class="send-btn shrink-0 w-8 h-8 rounded-[10px] border-none bg-brand-a text-white cursor-pointer flex items-center justify-center transition-[background,opacity] duration-150 touch-manipulation hover:not-disabled:opacity-90 disabled:opacity-25 disabled:cursor-default active:not-disabled:opacity-70"
+						class="send-btn shrink-0 w-8 h-8 max-md:min-h-[44px] max-md:min-w-[44px] rounded-[10px] border-none bg-brand-a text-white cursor-pointer flex items-center justify-center transition-[background,opacity] duration-150 touch-manipulation hover:not-disabled:opacity-90 disabled:opacity-25 disabled:cursor-default active:not-disabled:opacity-70"
 						disabled={!canSend}
 						title={isProcessing() ? "Send now — interrupts the running turn" : "Send message"}
 						onclick={handleSendClick}
@@ -1062,7 +1289,7 @@
 						<button
 							id="stop"
 							type="button"
-							class="shrink-0 w-8 h-8 rounded-[10px] bg-transparent border border-border text-text-muted cursor-pointer flex items-center justify-center transition-[background,color,opacity] duration-150 touch-manipulation hover:bg-bg-alt hover:text-text active:opacity-70"
+							class="shrink-0 w-8 h-8 max-md:min-h-[44px] max-md:min-w-[44px] rounded-[10px] bg-transparent border border-border text-text-muted cursor-pointer flex items-center justify-center transition-[background,color,opacity] duration-150 touch-manipulation hover:bg-bg-alt hover:text-text active:opacity-70"
 							title="Stop generating"
 							onclick={handleStop}
 						>
@@ -1072,5 +1299,36 @@
 				</div>
 			</div>
 		</div>
+
+		{#if discoveryState.currentModelId || discoveryState.currentProviderId || sandboxPosture || isReadOnly}
+			<div
+				data-testid="composer-privacy-footer"
+				class="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-3 pt-1.5 text-[11px] text-text-muted"
+			>
+				{#if discoveryState.currentModelId || discoveryState.currentProviderId}
+					<span>
+						{activeLocality === "local"
+							? "Local model · runs on OpenCode host"
+							: `${formatLocalityLabel(activeLocality)} model · pre-send secret scan active`}
+					</span>
+				{/if}
+				{#if sandboxPosture}
+					<span>· {sandboxPosture.sandboxed ? "bwrap sandbox" : "Host runtime"}</span>
+				{/if}
+				{#if isReadOnly}
+					<span class="text-warning">· Read-Only safety active</span>
+				{/if}
+			</div>
+		{/if}
 	</div>
 </div>
+
+<SecretReviewModal
+	open={secretReview !== null}
+	providerLabel={secretReview?.providerLabel ?? ""}
+	localityLabel={secretReview?.localityLabel ?? "Hosted"}
+	matches={secretReview?.matches ?? []}
+	onRedactAndSend={() => resolveSecretReview("redact")}
+	onSendAnyway={() => resolveSecretReview("send_anyway")}
+	onCancel={() => resolveSecretReview("cancel")}
+/>

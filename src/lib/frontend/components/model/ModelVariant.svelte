@@ -20,6 +20,8 @@
 
 	let variantDropdownOpen = $state(false);
 	let lockMenu = $state<null | "prime" | "subagent">(null);
+	let triggerEl: HTMLButtonElement | undefined = $state();
+	let dropdownPos = $state({ left: 12, bottom: 12 });
 
 	// ─── Derived ────────────────────────────────────────────────────────────────
 
@@ -34,9 +36,24 @@
 
 	// ─── Handlers ───────────────────────────────────────────────────────────────
 
+	function updateDropdownPosition() {
+		if (!triggerEl) return;
+		const rect = triggerEl.getBoundingClientRect();
+		const panelWidth = Math.min(176, Math.max(140, window.innerWidth - 24));
+		const left = Math.max(
+			12,
+			Math.min(rect.right - panelWidth, window.innerWidth - panelWidth - 12),
+		);
+		const bottom = Math.max(8, window.innerHeight - rect.top + 4);
+		dropdownPos = { left, bottom };
+	}
+
 	function toggleVariantDropdown(e: MouseEvent) {
 		e.stopPropagation();
 		onOpen?.();
+		if (!variantDropdownOpen) {
+			updateDropdownPosition();
+		}
 		variantDropdownOpen = !variantDropdownOpen;
 	}
 
@@ -116,6 +133,17 @@
 		};
 	});
 
+	$effect(() => {
+		if (!variantDropdownOpen) return;
+		updateDropdownPosition();
+		window.addEventListener("resize", updateDropdownPosition);
+		window.addEventListener("scroll", updateDropdownPosition, true);
+		return () => {
+			window.removeEventListener("resize", updateDropdownPosition);
+			window.removeEventListener("scroll", updateDropdownPosition, true);
+		};
+	});
+
 	// ─── Public API ─────────────────────────────────────────────────────────────
 
 	/** Close the dropdown (called by parent for mutual exclusion). */
@@ -127,8 +155,9 @@
 {#if variants.length > 0}
 	<div class="relative" use:clickOutside={() => { variantDropdownOpen = false; }}>
 		<button
+			bind:this={triggerEl}
 			data-testid="variant-badge"
-		class="inline-flex items-center gap-1 h-6 px-2 ml-0.5 border border-border bg-bg-alt text-text-muted text-xs font-medium cursor-pointer whitespace-nowrap rounded-full transition-colors duration-100 hover:bg-bg hover:text-text-secondary font-brand"
+			class="inline-flex items-center gap-1 h-6 px-2 ml-0.5 border border-border bg-bg-alt text-text-muted text-xs font-medium cursor-pointer whitespace-nowrap rounded-full transition-colors duration-100 hover:bg-bg hover:text-text-secondary font-brand"
 			title="Thinking level ({variantLabel}) — Ctrl+T to cycle{discoveryState.lockedPrimeVariant ? ' (locked)' : ''}"
 			onclick={toggleVariantDropdown}
 		>
@@ -143,7 +172,8 @@
 		{#if variantDropdownOpen}
 			<div
 				data-testid="variant-dropdown"
-			class="absolute bottom-[calc(100%+4px)] right-0 w-40 bg-bg-alt border border-border rounded-lg shadow-[0_-4px_16px_rgba(var(--shadow-rgb),0.3)] z-[210] py-1 font-brand"
+				class="fixed w-44 max-w-[calc(100vw-1.5rem)] bg-bg-alt border border-border rounded-lg shadow-[0_-4px_16px_rgba(var(--shadow-rgb),0.3)] z-[210] py-1 font-brand"
+				style="left: {dropdownPos.left}px; bottom: {dropdownPos.bottom}px;"
 			>
 				<!-- Default option (clears variant) -->
 				<button

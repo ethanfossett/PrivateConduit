@@ -188,7 +188,7 @@
 </script>
 
 <div
-	class={inline ? '' : 'my-2 mx-auto max-w-[760px] px-4'}
+	class={inline ? "" : "my-2 mx-auto max-w-[760px] px-5"}
 	data-question-tool-id={request.toolId}
 >
 	<div class="question-card bg-bg-alt border border-border rounded-xl p-3">
@@ -222,7 +222,7 @@
 							{@const optId = `${inputName}-opt-${optIdx}`}
 							{#if q.multiSelect}
 								<label
-									class="question-option flex items-start gap-2 px-2.5 py-2 rounded-lg cursor-pointer text-sm bg-bg-surface border border-border-subtle transition-[background,border-color] duration-150 hover:border-border hover:bg-bg {isCheckboxChecked(qIdx, opt.label) ? 'border-accent bg-accent-bg' : ''}"
+									class="question-option flex items-start gap-2 px-2.5 py-2 max-md:min-h-[44px] rounded-lg cursor-pointer text-sm bg-bg-surface border border-border-subtle transition-[background,border-color] duration-150 hover:border-border hover:bg-bg {isCheckboxChecked(qIdx, opt.label) ? 'border-accent bg-accent-bg' : ''}"
 									for={optId}
 								>
 									<input
@@ -261,7 +261,7 @@
 								</label>
 							{:else}
 								<label
-									class="question-option flex items-start gap-2 px-2.5 py-2 rounded-lg cursor-pointer text-sm bg-bg-surface border border-border-subtle transition-[background,border-color] duration-150 hover:border-border hover:bg-bg {isRadioChecked(qIdx, opt.label) ? 'border-accent bg-accent-bg' : ''}"
+									class="question-option flex items-start gap-2 px-2.5 py-2 max-md:min-h-[44px] rounded-lg cursor-pointer text-sm bg-bg-surface border border-border-subtle transition-[background,border-color] duration-150 hover:border-border hover:bg-bg {isRadioChecked(qIdx, opt.label) ? 'border-accent bg-accent-bg' : ''}"
 									for={optId}
 								>
 									<input
@@ -307,7 +307,7 @@
 							{@const customOptId = `${inputName}-custom-radio`}
 							{#if q.multiSelect}
 								<label
-									class="question-option flex items-start gap-2 px-2.5 py-2 rounded-lg cursor-pointer text-sm bg-bg-surface border border-border-subtle transition-[background,border-color] duration-150 hover:border-border hover:bg-bg {isCheckboxChecked(qIdx, '__custom__') ? 'border-accent bg-accent-bg' : ''}"
+									class="question-option flex items-start gap-2 px-2.5 py-2 max-md:min-h-[44px] rounded-lg cursor-pointer text-sm bg-bg-surface border border-border-subtle transition-[background,border-color] duration-150 hover:border-border hover:bg-bg {isCheckboxChecked(qIdx, '__custom__') ? 'border-accent bg-accent-bg' : ''}"
 									for={customOptId}
 								>
 									<input
@@ -340,7 +340,7 @@
 								</label>
 							{:else}
 								<label
-									class="question-option flex items-start gap-2 px-2.5 py-2 rounded-lg cursor-pointer text-sm bg-bg-surface border border-border-subtle transition-[background,border-color] duration-150 hover:border-border hover:bg-bg {isRadioChecked(qIdx, '__custom__') ? 'border-accent bg-accent-bg' : ''}"
+									class="question-option flex items-start gap-2 px-2.5 py-2 max-md:min-h-[44px] rounded-lg cursor-pointer text-sm bg-bg-surface border border-border-subtle transition-[background,border-color] duration-150 hover:border-border hover:bg-bg {isRadioChecked(qIdx, '__custom__') ? 'border-accent bg-accent-bg' : ''}"
 									for={customOptId}
 								>
 									<input
@@ -374,7 +374,7 @@
 						<input
 							type="text"
 							id={`${inputName}-custom`}
-							class="question-custom-input w-full mt-1 px-2.5 py-2 rounded-lg text-sm bg-input-bg border border-border text-text font-sans outline-none transition-[border-color] duration-150 focus:border-accent disabled:opacity-50 disabled:cursor-not-allowed"
+							class="question-custom-input w-full mt-1 px-2.5 py-2 max-md:min-h-[44px] rounded-lg text-[16px] md:text-sm bg-input-bg border border-border text-text font-sans outline-none transition-[border-color] duration-150 focus:border-accent disabled:opacity-50 disabled:cursor-not-allowed"
 							placeholder="Type your answer"
 							disabled={!!resolved}
 							value={customTexts.get(qIdx) ?? ""}

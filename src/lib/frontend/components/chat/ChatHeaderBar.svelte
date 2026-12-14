@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { ChatConversation } from "../../../chat/types.js";
+	import { getLastCodeRoute, navigate } from "../../stores/router.svelte.js";
 	import AlertsButton from "../shared/AlertsButton.svelte";
 	import Icon from "../shared/Icon.svelte";
 
@@ -43,6 +44,18 @@
 	let confirmDelete = $state(false);
 	let titleDraft = $state("");
 	let menuWrap: HTMLDivElement | undefined = $state();
+
+	const lastCodeRoute = $derived.by(() => {
+		void chat?.id;
+		return getLastCodeRoute();
+	});
+
+	function handleCodeNav(e: MouseEvent) {
+		if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+			e.preventDefault();
+			navigate(getLastCodeRoute());
+		}
+	}
 
 	$effect(() => {
 		const id = chat?.id;
@@ -108,7 +121,8 @@
 				Chat
 			</span>
 			<a
-				href="/"
+				href={lastCodeRoute}
+				onclick={handleCodeNav}
 				class="rounded-md px-2.5 py-1 text-text-muted no-underline transition-colors hover:text-text"
 			>
 				Code

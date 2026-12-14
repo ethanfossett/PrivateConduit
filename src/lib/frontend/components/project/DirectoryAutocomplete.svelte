@@ -216,7 +216,7 @@
 		{placeholder}
 		autocomplete="off"
 		spellcheck="false"
-		class="w-full bg-input-bg border border-border rounded-md py-1.5 px-2 text-[12px] text-text font-mono outline-none focus:border-accent placeholder:text-text-dimmer"
+		class="w-full bg-input-bg border border-border rounded-md py-1.5 px-2 max-md:min-h-[44px] text-[16px] md:text-[12px] text-text font-mono outline-none focus:border-accent placeholder:text-text-dimmer"
 		bind:value
 		oninput={handleInput}
 		onkeydown={handleKeydown}

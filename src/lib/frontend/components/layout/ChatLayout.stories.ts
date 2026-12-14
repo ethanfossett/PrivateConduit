@@ -11,7 +11,6 @@ const meta = {
 	beforeEach: () => {
 		// Reset state for each story
 		uiState.sidebarCollapsed = false;
-		uiState.rewindActive = false;
 		routerState.path = "/p/test-project/";
 	},
 } satisfies Meta<typeof ChatLayout>;
@@ -24,11 +23,5 @@ export const Default: Story = {};
 export const SidebarCollapsed: Story = {
 	beforeEach: () => {
 		uiState.sidebarCollapsed = true;
-	},
-};
-
-export const WithRewindBanner: Story = {
-	beforeEach: () => {
-		uiState.rewindActive = true;
 	},
 };

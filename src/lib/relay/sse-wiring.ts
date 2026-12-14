@@ -36,6 +36,30 @@ export function extractSessionId(event: OpenCodeEvent): string | undefined {
 	return extractSessionIdFromEvent(event);
 }
 
+// ─── Read-Only Safe Tools ────────────────────────────────────────────────────
+
+const READ_ONLY_SAFE_TOOLS: ReadonlySet<string> = new Set([
+	"read",
+	"glob",
+	"grep",
+	"list",
+	"ls",
+	"lsp",
+	"webfetch",
+	"websearch",
+	"todoread",
+	"question",
+	"ask_user",
+]);
+
+/**
+ * Returns true ONLY for read-only inspection/question tools that are permitted
+ * while Read-Only / Plan Safety Mode is enabled on a session.
+ */
+export function isReadOnlySafeTool(toolName: string): boolean {
+	return READ_ONLY_SAFE_TOOLS.has(toolName.trim().toLowerCase());
+}
+
 // ─── Reference catalog refresh ───────────────────────────────────────────────
 // `reference.updated` carries no payload — like OpenCode's own clients, conduit
 // re-fetches the location's reference catalog and rebroadcasts it to browsers
@@ -105,6 +129,12 @@ export interface SSEWiringDeps {
 	listPendingPermissions?: () => Promise<
 		Array<{ id: string; permission: string; [key: string]: unknown }>
 	>;
+	/** Optional: REST client callback to auto-reply to permissions (e.g. Read-Only auto-reject) */
+	replyPermission?: (options: {
+		id: string;
+		sessionId?: string;
+		decision: "once" | "always" | "reject";
+	}) => Promise<void>;
 	/** Optional: REST client for the project's @-mention reference catalog */
 	listReferences?: () => Promise<ReferenceInfo[]>;
 	/** Optional: notify status poller of SSE idle events for fast transition detection */
@@ -231,6 +261,35 @@ export function handleSSEEvent(
 			// sessionId so the notification is never empty-string (which
 			// getRemotePermissions filters out).
 			const permSessionId = pending.sessionId || eventSessionId || "";
+			if (
+				permSessionId &&
+				overrides.isReadOnly?.(permSessionId) &&
+				!isReadOnlySafeTool(pending.toolName)
+			) {
+				log.info(
+					`session=${permSessionId} Read-Only mode blocking mutating tool permission: ${pending.toolName} (${pending.requestId})`,
+				);
+				if (deps.replyPermission) {
+					permissionBridge.onPermissionReplied(pending.requestId);
+					deps
+						.replyPermission({
+							id: pending.requestId,
+							sessionId: permSessionId,
+							decision: "reject",
+						})
+						.catch((err: unknown) =>
+							log.warn(
+								`Failed to auto-reject read-only permission ${pending.requestId}: ${err}`,
+							),
+						);
+					wsHandler.broadcast({
+						type: "permission_resolved",
+						requestId: pending.requestId,
+						decision: "reject",
+					});
+					return;
+				}
+			}
 			const permMsg: RelayMessage = {
 				type: "permission_request",
 				sessionId: permSessionId,

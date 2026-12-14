@@ -37,6 +37,8 @@ export interface RequestRouterDeps {
 	auth: AuthManager;
 	staticDir: string;
 	getProjects: () => RouterProject[];
+	/** Register a project directory (optional — daemon mode only). */
+	addProject?: ((directory: string) => Promise<RouterProject>) | undefined;
 	/** Remove a project by slug (optional — daemon mode only). */
 	removeProject?: (slug: string) => Promise<void>;
 	codeReview?: (slug: string) => Promise<object>;
@@ -81,6 +83,7 @@ export class RequestRouter {
 	private readonly sessionCookieName = getSessionCookieName();
 	private readonly staticDir: string;
 	private readonly getProjects: () => RouterProject[];
+	private readonly addProject?: (directory: string) => Promise<RouterProject>;
 	private readonly removeProject?: (slug: string) => Promise<void>;
 	private readonly codeReview: RequestRouterDeps["codeReview"];
 	private readonly createWorktree: RequestRouterDeps["createWorktree"];
@@ -99,6 +102,7 @@ export class RequestRouter {
 		this.auth = deps.auth;
 		this.staticDir = deps.staticDir;
 		this.getProjects = deps.getProjects;
+		if (deps.addProject) this.addProject = deps.addProject;
 		if (deps.removeProject) this.removeProject = deps.removeProject;
 		this.codeReview = deps.codeReview;
 		this.createWorktree = deps.createWorktree;
@@ -286,6 +290,7 @@ export class RequestRouter {
 			const projectRouteDeps = {
 				staticDir: this.staticDir,
 				getProjects: this.getProjects,
+				addProject: this.addProject,
 				removeProject: this.removeProject,
 				codeReview: this.codeReview,
 				createWorktree: this.createWorktree,

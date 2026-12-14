@@ -749,6 +749,18 @@ export class Daemon {
 				return { ...worktree, slug: registered.slug };
 			},
 
+			addProject: async (dir) => {
+				const p = await this.addProject(dir);
+				return {
+					slug: p.slug,
+					directory: p.directory,
+					title: p.title,
+					status: "ready",
+					sessions: 0,
+					clients: 0,
+					isProcessing: false,
+				};
+			},
 			removeProject: (slug) => this.removeProject(slug),
 			port: this.port,
 			isTls: this.tlsEnabled,

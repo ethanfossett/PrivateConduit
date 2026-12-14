@@ -44,6 +44,7 @@ export interface PayloadMap {
 		decision: string;
 		persistScope?: "tool" | "pattern";
 		persistPattern?: string;
+		overrideReadOnly?: boolean;
 	};
 	ask_user_response: {
 		toolId: string;
@@ -82,6 +83,7 @@ export interface PayloadMap {
 	load_more_history: { sessionId?: string; offset: number };
 	get_agents: Record<string, never>;
 	switch_agent: { agentId: string; sessionId?: string };
+	set_read_only: { enabled: boolean; sessionId?: string };
 	set_system_prompt: { text: string; sessionId?: string };
 	list_agent_library: Record<string, never>;
 	save_agent: { name: string; definition: Record<string, unknown> };

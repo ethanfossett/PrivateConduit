@@ -204,6 +204,17 @@ export async function handleClientConnected(
 					type: "agent_info",
 					agent: resolvedAgentId,
 				});
+				const storedReadOnly = relaySettings.sessionReadOnly?.[activeId];
+				const inMemoryReadOnly = overrides.isReadOnly?.(activeId) ?? false;
+				const readOnlyEnabled = inMemoryReadOnly || Boolean(storedReadOnly);
+				if (!inMemoryReadOnly && storedReadOnly) {
+					overrides.setReadOnly?.(activeId, true);
+				}
+				wsHandler.sendTo(clientId, {
+					type: "read_only_info",
+					enabled: readOnlyEnabled,
+					sessionId: activeId,
+				});
 			} catch (err) {
 				sendInitError(err, "Failed to restore agent selection");
 			}
@@ -340,6 +351,7 @@ export async function handleClientConnected(
 				name: p.name || p.id || "",
 				configured: connectedSet.has(p.id) || connectedSet.has(p.name),
 				...(p.location && { location: p.location }),
+				...(p.endpointPort && { endpointPort: p.endpointPort }),
 				models: (p.models ?? []).map((m) => ({
 					id: m.id,
 					name: m.name || m.id,

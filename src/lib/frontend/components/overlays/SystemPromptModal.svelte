@@ -85,10 +85,11 @@
 	<div
 		id="system-prompt-modal"
 		class="modal-backdrop fixed inset-0 bg-[rgba(var(--overlay-rgb),0.5)] backdrop-blur-[2px] flex items-center justify-center z-[300] transition-opacity duration-200 ease-linear"
+		style="padding: calc(env(safe-area-inset-top, 0px) + 1rem) calc(env(safe-area-inset-right, 0px) + 1rem) calc(env(safe-area-inset-bottom, 0px) + 1rem) calc(env(safe-area-inset-left, 0px) + 1rem);"
 		onclick={handleBackdropClick}
 	>
 		<div
-			class="modal-dialog bg-bg-alt border border-border rounded-xl p-5 w-[92%] max-w-lg shadow-[0_8px_32px_rgba(var(--shadow-rgb),0.4)]"
+			class="modal-dialog bg-bg-alt border border-border rounded-xl p-5 w-full max-w-lg max-h-full overflow-y-auto shadow-[0_8px_32px_rgba(var(--shadow-rgb),0.4)]"
 		>
 			<div class="flex items-center gap-2 mb-1">
 				<Icon name="file-text" size={15} class="text-text-muted shrink-0" />
@@ -103,7 +104,7 @@
 				rows="8"
 				spellcheck="false"
 				placeholder="You are a helpful assistant&hellip;"
-				class="w-full box-border bg-bg border border-border rounded-lg text-text text-sm font-mono leading-normal p-2.5 resize-y outline-none min-h-[120px] max-h-[50vh] placeholder:text-text-muted focus:border-accent"
+				class="w-full box-border bg-bg border border-border rounded-lg text-text text-[16px] md:text-sm font-mono leading-normal p-2.5 resize-y outline-none min-h-[120px] max-h-[50dvh] placeholder:text-text-muted focus:border-accent"
 				bind:value={draft}
 				disabled={!hasSession}
 			></textarea>
@@ -117,7 +118,7 @@
 			<div class="flex items-center justify-between gap-2 mt-4">
 				<button
 					type="button"
-					class="bg-transparent border border-border text-text-muted rounded-lg py-1.5 px-3 text-sm cursor-pointer hover:bg-[rgba(var(--overlay-rgb),0.05)] disabled:opacity-40 disabled:cursor-default"
+					class="bg-transparent border border-border text-text-muted rounded-lg py-1.5 px-3 max-md:min-h-[44px] text-sm cursor-pointer hover:bg-[rgba(var(--overlay-rgb),0.05)] disabled:opacity-40 disabled:cursor-default"
 					onclick={clear}
 					disabled={!hasSession || draft.length === 0}
 				>
@@ -126,14 +127,14 @@
 				<div class="flex gap-2">
 					<button
 						type="button"
-						class="bg-transparent border border-border text-text-muted rounded-lg py-1.5 px-4 text-sm cursor-pointer hover:bg-[rgba(var(--overlay-rgb),0.05)]"
+						class="bg-transparent border border-border text-text-muted rounded-lg py-1.5 px-4 max-md:min-h-[44px] text-sm cursor-pointer hover:bg-[rgba(var(--overlay-rgb),0.05)]"
 						onclick={close}
 					>
 						Cancel
 					</button>
 					<button
 						type="button"
-						class="bg-accent border-none text-bg rounded-lg py-1.5 px-4 text-sm font-medium cursor-pointer hover:bg-accent-hover disabled:opacity-40 disabled:cursor-default"
+						class="bg-accent border-none text-bg rounded-lg py-1.5 px-4 max-md:min-h-[44px] text-sm font-medium cursor-pointer hover:bg-accent-hover disabled:opacity-40 disabled:cursor-default"
 						onclick={save}
 						disabled={!hasSession || !dirty}
 					>

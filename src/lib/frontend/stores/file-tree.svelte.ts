@@ -41,19 +41,98 @@ export function extractAtQuery(
 }
 
 /**
+ * Returns true if `relOrAbsPath` refers to a sensitive secret/credential file
+ * (such as `.env`, private keys, SSH keys, `.git/config`, credential dotfiles,
+ * or credential/secret config files) while avoiding false positives on source
+ * code files (e.g. `secret-scanner.ts`, `credential-handler.ts`) and `.env.example`.
+ *
+ * Mirrors `isSensitiveFilePath` in `src/lib/server/path-containment.ts`.
+ */
+export function isSensitiveAutocompletePath(relOrAbsPath: string): boolean {
+	if (typeof relOrAbsPath !== "string" || relOrAbsPath.length === 0) {
+		return false;
+	}
+
+	const normalized = relOrAbsPath.replace(/\\/g, "/").replace(/\/+$/, "");
+	if (!normalized) return false;
+
+	// .git/config anywhere in the path
+	if (/(^|\/)\.git\/config$/i.test(normalized)) {
+		return true;
+	}
+
+	const base = normalized.split("/").pop() ?? "";
+	if (!base) return false;
+	const lowerBase = base.toLowerCase();
+
+	// .env and .env.* except explicit safe templates
+	if (/^\.env(\..+)?$/i.test(base)) {
+		if (/^\.env\.(example|sample|template)$/i.test(base)) {
+			return false;
+		}
+		return true;
+	}
+
+	// Key / certificate / keystore extensions
+	if (/\.(pem|key|p12|pfx|jks|keystore)$/i.test(base)) {
+		return true;
+	}
+
+	// SSH private/public identity keys
+	if (/^id_(rsa|ed25519|ecdsa|dsa)(\..*)?$/i.test(base)) {
+		return true;
+	}
+
+	// Package/network auth dotfiles & htpasswd
+	if (
+		lowerBase === ".npmrc" ||
+		lowerBase === ".pypirc" ||
+		lowerBase === ".netrc" ||
+		lowerBase === "htpasswd" ||
+		lowerBase === ".htpasswd"
+	) {
+		return true;
+	}
+
+	// Credential / secret data or config files (not source code like *.ts / *.js / *.svelte)
+	if (/^(.*[-_.])?(credentials|secrets?)$/i.test(base)) {
+		return true;
+	}
+	if (
+		/^(.*[-_.])?(credentials|secrets?)\.(json|ya?ml|toml|ini|conf|cfg|env|txt|xml|properties|plist|dat|bak)$/i.test(
+			base,
+		)
+	) {
+		return true;
+	}
+
+	return false;
+}
+
+/**
  * Filter file entries by query string.
  * Case-insensitive substring match on full path and basename.
- * Basename matches are prioritized. Limited to 20 results.
+ * Basename matches are prioritized. Excludes sensitive secret/credential paths
+ * by default unless `options.includeSensitive` is true. Limited to 20 results.
  */
-export function filterFiles(entries: string[], query: string): string[] {
-	if (!query) return entries.slice(0, 20);
+export function filterFiles(
+	entries: string[],
+	query: string,
+	options?: { includeSensitive?: boolean },
+): string[] {
+	const includeSensitive = options?.includeSensitive ?? false;
+	const eligible = includeSensitive
+		? entries
+		: entries.filter((entry) => !isSensitiveAutocompletePath(entry));
+
+	if (!query) return eligible.slice(0, 20);
 
 	const lower = query.toLowerCase();
 
 	type Scored = { entry: string; basenameMatch: boolean };
 	const matches: Scored[] = [];
 
-	for (const entry of entries) {
+	for (const entry of eligible) {
 		const entryLower = entry.toLowerCase();
 		if (!entryLower.includes(lower)) continue;
 

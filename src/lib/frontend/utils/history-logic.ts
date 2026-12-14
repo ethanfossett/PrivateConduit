@@ -156,6 +156,7 @@ function convertAssistantParts(
 	renderHtml?: (text: string) => string,
 	messageId?: string,
 	createdAt?: number,
+	model?: string,
 ): ChatMessage[] {
 	const result: ChatMessage[] = [];
 	let firstTextSeen = false;
@@ -175,6 +176,7 @@ function convertAssistantParts(
 					html,
 					finalized: true,
 					...(messageId != null && !firstTextSeen && { messageId }),
+					...(model != null && { model }),
 					...(createdAt != null && { createdAt }),
 				} satisfies AssistantMessage);
 				firstTextSeen = true;
@@ -274,6 +276,12 @@ export function historyToChatMessages(
 				...(msg.time?.created != null && { createdAt: msg.time.created }),
 			} satisfies UserMessage);
 		} else if (msg.role === "assistant") {
+			const modelId =
+				typeof msg["modelID"] === "string" && msg["modelID"].length > 0
+					? msg["modelID"]
+					: typeof msg["model"] === "string" && msg["model"].length > 0
+						? msg["model"]
+						: undefined;
 			// Assistant messages: convert each part to the appropriate ChatMessage
 			if (msg.parts && msg.parts.length > 0) {
 				result.push(
@@ -282,6 +290,7 @@ export function historyToChatMessages(
 						renderHtml,
 						msg.id,
 						msg.time?.created,
+						modelId,
 					),
 				);
 			}

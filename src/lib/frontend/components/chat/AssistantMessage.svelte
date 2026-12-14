@@ -15,8 +15,18 @@
 	import type { AssistantMessage } from "../../types.js";
 	import { copyToClipboard } from "../../utils/clipboard.js";
 	import { isLoading } from "../../stores/chat.svelte.js";
+	import { stageCodeToChatHandoff } from "../../stores/chat-handoff.svelte.js";
+	import {
+		discoveryState,
+		formatModelName,
+		getActiveModel,
+	} from "../../stores/discovery.svelte.js";
+	import {
+		getCurrentSessionId,
+		getCurrentSlug,
+		navigate,
+	} from "../../stores/router.svelte.js";
 	import { wsSend } from "../../stores/ws.svelte.js";
-	import { assertNever } from "../../../utils.js";
 	import Icon from "../shared/Icon.svelte";
 	import { initTableScrollShadows } from "../../utils/table-scroll.js";
 	import { loadHighlighter } from "../../utils/highlighter.js";
@@ -29,10 +39,29 @@
 	let { message }: { message: AssistantMessage } = $props();
 	let containerEl: HTMLDivElement | undefined = $state();
 
-	// ─── Copy-on-click state machine ───────────────────────────────────────────
-	type CopyState = "idle" | "primed" | "done";
+	// ─── 1-click copy state ────────────────────────────────────────────────────
+	type CopyState = "idle" | "done";
 	let copyState: CopyState = $state("idle");
 	let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
+
+	// ─── Model label ───────────────────────────────────────────────────────────
+	function cleanModelLabel(raw: string): string {
+		return raw.trim().replace(/-\d{8}$/, "");
+	}
+
+	const modelLabel = $derived.by(() => {
+		const msgModel = (message as { model?: string }).model;
+		if (msgModel?.trim()) return cleanModelLabel(msgModel);
+		const activeModel = getActiveModel();
+		if (activeModel) {
+			const formatted = formatModelName(activeModel);
+			if (formatted.trim()) return cleanModelLabel(formatted);
+		}
+		if (discoveryState.currentModelId.trim()) {
+			return cleanModelLabel(discoveryState.currentModelId);
+		}
+		return "";
+	});
 
 	// ─── Mermaid init (once globally) ──────────────────────────────────────────
 
@@ -273,67 +302,47 @@
 		}
 	}
 
-	// ─── Copy-on-click handlers ────────────────────────────────────────────────
+	// ─── Action handlers ───────────────────────────────────────────────────────
 
-	function handleClick(e: MouseEvent) {
-		if (!message.finalized) return;
+	function handleCopy(e: MouseEvent) {
+		e.stopPropagation();
+		copyToClipboard(message.rawText);
+		copyState = "done";
+		if (copyResetTimer) clearTimeout(copyResetTimer);
+		copyResetTimer = setTimeout(() => {
+			copyState = "idle";
+		}, 1500);
+	}
 
-		// Don't intercept clicks on interactive elements
-		const target = e.target as HTMLElement;
-		if (
-			target.closest("a") ||
-			target.closest("pre") ||
-			target.closest("code") ||
-			target.closest(".code-header") ||
-			target.closest(".code-copy-btn")
-		)
-			return;
-
-		// Don't intercept if user selected text
+	function getSelectedExcerptWithinCard(): string {
+		if (typeof window === "undefined" || !containerEl) return "";
 		const selection = window.getSelection();
-		if (selection && selection.toString().length > 0) return;
-
-		if (copyState === "idle") {
-			copyState = "primed";
-			if (copyResetTimer) clearTimeout(copyResetTimer);
-			copyResetTimer = setTimeout(() => {
-				copyState = "idle";
-			}, 3000);
-		} else if (copyState === "primed") {
-			copyToClipboard(message.rawText);
-			copyState = "done";
-			if (copyResetTimer) clearTimeout(copyResetTimer);
-			copyResetTimer = setTimeout(() => {
-				copyState = "idle";
-			}, 3000);
-		}
+		if (!selection || selection.isCollapsed) return "";
+		const selectedText = selection.toString().trim();
+		if (!selectedText) return "";
+		const anchorInCard =
+			selection.anchorNode != null && containerEl.contains(selection.anchorNode);
+		const focusInCard =
+			selection.focusNode != null && containerEl.contains(selection.focusNode);
+		return anchorInCard || focusInCard ? selectedText : "";
 	}
 
-	function handleKeydown(e: KeyboardEvent) {
-		if (!message.finalized) return;
-		if (e.key !== "Enter" && e.key !== " ") return;
-		e.preventDefault();
-
-		if (copyState === "idle") {
-			copyState = "primed";
-			if (copyResetTimer) clearTimeout(copyResetTimer);
-			copyResetTimer = setTimeout(() => {
-				copyState = "idle";
-			}, 3000);
-		} else if (copyState === "primed") {
-			copyToClipboard(message.rawText);
-			copyState = "done";
-			if (copyResetTimer) clearTimeout(copyResetTimer);
-			copyResetTimer = setTimeout(() => {
-				copyState = "idle";
-			}, 3000);
-		}
+	function handleHandoffToChat(e: MouseEvent) {
+		e.stopPropagation();
+		const excerpt = getSelectedExcerptWithinCard() || message.rawText.trim();
+		if (!excerpt) return;
+		const slug = getCurrentSlug();
+		const sessionId = getCurrentSessionId();
+		const payload = slug ? `From Code (${slug}):\n\n${excerpt}` : excerpt;
+		stageCodeToChatHandoff(payload, {
+			sourceProject: slug,
+			...(sessionId ? { sourceSessionId: sessionId } : {}),
+		});
+		navigate("/chat");
 	}
-
-	// ─── Fork handler ─────────────────────────────────────────────────────────
 
 	function handleFork(e: MouseEvent) {
-		e.stopPropagation(); // Don't trigger the copy click handler
+		e.stopPropagation();
 		if (message.messageId) {
 			wsSend({
 				type: "fork_session",
@@ -342,34 +351,9 @@
 		}
 	}
 
-	// ─── Hint text ─────────────────────────────────────────────────────────────
-
-	const hintText = $derived.by(() => {
-		switch (copyState) {
-			case "idle":
-				return "Click to grab this";
-			case "primed":
-				return "Click again to copy";
-			case "done":
-				return "Copied!";
-			default:
-				return assertNever(copyState);
-		}
-	});
-
-	// TODO: Look into this warning:
-	// This comparison appears to be unintentional because the types '"idle"' and '"done"' have no overlap.ts(2367)
-	const hintColor = $derived(
-		copyState === "done" ? "text-success" : "text-text-dimmer",
+	const containerCopyClass = $derived(
+		copyState === "done" ? "bg-success/[0.06]" : "",
 	);
-
-	// Dynamic classes for copy state (Tailwind classes with / can't use class: directive)
-	const containerCopyClass = $derived.by(() => {
-		if (copyState === "primed")
-			return "bg-[rgba(var(--overlay-rgb),0.03)] cursor-pointer";
-		if (copyState === "done") return "bg-success/[0.06]";
-		return "";
-	});
 
 	// ─── Cleanup ───────────────────────────────────────────────────────────────
 
@@ -379,37 +363,49 @@
 	});
 </script>
 
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div
 	bind:this={containerEl}
 	class="msg-assistant group max-w-[760px] mx-auto mb-3 px-5"
 	data-uuid={message.uuid}
-	onclick={handleClick}
-	onkeydown={handleKeydown}
 	role="article"
 >
 	<div class="bg-bg-surface rounded-[10px] py-4 px-5 relative glow-brand-b transition-colors duration-150 {containerCopyClass}">
-		<!-- Action buttons (hover) — top-right icon row -->
+		<!-- Action buttons — always visible on touch/mobile, hover-revealed on desktop -->
 		{#if message.finalized}
 			<div
-				class="msg-actions absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 touch:opacity-100 transition-opacity duration-150 z-10"
-				class:opacity-100={copyState !== "idle"}
+				class="msg-actions absolute top-2 right-2 flex gap-1 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity duration-150 z-10"
+				class:md:opacity-100={copyState === "done"}
 			>
 				<button
-					class="flex items-center justify-center w-7 h-7 rounded-md border cursor-pointer transition-colors duration-150 backdrop-blur-sm {copyState === 'done' ? 'border-success/30 bg-success/10 text-success' : copyState === 'primed' ? 'border-brand-b/30 bg-brand-b/10 text-brand-b' : 'border-border-subtle/50 bg-bg-surface/80 text-text-muted hover:text-text-secondary'}"
-					title={copyState === 'done' ? 'Copied!' : copyState === 'primed' ? 'Click to confirm copy' : 'Copy message'}
-					onclick={handleClick}
+					type="button"
+					class="flex items-center justify-center w-7 h-7 max-md:w-9 max-md:h-9 rounded-md border cursor-pointer transition-colors duration-150 backdrop-blur-sm {copyState === 'done' ? 'border-success/30 bg-success/10 text-success' : 'border-border-subtle/50 bg-bg-surface/80 text-text-muted hover:text-text-secondary'}"
+					title={copyState === "done" ? "Copied!" : "Copy message"}
+					aria-label="Copy message"
+					data-testid="assistant-copy-btn"
+					onclick={handleCopy}
 				>
-					{#if copyState === 'done'}
+					{#if copyState === "done"}
 						<Icon name="check" size={14} />
 					{:else}
 						<Icon name="copy" size={14} />
 					{/if}
 				</button>
+				<button
+					type="button"
+					class="flex items-center justify-center w-7 h-7 max-md:w-9 max-md:h-9 rounded-md border border-border-subtle/50 bg-bg-surface/80 text-text-muted hover:text-text-secondary cursor-pointer transition-colors duration-150 backdrop-blur-sm"
+					title="Continue in Chat"
+					aria-label="Continue in Chat"
+					data-testid="assistant-handoff-chat-btn"
+					onclick={handleHandoffToChat}
+				>
+					<Icon name="message-square" size={14} />
+				</button>
 				{#if message.messageId}
 					<button
-						class="flex items-center justify-center w-7 h-7 rounded-md border border-border-subtle/50 bg-bg-surface/80 text-text-muted hover:text-text-secondary cursor-pointer transition-colors duration-150 backdrop-blur-sm"
+						type="button"
+						class="flex items-center justify-center w-7 h-7 max-md:w-9 max-md:h-9 rounded-md border border-border-subtle/50 bg-bg-surface/80 text-text-muted hover:text-text-secondary cursor-pointer transition-colors duration-150 backdrop-blur-sm"
 						title="Fork from here"
+						aria-label="Fork from here"
 						onclick={handleFork}
 					>
 						<Icon name="git-fork" size={14} />
@@ -418,7 +414,17 @@
 			</div>
 		{/if}
 
-		<div class="text-sm font-mono font-semibold uppercase tracking-[1.5px] text-brand-b mb-2">Assistant</div>
+		<div class="flex items-center gap-1.5 mb-2 pr-28 md:pr-24 min-w-0">
+			<span class="text-sm font-mono font-semibold uppercase tracking-[1.5px] text-brand-b shrink-0">Assistant</span>
+			{#if modelLabel}
+				<span
+					class="text-xs font-mono text-text-muted truncate"
+					data-testid="assistant-model-label"
+				>
+					· {modelLabel}
+				</span>
+			{/if}
+		</div>
 		<div class="md-content text-base leading-[1.7]">
 			{#if message.needsRender}
 				<p class="whitespace-pre-wrap">{message.rawText}</p>

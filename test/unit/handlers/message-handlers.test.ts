@@ -1840,6 +1840,7 @@ describe("dispatchMessage", () => {
 			"get_references",
 			"get_server_info",
 			"reload_config",
+			"set_read_only",
 		];
 		const table = MESSAGE_HANDLERS as Record<string, unknown>;
 		for (const name of expectedHandlers) {

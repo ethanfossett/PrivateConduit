@@ -120,6 +120,8 @@ export interface AssistantMessage {
 	html: string;
 	finalized: boolean;
 	messageId?: string;
+	/** Model identifier or display name used for this assistant response. */
+	model?: string;
 	needsRender?: boolean;
 	/** Unix-ms timestamp from the source HistoryMessage. Used for timestamp-based fork splitting. */
 	createdAt?: number;
@@ -288,8 +290,6 @@ export interface BannerConfig {
 }
 
 // ─── Info Panel Types ────────────────────────────────────────────────────────
-
-export type PanelId = "usage-panel" | "status-panel" | "context-panel";
 
 export interface UsageData {
 	cost?: number;

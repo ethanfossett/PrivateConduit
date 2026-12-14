@@ -30,6 +30,8 @@ export interface RelaySettings {
 	sessionVariants?: Record<string, string>;
 	/** Per-session custom system prompt (appended to OpenCode's system prompt). */
 	sessionSystemPrompts?: Record<string, string>;
+	/** Per-session Read-Only / Plan safety mode, persisted across restarts. */
+	sessionReadOnly?: Record<string, boolean>;
 	/** Locked prime strength per model ("provider/model" -> variant). */
 	lockedPrimeVariants?: Record<string, string>;
 	/** Locked subagent strength per model ("provider/model" -> variant). */
@@ -131,6 +133,13 @@ export function saveRelaySettings(
 		};
 	}
 
+	if (settings.sessionReadOnly) {
+		merged.sessionReadOnly = {
+			...existing.sessionReadOnly,
+			...settings.sessionReadOnly,
+		};
+	}
+
 	if (settings.lockedPrimeVariants) {
 		merged.lockedPrimeVariants = {
 			...existing.lockedPrimeVariants,
@@ -174,6 +183,7 @@ export function pruneSessionSettings(
 		settings.sessionModels,
 		settings.sessionVariants,
 		settings.sessionSystemPrompts,
+		settings.sessionReadOnly,
 		settings.lockedPrimeVariants,
 	]) {
 		if (map && sessionId in map) {

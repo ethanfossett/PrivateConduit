@@ -272,6 +272,10 @@ function toSessionSwitchDeps(deps: HandlerDeps): SessionSwitchDeps {
 		forkMeta: {
 			getForkEntry: (sid: string) => deps.forkMeta.getForkEntry(sid),
 		},
+		overrides: deps.overrides,
+		...(deps.config.configDir !== undefined && {
+			configDir: deps.config.configDir,
+		}),
 	};
 }
 

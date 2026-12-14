@@ -13,7 +13,12 @@ export { resolveSession, resolveSessionForLog } from "./resolve-session.js";
 
 // ─── Handler modules ─────────────────────────────────────────────────────────
 
-export { filterAgents, handleGetAgents, handleSwitchAgent } from "./agent.js";
+export {
+	filterAgents,
+	handleGetAgents,
+	handleSetReadOnly,
+	handleSwitchAgent,
+} from "./agent.js";
 export {
 	handleApplyAgents,
 	handleDeleteAgent,
@@ -136,7 +141,11 @@ export { handleGetToolContent } from "./tool-content.js";
 // ─── Dispatch Table ──────────────────────────────────────────────────────────
 
 import { RelayError } from "../errors.js";
-import { handleGetAgents, handleSwitchAgent } from "./agent.js";
+import {
+	handleGetAgents,
+	handleSetReadOnly,
+	handleSwitchAgent,
+} from "./agent.js";
 import {
 	handleApplyAgents,
 	handleDeleteAgent,
@@ -283,6 +292,7 @@ export const MESSAGE_HANDLERS: Record<keyof PayloadMap, MessageHandler> = {
 	load_more_history: handleLoadMoreHistory as MessageHandler,
 	get_agents: handleGetAgents as MessageHandler,
 	switch_agent: handleSwitchAgent as MessageHandler,
+	set_read_only: handleSetReadOnly as MessageHandler,
 	set_system_prompt: handleSetSystemPrompt as MessageHandler,
 	list_agent_library: handleListAgentLibrary as MessageHandler,
 	save_agent: handleSaveAgent as MessageHandler,

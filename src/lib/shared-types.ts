@@ -108,6 +108,7 @@ export interface ProviderInfo {
 	name: string;
 	configured: boolean;
 	location?: "loopback" | "network";
+	endpointPort?: number;
 	models: ModelInfo[];
 }
 
@@ -631,6 +632,11 @@ export type RelayMessage =
 	| {
 			type: "agent_info";
 			agent: string;
+			sessionId?: string;
+	  }
+	| {
+			type: "read_only_info";
+			enabled: boolean;
 			sessionId?: string;
 	  }
 	| {

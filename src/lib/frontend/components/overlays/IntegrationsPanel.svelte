@@ -128,7 +128,7 @@
 	</span>
 	<button
 		type="button"
-		class="flex items-center gap-1.5 px-2.5 min-h-[36px] text-xs rounded border border-border text-text-muted hover:text-text hover:border-text-muted transition-colors cursor-pointer font-brand"
+		class="flex items-center gap-1.5 px-2.5 min-h-[44px] md:min-h-[36px] text-xs rounded border border-border text-text-muted hover:text-text hover:border-text-muted transition-colors cursor-pointer font-brand"
 		data-testid="integrations-refresh-btn"
 		onclick={() => requestIntegrations(wsSend)}
 	>
@@ -144,7 +144,7 @@
 			<div class="border border-border rounded-lg" data-testid="integration-row">
 				<button
 					type="button"
-					class="flex items-center gap-2 w-full px-3 py-2.5 text-left bg-transparent border-none cursor-pointer hover:bg-white/[0.03]"
+					class="flex items-center gap-2 w-full px-3 py-2.5 max-md:min-h-[44px] text-left bg-transparent border-none cursor-pointer hover:bg-white/[0.03]"
 					onclick={() => toggleExpanded(integration.id)}
 				>
 					<Icon
@@ -197,34 +197,34 @@
 										type="password"
 										placeholder="API key"
 										autocomplete="off"
-										class="w-full px-2.5 min-h-[36px] text-sm border border-border rounded bg-bg text-text placeholder:text-text-muted"
+										class="w-full px-2.5 min-h-[44px] md:min-h-[36px] text-[16px] md:text-sm border border-border rounded bg-bg text-text placeholder:text-text-muted"
 										data-testid="integration-key-input"
 										bind:value={keyInputs[mk]}
 									/>
 									<input
 										type="text"
 										placeholder="Label (optional)"
-										class="w-full px-2.5 min-h-[36px] text-sm border border-border rounded bg-bg text-text placeholder:text-text-muted"
+										class="w-full px-2.5 min-h-[44px] md:min-h-[36px] text-[16px] md:text-sm border border-border rounded bg-bg text-text placeholder:text-text-muted"
 										data-testid="integration-key-label-input"
 										bind:value={keyLabels[mk]}
 									/>
 									<button
 										type="button"
-										class="px-3 min-h-[36px] text-xs rounded border border-border text-text hover:bg-white/[0.05] cursor-pointer bg-transparent"
+										class="px-3 min-h-[44px] md:min-h-[36px] text-xs rounded border border-border text-text hover:bg-white/[0.05] cursor-pointer bg-transparent"
 										data-testid="integration-connect-key-btn"
 										onclick={() => submitKey(integration, mk)}
 									>Connect with key</button>
 								{:else if method.type === "oauth"}
 									<button
 										type="button"
-										class="px-3 min-h-[36px] text-xs rounded border border-border text-text hover:bg-white/[0.05] cursor-pointer bg-transparent"
+										class="px-3 min-h-[44px] md:min-h-[36px] text-xs rounded border border-border text-text hover:bg-white/[0.05] cursor-pointer bg-transparent"
 										data-testid="integration-connect-oauth-btn"
 										onclick={() => startOAuth(integration, method)}
 									>Start OAuth</button>
 								{:else if method.type === "command"}
 									<button
 										type="button"
-										class="px-3 min-h-[36px] text-xs rounded border border-border text-text hover:bg-white/[0.05] cursor-pointer bg-transparent"
+										class="px-3 min-h-[44px] md:min-h-[36px] text-xs rounded border border-border text-text hover:bg-white/[0.05] cursor-pointer bg-transparent"
 										data-testid="integration-connect-command-btn"
 										onclick={() => startCommand(integration, method)}
 									>Run auth command</button>
@@ -268,13 +268,13 @@
 										<input
 											type="text"
 											placeholder="Authorization code (if shown)"
-											class="flex-1 px-2.5 min-h-[36px] text-sm border border-border rounded bg-bg text-text placeholder:text-text-muted"
+											class="flex-1 px-2.5 min-h-[44px] md:min-h-[36px] text-[16px] md:text-sm border border-border rounded bg-bg text-text placeholder:text-text-muted"
 											data-testid="integration-oauth-code-input"
 											bind:value={codeInputs[attempt.attemptID]}
 										/>
 										<button
 											type="button"
-											class="px-3 min-h-[36px] text-xs rounded border border-border text-text hover:bg-white/[0.05] cursor-pointer bg-transparent shrink-0"
+											class="px-3 min-h-[44px] md:min-h-[36px] text-xs rounded border border-border text-text hover:bg-white/[0.05] cursor-pointer bg-transparent shrink-0"
 											data-testid="integration-oauth-complete-btn"
 											onclick={() => completeOAuth(attempt.integrationID, attempt.attemptID)}
 										>Complete</button>
@@ -284,14 +284,14 @@
 									{#if attemptIsActive(attempt)}
 										<button
 											type="button"
-											class="px-3 min-h-[32px] text-xs rounded border border-border text-text-muted hover:text-text cursor-pointer bg-transparent"
+											class="px-3 min-h-[44px] md:min-h-[32px] text-xs rounded border border-border text-text-muted hover:text-text cursor-pointer bg-transparent"
 											data-testid="integration-cancel-btn"
 											onclick={() => cancelAttempt(attempt.integrationID, attempt.attemptID, attempt.kind)}
 										>Cancel</button>
 									{:else}
 										<button
 											type="button"
-											class="px-3 min-h-[32px] text-xs rounded border border-border text-text-muted hover:text-text cursor-pointer bg-transparent"
+											class="px-3 min-h-[44px] md:min-h-[32px] text-xs rounded border border-border text-text-muted hover:text-text cursor-pointer bg-transparent"
 											onclick={() => dismissAttempt(attempt.integrationID, attempt.attemptID)}
 										>Dismiss</button>
 									{/if}

@@ -36,6 +36,10 @@
 	let projects: DashboardProject[] = $state(initialProjects ?? []);
 	let loading = $state(initialLoading ?? !initialProjects);
 	let version = $state(initialVersion);
+	let showAddForm = $state(false);
+	let addDirectory = $state("");
+	let addError = $state("");
+	let addSubmitting = $state(false);
 
 	// ─── Derived ────────────────────────────────────────────────────────────────
 
@@ -209,14 +213,152 @@
 		e.preventDefault();
 		navigate(`/p/${slug}/`);
 	}
+
+	function handleChatNav(e: MouseEvent) {
+		if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+			e.preventDefault();
+			navigate("/chat");
+		}
+	}
+
+	function toggleAddForm() {
+		showAddForm = !showAddForm;
+		addError = "";
+		if (!showAddForm) {
+			addDirectory = "";
+		}
+	}
+
+	async function handleAddProject(e: SubmitEvent) {
+		e.preventDefault();
+		const directory = addDirectory.trim();
+		if (!directory || addSubmitting) return;
+		addSubmitting = true;
+		addError = "";
+		try {
+			const res = await fetch("/api/projects", {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					"X-Conduit-Request": "1",
+				},
+				body: JSON.stringify({ directory }),
+			});
+			if (res.status === 401) {
+				navigate("/auth");
+				return;
+			}
+			const data = (await res.json().catch(() => ({}))) as {
+				project?: DashboardProject;
+				error?: { message?: string };
+			};
+			if (!res.ok) {
+				addError = data.error?.message || "Could not add project.";
+				return;
+			}
+			showAddForm = false;
+			addDirectory = "";
+			addError = "";
+			await fetchProjects();
+			if (data.project?.slug) {
+				navigate(`/p/${encodeURIComponent(data.project.slug)}/`);
+			}
+		} catch {
+			addError = "Network error while adding project.";
+		} finally {
+			addSubmitting = false;
+		}
+	}
 </script>
 
 <div
-	class="bg-bg h-screen flex flex-col items-center pt-10 text-text font-sans"
+	class="bg-bg h-dvh flex flex-col items-center pt-[calc(env(safe-area-inset-top,0px)+1.5rem)] md:pt-[calc(env(safe-area-inset-top,0px)+2.5rem)] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] pb-[env(safe-area-inset-bottom,0px)] text-text font-sans"
 >
 	<!-- Pinned header -->
-	<div class="flex items-center justify-between"><h1 class="text-2xl font-semibold mb-2 shrink-0">Conduit</h1><AlertsButton /></div>
-	<div class="text-base text-text-muted mb-6 shrink-0">Select a project · <a href="/chat" class="underline text-accent">Open Chat</a></div>
+	<div class="w-full max-w-[480px] px-5 mb-4 shrink-0 space-y-3">
+		<div class="flex items-center justify-between gap-2">
+			<h1 class="text-2xl font-semibold shrink-0">Conduit</h1>
+			<div class="flex items-center gap-1.5 shrink-0">
+				<nav
+					aria-label="Conduit modes"
+					class="flex shrink-0 items-center gap-0.5 rounded-lg border border-border-subtle bg-bg-surface p-0.5 text-xs md:text-sm"
+				>
+					<a
+						href="/chat"
+						onclick={handleChatNav}
+						class="rounded-md px-2.5 py-1 text-text-muted no-underline transition-colors hover:text-text"
+					>
+						Chat
+					</a>
+					<span
+						aria-current="page"
+						class="rounded-md bg-bg-alt px-2.5 py-1 font-semibold text-text"
+					>
+						Code
+					</span>
+				</nav>
+				<AlertsButton />
+			</div>
+		</div>
+
+		<div class="flex items-center justify-between gap-2">
+			<div class="text-sm text-text-muted">Select a project</div>
+			<button
+				type="button"
+				data-testid="add-project-toggle"
+				class="inline-flex min-h-[44px] md:min-h-[36px] items-center gap-1.5 rounded-lg border border-border bg-bg-surface px-3 text-xs font-medium text-text hover:bg-bg-alt transition-colors cursor-pointer"
+				onclick={toggleAddForm}
+			>
+				<Icon name="plus" size={14} />
+				<span>Add project</span>
+			</button>
+		</div>
+
+		{#if showAddForm}
+			<form
+				class="rounded-xl border border-border bg-bg-surface p-3 space-y-2.5"
+				data-testid="add-project-form"
+				onsubmit={handleAddProject}
+			>
+				<label class="block text-xs font-medium text-text-muted" for="dashboard-add-project-path">
+					Project directory path
+				</label>
+				<input
+					id="dashboard-add-project-path"
+					type="text"
+					class="w-full rounded-lg border border-border bg-bg px-3 py-2 text-[16px] md:text-sm text-text placeholder:text-text-dimmer focus:outline-none focus:border-accent"
+					placeholder="~/Projects/my-repo"
+					aria-label="Project directory path"
+					data-testid="add-project-input"
+					bind:value={addDirectory}
+					disabled={addSubmitting}
+				/>
+				{#if addError}
+					<p class="text-xs text-error" role="alert" data-testid="add-project-error">
+						{addError}
+					</p>
+				{/if}
+				<div class="flex items-center justify-end gap-2">
+					<button
+						type="button"
+						class="min-h-[44px] md:min-h-[36px] rounded-lg border border-border px-3 text-xs font-medium text-text-muted hover:bg-bg-alt hover:text-text cursor-pointer"
+						onclick={toggleAddForm}
+						disabled={addSubmitting}
+					>
+						Cancel
+					</button>
+					<button
+						type="submit"
+						data-testid="add-project-submit"
+						class="min-h-[44px] md:min-h-[36px] rounded-lg bg-accent px-3.5 text-xs font-semibold text-bg hover:bg-accent-hover disabled:opacity-50 cursor-pointer"
+						disabled={addSubmitting || !addDirectory.trim()}
+					>
+						{addSubmitting ? "Adding..." : "Add project"}
+					</button>
+				</div>
+			</form>
+		{/if}
+	</div>
 
 	<!-- Scrollable project list area -->
 	<div class="relative flex-1 min-h-0 w-full max-w-[480px] px-5" data-testid="project-list-scroll-area">
@@ -229,12 +371,26 @@
 			{#if loading}
 				<div class="text-center text-text-dimmer text-sm py-10">Loading...</div>
 			{:else if isEmpty}
-				<div class="text-center text-text-dimmer text-sm py-10 px-5">
-					No projects registered. Run
-					<code
-						class="bg-bg-alt px-1.5 py-0.5 rounded text-base text-text"
-						>conduit</code
-					> in a project directory to add one.
+				<div class="text-center text-text-dimmer text-sm py-10 px-5 space-y-4">
+					<div>
+						No projects registered. Add a directory below or run
+						<code
+							class="bg-bg-alt px-1.5 py-0.5 rounded text-base text-text"
+							>conduit</code
+						> in a project directory.
+					</div>
+					<button
+						type="button"
+						data-testid="empty-add-project-btn"
+						class="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-accent px-4 text-sm font-medium text-bg hover:bg-accent-hover transition-colors cursor-pointer"
+						onclick={() => {
+							showAddForm = true;
+							addError = "";
+						}}
+					>
+						<Icon name="plus" size={16} />
+						<span>Add project</span>
+					</button>
 				</div>
 			{:else}
 				{#each projects as project (project.slug)}

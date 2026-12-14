@@ -260,6 +260,15 @@ const VALIDATORS: Partial<Record<keyof PayloadMap | "set_log_level", Guard>> = {
 			(q) => requireString(q, "agentId"),
 			(q) => optionalValidSessionId(q, "sessionId"),
 		),
+	set_read_only: (p) =>
+		first(
+			p,
+			(q) =>
+				typeof q["enabled"] === "boolean"
+					? null
+					: '"enabled" must be a boolean',
+			(q) => optionalValidSessionId(q, "sessionId"),
+		),
 	set_system_prompt: (p) =>
 		first(
 			p,

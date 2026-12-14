@@ -69,7 +69,6 @@ export const themeState = $state({
 	themes: {} as Record<string, Base16Theme>,
 	customThemeIds: [] as string[],
 	themesLoaded: false,
-	pickerOpen: false,
 	computedVars: {} as Record<string, string>,
 	variant: "light" as "light" | "dark",
 });
@@ -86,14 +85,6 @@ export function onThemeChange(cb: ThemeChangeCallback): () => void {
 	return () => {
 		changeCallbacks.delete(cb);
 	};
-}
-
-export function toggleThemePicker(): void {
-	themeState.pickerOpen = !themeState.pickerOpen;
-}
-
-export function closeThemePicker(): void {
-	themeState.pickerOpen = false;
 }
 
 export function applyTheme(themeId: string): void {

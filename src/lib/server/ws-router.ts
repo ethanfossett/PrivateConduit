@@ -103,7 +103,8 @@ export type IncomingMessageType =
 	| "get_references"
 	| "get_server_info"
 	| "reload_config"
-	| "set_log_level";
+	| "set_log_level"
+	| "set_read_only";
 
 const VALID_MESSAGE_TYPES = new Set<string>([
 	"message",
@@ -202,6 +203,7 @@ const VALID_MESSAGE_TYPES = new Set<string>([
 	"get_server_info",
 	"reload_config",
 	"set_log_level",
+	"set_read_only",
 ]);
 
 export interface IncomingMessage {

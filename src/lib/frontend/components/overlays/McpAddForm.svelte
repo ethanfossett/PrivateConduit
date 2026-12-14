@@ -99,7 +99,7 @@
 	<input
 		type="text"
 		placeholder="Server name"
-		class="w-full px-2.5 min-h-[40px] text-sm border border-border rounded bg-bg text-text placeholder:text-text-muted disabled:opacity-60"
+		class="w-full px-2.5 min-h-[44px] md:min-h-[40px] text-[16px] md:text-sm border border-border rounded bg-bg text-text placeholder:text-text-muted disabled:opacity-60"
 		data-testid="mcp-name-input"
 		bind:value={name}
 		disabled={isEditing}
@@ -120,21 +120,21 @@
 		<input
 			type="text"
 			placeholder="Command (e.g. npx -y @modelcontextprotocol/server-filesystem .)"
-			class="w-full px-2.5 min-h-[40px] text-sm border border-border rounded bg-bg text-text placeholder:text-text-muted font-mono"
+			class="w-full px-2.5 min-h-[44px] md:min-h-[40px] text-[16px] md:text-sm border border-border rounded bg-bg text-text placeholder:text-text-muted font-mono"
 			data-testid="mcp-command-input"
 			bind:value={command}
 		/>
 		<input
 			type="text"
 			placeholder="Working directory (optional)"
-			class="w-full px-2.5 min-h-[40px] text-sm border border-border rounded bg-bg text-text placeholder:text-text-muted font-mono"
+			class="w-full px-2.5 min-h-[44px] md:min-h-[40px] text-[16px] md:text-sm border border-border rounded bg-bg text-text placeholder:text-text-muted font-mono"
 			data-testid="mcp-cwd-input"
 			bind:value={cwd}
 		/>
 		<textarea
 			rows="2"
 			placeholder="Environment — one KEY=VALUE per line (optional)"
-			class="w-full px-2.5 py-2 text-sm border border-border rounded bg-bg text-text placeholder:text-text-muted font-mono resize-y"
+			class="w-full px-2.5 py-2 text-[16px] md:text-sm border border-border rounded bg-bg text-text placeholder:text-text-muted font-mono resize-y"
 			data-testid="mcp-env-input"
 			bind:value={envText}
 		></textarea>
@@ -142,14 +142,14 @@
 		<input
 			type="text"
 			placeholder="URL (e.g. https://example.com/mcp)"
-			class="w-full px-2.5 min-h-[40px] text-sm border border-border rounded bg-bg text-text placeholder:text-text-muted font-mono"
+			class="w-full px-2.5 min-h-[44px] md:min-h-[40px] text-[16px] md:text-sm border border-border rounded bg-bg text-text placeholder:text-text-muted font-mono"
 			data-testid="mcp-url-input"
 			bind:value={url}
 		/>
 		<textarea
 			rows="2"
 			placeholder="Headers — one Name: value per line (optional)"
-			class="w-full px-2.5 py-2 text-sm border border-border rounded bg-bg text-text placeholder:text-text-muted font-mono resize-y"
+			class="w-full px-2.5 py-2 text-[16px] md:text-sm border border-border rounded bg-bg text-text placeholder:text-text-muted font-mono resize-y"
 			data-testid="mcp-headers-input"
 			bind:value={headersText}
 		></textarea>
@@ -169,7 +169,7 @@
 			<label class="flex items-center gap-2 text-text-secondary">
 				<span class="shrink-0">Protocol</span>
 				<select
-					class="flex-1 px-2 min-h-[36px] text-sm border border-border rounded bg-bg text-text"
+					class="flex-1 px-2 min-h-[44px] md:min-h-[36px] text-[16px] md:text-sm border border-border rounded bg-bg text-text"
 					data-testid="mcp-protocol-select"
 					bind:value={protocol}
 				>

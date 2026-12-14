@@ -191,11 +191,13 @@
 	<div
 		id="terminal-panel"
 		class="term-panel flex flex-col h-full bg-bg-surface border border-border rounded-lg overflow-hidden"
+		style="padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 0.25rem);"
 	>
 		<!-- Tab bar -->
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div
 			class="term-tab-bar flex items-center gap-0 px-1 bg-bg border-b border-border shrink-0 min-h-9"
+			style="padding-left: calc(env(safe-area-inset-left, 0px) + 0.25rem); padding-right: calc(env(safe-area-inset-right, 0px) + 0.25rem);"
 			ontouchstart={onTabBarTouchStart}
 		>
 			<!-- Scrollable tab strip (controls stay pinned to the right) -->
@@ -222,7 +224,7 @@
 						<input
 							bind:this={renameInputEl}
 							bind:value={renameValue}
-							class="term-rename-input bg-transparent border-none outline-none text-xs text-text font-sans w-[100px] p-0"
+							class="term-rename-input bg-transparent border-none outline-none text-[16px] md:text-xs text-text font-sans w-[100px] p-0"
 							type="text"
 							onblur={commitRename}
 							onkeydown={handleRenameKeydown}
@@ -241,6 +243,7 @@
 
 					<!-- Close button -->
 					<button
+						type="button"
 						class="term-tab-close shrink-0 w-[18px] h-[18px] border-none rounded bg-transparent text-text-muted text-sm leading-none cursor-pointer flex items-center justify-center transition-[color] duration-100 hover:text-error hover:bg-error/[0.08]"
 						title="Close terminal"
 						onclick={(e) => handleCloseTab(e, tab.ptyId)}
@@ -253,7 +256,8 @@
 			<!-- New Terminal button -->
 			{#if canCreate}
 				<button
-					class="term-new-btn shrink-0 py-1 px-2.5 ml-0.5 border-none rounded bg-transparent text-accent font-sans text-xs font-medium cursor-pointer whitespace-nowrap transition-[background,color] duration-100 hover:bg-accent-bg hover:text-accent-hover max-[480px]:py-[3px] max-[480px]:px-2 max-[480px]:text-sm"
+					type="button"
+					class="term-new-btn shrink-0 py-1 px-2.5 max-md:min-h-[44px] ml-0.5 border-none rounded bg-transparent text-accent font-sans text-xs font-medium cursor-pointer whitespace-nowrap transition-[background,color] duration-100 hover:bg-accent-bg hover:text-accent-hover max-[480px]:py-[3px] max-[480px]:px-2 max-[480px]:text-sm"
 					title="New terminal"
 					onclick={handleNewTab}
 				>
@@ -265,14 +269,16 @@
 			<!-- Paste + font size controls (fixed, right-aligned) -->
 			<div class="flex items-center gap-0 shrink-0">
 				<button
-					class="term-paste-btn shrink-0 py-0.5 px-1.5 border-none rounded bg-transparent text-text-dimmer font-sans text-xs font-medium cursor-pointer transition-[color,background] duration-100 hover:text-text hover:bg-bg-alt max-[480px]:px-2 max-[480px]:text-sm"
+					type="button"
+					class="term-paste-btn shrink-0 py-0.5 px-1.5 max-md:min-h-[44px] max-md:min-w-[44px] border-none rounded bg-transparent text-text-dimmer font-sans text-xs font-medium cursor-pointer transition-[color,background] duration-100 hover:text-text hover:bg-bg-alt max-[480px]:px-2 max-[480px]:text-sm"
 					title="Paste from clipboard into the terminal"
 					onclick={handlePaste}
 				>
 					Paste
 				</button>
 				<button
-					class="term-font-btn shrink-0 py-0.5 px-1.5 border-none rounded bg-transparent text-text-dimmer font-mono text-sm cursor-pointer transition-[color,background] duration-100 hover:text-text hover:bg-bg-alt disabled:opacity-30 disabled:cursor-default"
+					type="button"
+					class="term-font-btn shrink-0 py-0.5 px-1.5 max-md:min-h-[44px] max-md:min-w-[44px] border-none rounded bg-transparent text-text-dimmer font-mono text-sm cursor-pointer transition-[color,background] duration-100 hover:text-text hover:bg-bg-alt disabled:opacity-30 disabled:cursor-default"
 					title="Decrease font size"
 					disabled={termFontSize <= FONT_SIZE_MIN}
 					onclick={decreaseFontSize}
@@ -281,7 +287,8 @@
 				</button>
 				<span class="text-xs text-text-dimmer font-mono tabular-nums min-w-[2ch] text-center select-none">{termFontSize}</span>
 				<button
-					class="term-font-btn shrink-0 py-0.5 px-1.5 border-none rounded bg-transparent text-text-dimmer font-mono text-sm cursor-pointer transition-[color,background] duration-100 hover:text-text hover:bg-bg-alt disabled:opacity-30 disabled:cursor-default"
+					type="button"
+					class="term-font-btn shrink-0 py-0.5 px-1.5 max-md:min-h-[44px] max-md:min-w-[44px] border-none rounded bg-transparent text-text-dimmer font-mono text-sm cursor-pointer transition-[color,background] duration-100 hover:text-text hover:bg-bg-alt disabled:opacity-30 disabled:cursor-default"
 					title="Increase font size"
 					disabled={termFontSize >= FONT_SIZE_MAX}
 					onclick={increaseFontSize}
@@ -292,7 +299,8 @@
 
 			<!-- Close panel button -->
 			<button
-				class="term-close-panel-btn shrink-0 py-1 px-2 border-none rounded bg-transparent text-text-dimmer text-sm cursor-pointer transition-[color] duration-100 hover:text-text"
+				type="button"
+				class="term-close-panel-btn shrink-0 py-1 px-2 max-md:min-h-[44px] max-md:min-w-[44px] flex items-center justify-center border-none rounded bg-transparent text-text-dimmer text-sm cursor-pointer transition-[color] duration-100 hover:text-text"
 				title="Close terminal panel"
 				onclick={handleClosePanel}
 			>

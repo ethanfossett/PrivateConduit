@@ -8,6 +8,7 @@
 	import { submissionState } from "../../stores/submissions.svelte.js";
 	import type { UserMessage } from "../../types.js";
 	import { chatState } from "../../stores/chat.svelte.js";
+	import { openLightbox } from "../../stores/ui.svelte.js";
 	import Icon from "../shared/Icon.svelte";
 	import { escapeHtml, extractDisplayText, formatFileSize } from "../../utils/format.js";
 
@@ -21,19 +22,6 @@
 	const isQueued = $derived(
 		message.sentDuringEpoch != null &&
 		chatState.turnEpoch <= message.sentDuringEpoch,
-	);
-
-	// DEBUG: track all reactive inputs driving the shimmer
-	$inspect(
-		"[UserMessage shimmer]",
-		{
-			isQueued,
-			turnEpoch: chatState.turnEpoch,
-			sentDuringEpoch: message.sentDuringEpoch,
-			currentMessageId: chatState.currentMessageId,
-			phase: chatState.phase,
-			text: message.text.slice(0, 40),
-		},
 	);
 </script>
 
@@ -56,11 +44,18 @@
 			<div class="flex flex-wrap items-center gap-2 mt-2.5">
 				{#each message.attachments as attachment (attachment.id)}
 					{#if attachment.kind === "image"}
-						<img
-							src={attachment.dataUrl}
-							alt={attachment.name}
-							class="w-[60px] h-[60px] rounded-lg object-cover border border-border"
-						/>
+						<button
+							type="button"
+							class="p-0 border-none bg-transparent cursor-zoom-in rounded-lg focus-visible:ring-2 focus-visible:ring-accent"
+							aria-label="View {attachment.name}"
+							onclick={() => openLightbox(attachment.dataUrl)}
+						>
+							<img
+								src={attachment.dataUrl}
+								alt={attachment.name}
+								class="w-[60px] h-[60px] rounded-lg object-cover border border-border"
+							/>
+						</button>
 					{:else}
 						<span
 							class="flex items-center gap-1.5 max-w-[220px] px-2 py-1 rounded-md border border-border bg-bg-alt text-text-secondary"
