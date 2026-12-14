@@ -21,6 +21,10 @@ export interface CompletionMessage {
 
 export class ChatStreamError extends Error {}
 
+export interface StreamNodeCodeMeta {
+	truncated: boolean;
+}
+
 export async function streamNodeCode(
 	key: string,
 	prompt: string,
@@ -31,6 +35,7 @@ export async function streamNodeCode(
 	endpoint = "https://api.nodecode.ai/v1/chat/completions",
 	outputLimit?: number,
 	structured?: CompletionMessage[],
+	onMeta?: (meta: StreamNodeCodeMeta) => void,
 ): Promise<string> {
 	const stall = new AbortController();
 	let watchdog: ReturnType<typeof setTimeout> | undefined;
@@ -91,6 +96,7 @@ export async function streamNodeCode(
 		const decoder = new TextDecoder();
 		let reply = "";
 		let completedReply: string | undefined;
+		let truncated = false;
 
 		const unreadableError = () =>
 			new ChatStreamError(
@@ -149,6 +155,7 @@ export async function streamNodeCode(
 			if (reply.length === MAX_REPLY) {
 				if (!reply.trim())
 					throw new ChatStreamError(`${backend} returned no answer text.`);
+				truncated = true;
 				return reply;
 			}
 
@@ -158,6 +165,7 @@ export async function streamNodeCode(
 				if (finishReason === "stop" || finishReason === "length") {
 					if (!reply.trim())
 						throw new ChatStreamError(`${backend} returned no answer text.`);
+					if (finishReason === "length") truncated = true;
 					return reply;
 				}
 				if (finishReason === "content_filter") {
@@ -189,8 +197,11 @@ export async function streamNodeCode(
 		});
 
 		for (;;) {
+			// Retain the 50s pre-first-token deadline when reasoning === "high"
+			// so deep reasoning pauses before the first answer token do not abort at 25s.
+			const preFirstTokenHighReasoning = reasoning === "high" && textAt === 0;
 			deadline(
-				25_000,
+				preFirstTokenHighReasoning ? 50_000 : 25_000,
 				`${backend} stopped sending updates. Any text received is shown below.`,
 			);
 			const chunk = await reader.read();
@@ -199,11 +210,17 @@ export async function streamNodeCode(
 				: decoder.decode(chunk.value, { stream: true });
 			if (decoded.length > 0) {
 				parser.feed(decoded);
-				if (completedReply !== undefined) return completedReply;
+				if (completedReply !== undefined) {
+					onMeta?.({ truncated });
+					return completedReply;
+				}
 			}
 			if (chunk.done) {
 				parser.end();
-				if (completedReply !== undefined) return completedReply;
+				if (completedReply !== undefined) {
+					onMeta?.({ truncated });
+					return completedReply;
+				}
 				throw new ChatStreamError(
 					`${backend} disconnected before finishing. Any text received is shown below.`,
 				);

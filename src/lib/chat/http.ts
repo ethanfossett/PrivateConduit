@@ -27,6 +27,7 @@ function respond(res: ServerResponse, status: number, value: unknown) {
 	res.writeHead(status, {
 		"Content-Type": "application/json",
 		"Cache-Control": "no-store",
+		...(status === 413 && { Connection: "close" }),
 	});
 	res.end(JSON.stringify(value));
 }
@@ -424,6 +425,8 @@ export async function handleChatApi(
 			message: isClientError
 				? err.message
 				: "Chat could not complete this request.",
+			...(err instanceof ChatError && err.code && { code: err.code }),
+			...(err instanceof ChatError && err.details && { details: err.details }),
 		});
 	}
 }
@@ -440,6 +443,8 @@ const TURN_SCALAR_SCHEMA = {
 		editFrom: v.int({ min: 0 }).optional(),
 		regenerate: v.literal(true).optional(),
 		retry: v.literal(true).optional(),
+		allowSecretsOnce: v.boolean().optional(),
+		deleteFilesOnEnd: v.boolean().optional(),
 		// Pass through raw nested fields so scalar & cross-field checks run first
 		attachments: v.custom((value) => value).optional(),
 		files: v.custom((value) => value).optional(),
@@ -448,10 +453,18 @@ const TURN_SCALAR_SCHEMA = {
 	refine: (
 		parsed: { regenerate?: true; retry?: true; text?: string },
 		raw: Record<string, unknown>,
-	) =>
-		parsed.regenerate || parsed.retry
-			? Object.keys(raw).length === 2
-			: typeof parsed.text === "string",
+	) => {
+		if (parsed.regenerate || parsed.retry) {
+			if (parsed.regenerate && parsed.retry) return false;
+			const allowed = new Set([
+				"requestId",
+				parsed.regenerate ? "regenerate" : "retry",
+				"allowSecretsOnce",
+			]);
+			return Object.keys(raw).every((key) => allowed.has(key));
+		}
+		return typeof parsed.text === "string";
+	},
 };
 
 function readTurn(body: Record<string, unknown>): ChatTurnRequest {
@@ -473,6 +486,8 @@ function readTurn(body: Record<string, unknown>): ChatTurnRequest {
 		...(parsed.editFrom !== undefined && { editFrom: parsed.editFrom }),
 		...(parsed.regenerate === true && { regenerate: true }),
 		...(parsed.retry === true && { retry: true }),
+		...(parsed.allowSecretsOnce === true && { allowSecretsOnce: true }),
+		...(parsed.deleteFilesOnEnd === true && { deleteFilesOnEnd: true }),
 	};
 }
 

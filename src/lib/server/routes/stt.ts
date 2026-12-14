@@ -1,6 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { ApiError } from "../../shared-types.js";
-import { readRawBody } from "../http-utils.js";
+import { BodyTooLargeError, readRawBody } from "../http-utils.js";
+
+const MAX_STT_BYTES = 8 * 1024 * 1024;
 
 // Forwards recorded audio to a local whisper.cpp server (loopback only).
 // Configure with CONDUIT_STT_URL (default http://127.0.0.1:8178/inference).
@@ -14,6 +16,55 @@ export async function handleSttRoute(
 	const sttUrl =
 		process.env["CONDUIT_STT_URL"] ?? "http://127.0.0.1:8178/inference";
 	res.setHeader("Cache-Control", "no-store");
+
+	if (req.headers["x-conduit-local-dictation"] !== "1") {
+		res.writeHead(403, { "Content-Type": "application/json" });
+		res.end(
+			JSON.stringify({
+				error: {
+					code: "FORBIDDEN",
+					message: "Local dictation header required.",
+				},
+			} satisfies ApiError),
+		);
+		return true;
+	}
+
+	const contentTypeHeader = req.headers["content-type"];
+	const contentType =
+		typeof contentTypeHeader === "string"
+			? (contentTypeHeader.split(";")[0]?.trim().toLowerCase() ?? "")
+			: "";
+	if (!contentType.startsWith("audio/")) {
+		res.writeHead(415, { "Content-Type": "application/json" });
+		res.end(
+			JSON.stringify({
+				error: {
+					code: "UNSUPPORTED_MEDIA_TYPE",
+					message: "Audio Content-Type is required.",
+				},
+			} satisfies ApiError),
+		);
+		return true;
+	}
+
+	const declaredLength = Number(req.headers["content-length"]);
+	if (Number.isFinite(declaredLength) && declaredLength > MAX_STT_BYTES) {
+		res.writeHead(413, {
+			"Content-Type": "application/json",
+			Connection: "close",
+		});
+		res.end(
+			JSON.stringify({
+				error: {
+					code: "PAYLOAD_TOO_LARGE",
+					message: "Audio recording exceeds the 8 MB limit.",
+				},
+			} satisfies ApiError),
+		);
+		return true;
+	}
+
 	try {
 		const endpoint = new URL(sttUrl);
 		// Dictation recordings must stay on this host, including redirects.
@@ -26,7 +77,7 @@ export async function handleSttRoute(
 		) {
 			throw new Error("Local dictation is unavailable.");
 		}
-		const audio = await readRawBody(req, 8 * 1024 * 1024);
+		const audio = await readRawBody(req, MAX_STT_BYTES);
 		if (audio.length === 0) {
 			res.writeHead(400, { "Content-Type": "application/json" });
 			res.end(
@@ -37,11 +88,6 @@ export async function handleSttRoute(
 			return true;
 		}
 
-		const contentTypeHeader = req.headers["content-type"];
-		const contentType =
-			(typeof contentTypeHeader === "string"
-				? contentTypeHeader.split(";")[0]
-				: "") || "audio/webm";
 		const extension = contentType.includes("mp4")
 			? "m4a"
 			: contentType.includes("wav")
@@ -80,8 +126,26 @@ export async function handleSttRoute(
 		}
 		res.writeHead(200, { "Content-Type": "application/json" });
 		res.end(JSON.stringify({ text: (payload.text ?? "").trim() }));
-	} catch {
+	} catch (err) {
 		if (res.destroyed) return true;
+		if (
+			err instanceof BodyTooLargeError ||
+			(err instanceof Error && /too large/i.test(err.message))
+		) {
+			res.writeHead(413, {
+				"Content-Type": "application/json",
+				Connection: "close",
+			});
+			res.end(
+				JSON.stringify({
+					error: {
+						code: "PAYLOAD_TOO_LARGE",
+						message: "Audio recording exceeds the 8 MB limit.",
+					},
+				} satisfies ApiError),
+			);
+			return true;
+		}
 		res.writeHead(503, { "Content-Type": "application/json" });
 		res.end(
 			JSON.stringify({

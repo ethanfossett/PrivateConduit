@@ -302,3 +302,164 @@ it("keeps Temporary Chat OCR in its original chat and behind excerpt review", as
 	});
 	expect(await readdir(directory)).toEqual([]);
 });
+
+it("cascade-deletes unreferenced non-library PDFs on saved chat removal while preserving library and branched PDFs (H13)", async () => {
+	const { ChatService } = await import("../../../src/lib/chat/service.js");
+	const generate = vi.fn(async () => "Reply citing [D1:p1]");
+	const service = new ChatService(directory, generate);
+	const owner = await service.create(false);
+
+	const unreferenced = await service.uploadFile(
+		owner.id,
+		"ephemeral.pdf",
+		Buffer.from("fixture"),
+	);
+	const libraryDoc = await service.uploadFile(
+		owner.id,
+		"library.pdf",
+		Buffer.from("fixture"),
+	);
+	await service.updateFile(libraryDoc.id, { saved: true });
+
+	const sharedWithBranch = await service.uploadFile(
+		owner.id,
+		"branched.pdf",
+		Buffer.from("fixture"),
+	);
+	const review = await service.reviewDocuments(owner.id, "Check branched", [
+		{ id: sharedWithBranch.id, pages: [1] },
+	]);
+	await service.startTurn(owner.id, {
+		requestId: randomUUID(),
+		text: "Check branched",
+		documentApproval: {
+			reviewId: review.reviewId,
+			documents: review.documents.map(({ id, pages }) => ({ id, pages })),
+		},
+	});
+	await vi.waitFor(async () =>
+		expect((await service.get(owner.id)).turn).toBeUndefined(),
+	);
+	// Branch references sharedWithBranch
+	const branch = await service.create(false, { id: owner.id, through: 2 });
+
+	// Deleting owner cascades ONLY the unreferenced non-library file
+	await service.remove(owner.id);
+	await expect(service.files.details(unreferenced.id)).rejects.toMatchObject({
+		status: 404,
+	});
+	expect((await service.files.details(libraryDoc.id)).saved).toBe(true);
+	expect((await service.files.details(sharedWithBranch.id)).id).toBe(
+		sharedWithBranch.id,
+	);
+
+	// Deleting branch still leaves sharedWithBranch owned by already-deleted owner,
+	// while autoDelete/deleteFilesOnEnd purges un-saved PDFs after a turn completes
+	await service.remove(branch.id);
+	const autoChat = await service.create(false);
+	const autoDoc = await service.uploadFile(
+		autoChat.id,
+		"auto-purge.pdf",
+		Buffer.from("fixture"),
+	);
+	await service.updateFile(autoDoc.id, { autoDelete: true });
+	const autoReview = await service.reviewDocuments(autoChat.id, "Use once", [
+		{ id: autoDoc.id, pages: [1] },
+	]);
+	await service.startTurn(autoChat.id, {
+		requestId: randomUUID(),
+		text: "Use once",
+		documentApproval: {
+			reviewId: autoReview.reviewId,
+			documents: autoReview.documents.map(({ id, pages }) => ({ id, pages })),
+		},
+	});
+	await vi.waitFor(async () =>
+		expect((await service.get(autoChat.id)).turn).toBeUndefined(),
+	);
+	await expect(service.files.details(autoDoc.id)).rejects.toMatchObject({
+		status: 404,
+	});
+	service.close();
+});
+
+it("reports specific failing page numbers in document review and tolerates benign CRLF/trailing-space edits (H13)", async () => {
+	const { DocumentReviews } = await import(
+		"../../../src/lib/chat/document-review.js"
+	);
+	const reviews = new DocumentReviews();
+	const docId = randomUUID();
+	const chatId = randomUUID();
+	const review = reviews.create(chatId, "Check", [
+		{
+			id: docId,
+			name: "contract.pdf",
+			pages: [
+				{ page: 1, excerpt: "Clause one  \r\nSecret 123\r\nEnd" },
+				{ page: 3, excerpt: "Clause three details." },
+			],
+		},
+	]);
+
+	// Benign CRLF -> LF and trailing-space trimming + [redacted] succeeds
+	const approved = reviews.approve(chatId, "Check", {
+		reviewId: review.reviewId,
+		documents: [
+			{
+				id: docId,
+				pages: [
+					{ page: 1, excerpt: "Clause one\n[redacted]\nEnd" },
+					{ page: 3, excerpt: "Clause three details.  " },
+				],
+			},
+		],
+	});
+	expect(approved[0]?.pages).toHaveLength(2);
+
+	// Fabricated content on page 3 reports "Page 3" specifically
+	expect(() =>
+		reviews.approve(chatId, "Check", {
+			reviewId: review.reviewId,
+			documents: [
+				{
+					id: docId,
+					pages: [
+						{ page: 1, excerpt: "Clause one\n[redacted]\nEnd" },
+						{ page: 3, excerpt: "Fabricated text not in PDF." },
+					],
+				},
+			],
+		}),
+	).toThrow(/Page 3/);
+});
+
+it("guards ChatFiles.record() with mutationEpoch and bounds mutationEpoch size (H12)", async () => {
+	const files = new ChatFiles(directory, { maxMutationEpochs: 2 });
+	const uploaded = await files.upload(
+		"owner",
+		"race.pdf",
+		Buffer.from("fixture"),
+		false,
+	);
+	const fresh = new ChatFiles(directory, { maxMutationEpochs: 2 });
+	const detailsPromise = fresh.details(uploaded.id);
+	await fresh.remove(uploaded.id);
+	await detailsPromise.catch(() => undefined);
+
+	// Deleted file must NOT be resurrected in list()
+	expect(await fresh.list("", "owner", true)).toEqual([]);
+
+	// Bound mutationEpoch map
+	for (let i = 0; i < 4; i++) {
+		const f = await fresh.upload(
+			"owner",
+			`f${i}.pdf`,
+			Buffer.from("fixture"),
+			false,
+		);
+		await fresh.remove(f.id);
+	}
+	const epochMap = (fresh as unknown as { mutationEpoch: Map<string, number> })
+		.mutationEpoch;
+	expect(epochMap.size).toBeLessThanOrEqual(2);
+});

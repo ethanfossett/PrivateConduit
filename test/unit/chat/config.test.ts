@@ -130,4 +130,63 @@ describe("createConfiguredChat", () => {
 			4197, 8085, 8971,
 		]);
 	});
+
+	it("supports configurable CONDUIT_CHAT_LOCAL_MAX_TOKENS with >1024 default and fails closed on invalid values (M12)", async () => {
+		vi.stubEnv("CONDUIT_CHAT_LOCAL_MODEL_PORT", "8085");
+		vi.stubEnv("CONDUIT_CHAT_LOCAL_MODEL_ID", "qwen3-4b");
+
+		const fetchMock = vi.fn(
+			async () =>
+				new Response(
+					'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n',
+					{ headers: { "Content-Type": "text/event-stream" } },
+				),
+		);
+		vi.stubGlobal("fetch", fetchMock);
+		try {
+			const { resolveConfiguredChatOptions } = await import(
+				"../../../src/lib/chat/config.js"
+			);
+			// Default > 1024
+			const defaultOpts = resolveConfiguredChatOptions(() => []);
+			await defaultOpts?.generate(
+				"hi",
+				new AbortController().signal,
+				() => undefined,
+				undefined,
+				"qwen3-4b",
+			);
+			const defaultBody = JSON.parse(
+				String(
+					(fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body,
+				),
+			) as { max_tokens?: number };
+			expect(defaultBody.max_tokens).toBeGreaterThan(1024);
+
+			// Custom env value
+			vi.stubEnv("CONDUIT_CHAT_LOCAL_MAX_TOKENS", "2048");
+			const customOpts = resolveConfiguredChatOptions(() => []);
+			await customOpts?.generate(
+				"hi",
+				new AbortController().signal,
+				() => undefined,
+				undefined,
+				"qwen3-4b",
+			);
+			const customBody = JSON.parse(
+				String(
+					(fetchMock.mock.calls[1] as unknown as [string, RequestInit])[1].body,
+				),
+			) as { max_tokens?: number };
+			expect(customBody.max_tokens).toBe(2048);
+
+			// Invalid env value fails closed
+			vi.stubEnv("CONDUIT_CHAT_LOCAL_MAX_TOKENS", "not-a-number");
+			expect(() => resolveConfiguredChatOptions(() => [])).toThrow(
+				/CONDUIT_CHAT_LOCAL_MAX_TOKENS/,
+			);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
 });

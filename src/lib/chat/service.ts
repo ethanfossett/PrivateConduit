@@ -112,6 +112,8 @@ export class ChatService {
 			getChat: (id) => this.get(id),
 			saveChat: (chat) => this.save(chat),
 			expireTemporary: () => this.expireTemporary(),
+			onTurnDocumentsDone: (chatId, fileIds, forceDelete) =>
+				this.cleanupTurnDocuments(chatId, fileIds, forceDelete),
 			notifyTurn,
 			now: this.now,
 		});
@@ -291,6 +293,7 @@ export class ChatService {
 					this.turnStreams.closeChat(id);
 					this.searchWorker?.clear(id);
 					this.documentReviews.clear(id);
+					await this.cascadeDeleteOwnedFiles(id);
 				}
 			});
 		} finally {
@@ -356,7 +359,10 @@ export class ChatService {
 		}
 	}
 
-	async updateFile(id: string, changes: { name?: string; saved?: boolean }) {
+	async updateFile(
+		id: string,
+		changes: { name?: string; saved?: boolean; autoDelete?: boolean },
+	) {
 		const releaseBarrier = this.acquireFileDeletionReadGuard();
 		try {
 			return await this.files.update(id, changes);
@@ -613,6 +619,45 @@ export class ChatService {
 	close(): void {
 		this.turnRunner.close();
 		this.temporary.clearTimers();
+	}
+
+	private async cascadeDeleteOwnedFiles(chatId: string): Promise<void> {
+		const candidates = await this.files.ownedNonLibraryIds(chatId);
+		for (const fileId of candidates) {
+			const uses = await this.fileUses(fileId);
+			if (uses.length > 0) continue;
+			this.documentReviews.forgetFile(fileId);
+			await this.files.remove(fileId).catch((error) => {
+				if (error instanceof ChatError && error.status === 404) return;
+				throw error;
+			});
+		}
+	}
+
+	private async cleanupTurnDocuments(
+		chatId: string,
+		fileIds: string[],
+		forceDelete: boolean,
+	): Promise<void> {
+		for (const fileId of new Set(fileIds)) {
+			const file = await this.files.details(fileId).catch((error) => {
+				if (error instanceof ChatError && error.status === 404) {
+					return undefined;
+				}
+				throw error;
+			});
+			if (!file || file.saved) continue;
+			if (!forceDelete && !file.autoDelete) continue;
+			const otherUses = (await this.fileUses(fileId)).filter(
+				(use) => use.id !== chatId,
+			);
+			if (otherUses.length > 0) continue;
+			this.documentReviews.forgetFile(fileId);
+			await this.files.remove(fileId).catch((error) => {
+				if (error instanceof ChatError && error.status === 404) return;
+				throw error;
+			});
+		}
 	}
 
 	private expireTemporary(): void {

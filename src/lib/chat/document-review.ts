@@ -49,18 +49,27 @@ export class DocumentReviews {
 			);
 			if (!source)
 				throw new ChatError(400, "The PDF was not part of this review.");
+			const failedPages: number[] = [];
+			for (const { page, excerpt } of pages) {
+				const original = source.pages.find((item) => item.page === page);
+				if (!original || !isTrimmedOrRedacted(original.excerpt, excerpt)) {
+					failedPages.push(page);
+				}
+			}
+			if (failedPages.length > 0) {
+				const pageLabel =
+					failedPages.length === 1
+						? `Page ${failedPages[0]}`
+						: `Pages ${failedPages.join(", ")}`;
+				throw new ChatError(
+					400,
+					`${pageLabel} excerpt was modified outside allowed trimming or [redacted] replacement.`,
+				);
+			}
 			return {
 				id,
 				name: source.name,
-				pages: pages.map(({ page, excerpt }) => {
-					const original = source.pages.find((item) => item.page === page);
-					if (!original || !isTrimmedOrRedacted(original.excerpt, excerpt))
-						throw new ChatError(
-							400,
-							"Trim the excerpt or replace sensitive text with [redacted].",
-						);
-					return { page, excerpt };
-				}),
+				pages: pages.map(({ page, excerpt }) => ({ page, excerpt })),
 			};
 		});
 	}
@@ -79,13 +88,25 @@ export class DocumentReviews {
 	}
 }
 
+function normalizeExcerptWhitespace(value: string): string {
+	return value
+		.replace(/\r\n?/g, "\n")
+		.split("\n")
+		.map((line) => line.trimEnd())
+		.join("\n")
+		.trim();
+}
+
 function isTrimmedOrRedacted(original: string, excerpt: string): boolean {
+	const normOriginal = normalizeExcerptWhitespace(original);
+	const normExcerpt = normalizeExcerptWhitespace(excerpt);
 	let cursor = 0;
-	for (const part of excerpt.split("[redacted]")) {
-		if (!part) continue;
-		const found = original.indexOf(part, cursor);
+	for (const part of normExcerpt.split("[redacted]")) {
+		const trimmed = part.trim();
+		if (!trimmed) continue;
+		const found = normOriginal.indexOf(trimmed, cursor);
 		if (found < 0) return false;
-		cursor = found + part.length;
+		cursor = found + trimmed.length;
 	}
 	return true;
 }

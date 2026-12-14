@@ -1527,11 +1527,20 @@ it("unconditionally enforces loopback, redirect block, no-store, and sanitized e
 	const app = createTestServer();
 	await app.start();
 	try {
-		// Deliberately omit X-Conduit-Local-Dictation header to prove protections are unconditional
+		// Omitting X-Conduit-Local-Dictation header is rejected with 403 (H15)
+		const missingHeader = await fetch(app.url("/api/stt"), {
+			method: "POST",
+			headers: { "Content-Type": "audio/mp4" },
+			body: "test audio",
+		});
+		expect(missingHeader.status).toBe(403);
+		expect(missingHeader.headers.get("Cache-Control")).toBe("no-store");
+
 		const transcribe = () =>
 			fetch(app.url("/api/stt"), {
 				method: "POST",
 				headers: {
+					"X-Conduit-Local-Dictation": "1",
 					"Content-Type": "audio/mp4",
 				},
 				body: "test audio",
@@ -1554,14 +1563,17 @@ it("unconditionally enforces loopback, redirect block, no-store, and sanitized e
 		expect(redirected.headers.get("Cache-Control")).toBe("no-store");
 		expect(forwarded).toBe(0);
 
-		// Oversized audio (> 8 MiB) rejected unconditionally
+		// Oversized audio (> 8 MiB) rejected with 413 Payload Too Large (M11)
 		vi.stubEnv("CONDUIT_STT_URL", `http://127.0.0.1:${address.port}/inference`);
 		const oversized = await fetch(app.url("/api/stt"), {
 			method: "POST",
-			headers: { "Content-Type": "audio/webm" },
+			headers: {
+				"X-Conduit-Local-Dictation": "1",
+				"Content-Type": "audio/webm",
+			},
 			body: Buffer.alloc(8 * 1024 * 1024 + 16, 1),
 		}).catch(() => undefined);
-		if (oversized) expect(oversized.status).toBe(503);
+		if (oversized) expect(oversized.status).toBe(413);
 		expect(forwarded).toBe(0);
 	} finally {
 		vi.unstubAllEnvs();

@@ -15,15 +15,18 @@
 	} = $props();
 
 	const MAX_AUDIO = 8 * 1024 * 1024;
+	const AUTO_STOP_AUDIO = MAX_AUDIO - 512 * 1024;
 	const MAX_DURATION = 60_000;
+	const STOP_FALLBACK_MS = 3_000;
 	type Phase = "idle" | "requesting" | "recording" | "transcribing" | "retry";
 	let phase = $state<Phase>("idle");
 	let status = $state("");
 	let recorder: MediaRecorder | undefined;
 	let stream: MediaStream | undefined;
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	let stopFallbackTimer: ReturnType<typeof setTimeout> | undefined;
 	let upload: AbortController | undefined;
-	let audio: Blob | undefined;
+	let audio = $state<Blob | undefined>(undefined);
 	let generation = 0;
 
 	function change(next: Phase) {
@@ -34,6 +37,8 @@
 	function releaseMic() {
 		clearTimeout(timer);
 		timer = undefined;
+		clearTimeout(stopFallbackTimer);
+		stopFallbackTimer = undefined;
 		for (const track of stream?.getTracks() ?? []) track.stop();
 		stream = undefined;
 	}
@@ -81,6 +86,7 @@
 				signal: AbortSignal.any([upload.signal, AbortSignal.timeout(125_000)]),
 			});
 			if (response.status === 401) throw new Error("Sign in again to use dictation.");
+			if (response.status === 413) throw new Error("Recording was too large. Try a shorter recording.");
 			if (!response.ok) throw new Error("Local dictation is unavailable. You can retry this recording.");
 			const { text } = await response.json() as { text?: string };
 			if (session !== generation) return;
@@ -105,9 +111,25 @@
 	function finish() {
 		const active = recorder;
 		if (!active || active.state === "inactive") return;
+		clearTimeout(timer);
+		timer = undefined;
 		change("transcribing");
+		// Let MediaRecorder flush final chunks (e.g. iOS audio/mp4 moov atom)
+		// before releasing mic tracks inside onstop/onerror.
 		active.stop();
-		releaseMic();
+		clearTimeout(stopFallbackTimer);
+		const stopSession = generation;
+		stopFallbackTimer = setTimeout(() => {
+			stopFallbackTimer = undefined;
+			if (stopSession === generation && recorder === active) {
+				recorder = undefined;
+				releaseMic();
+				change("idle");
+				status = "Recording did not finalize cleanly. Try again.";
+			} else {
+				releaseMic();
+			}
+		}, STOP_FALLBACK_MS);
 	}
 
 	async function start() {
@@ -133,11 +155,23 @@
 			const current = new MediaRecorder(input, mimeType ? { mimeType } : undefined);
 			const chunks: Blob[] = [];
 			let size = 0;
+			let hitSizeCap = false;
 			recorder = current;
 			current.ondataavailable = ({ data }) => {
 				if (session !== generation || !data.size) return;
-				size += data.size;
-				if (size <= MAX_AUDIO) chunks.push(data);
+				if (size + data.size <= MAX_AUDIO) {
+					size += data.size;
+					chunks.push(data);
+					if (size >= AUTO_STOP_AUDIO && current.state === "recording") {
+						hitSizeCap = true;
+						finish();
+					}
+				} else {
+					hitSizeCap = true;
+					if (current.state === "recording") {
+						finish();
+					}
+				}
 			};
 			current.onerror = () => {
 				if (session !== generation) return;
@@ -153,13 +187,16 @@
 				releaseMic();
 				if (size === 0 || size > MAX_AUDIO) {
 					change("idle");
-					status = size ? "Recording was too large. Try a shorter recording." : "No audio recorded.";
+					status =
+						size || hitSizeCap
+							? "Recording was too large. Try a shorter recording."
+							: "No audio recorded.";
 					return;
 				}
 				void transcribe(new Blob(chunks, { type: current.mimeType || chunks[0]?.type || "audio/webm" }), session);
 			};
 			for (const track of input.getTracks()) track.addEventListener("ended", finish, { once: true });
-			current.start();
+			current.start(1_000);
 			timer = setTimeout(finish, MAX_DURATION);
 			change("recording");
 		} catch {

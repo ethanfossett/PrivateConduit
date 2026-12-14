@@ -9,6 +9,11 @@ import { type ChatSearch, createConfiguredSearch } from "./search.js";
 import type { ChatModel, ChatReasoning } from "./types.js";
 import { loopbackPort, voiceWorkerPort } from "./voice-worker.js";
 
+export interface ChatGenerateResult {
+	text: string;
+	truncated?: boolean;
+}
+
 export type ChatGenerateFn = (
 	input: string,
 	signal: AbortSignal,
@@ -16,7 +21,28 @@ export type ChatGenerateFn = (
 	reasoning?: ChatReasoning,
 	model?: string,
 	...structured: [CompletionMessage[]?]
-) => Promise<string>;
+) => Promise<string | ChatGenerateResult>;
+
+const DEFAULT_LOCAL_MAX_TOKENS = 4096;
+const MIN_LOCAL_MAX_TOKENS = 128;
+const MAX_LOCAL_MAX_TOKENS = 32_768;
+
+function resolveLocalMaxTokens(): number {
+	const raw = process.env["CONDUIT_CHAT_LOCAL_MAX_TOKENS"]?.trim();
+	if (!raw) return DEFAULT_LOCAL_MAX_TOKENS;
+	if (!/^\d+$/.test(raw)) {
+		throw new Error(
+			`CONDUIT_CHAT_LOCAL_MAX_TOKENS must be an integer between ${MIN_LOCAL_MAX_TOKENS} and ${MAX_LOCAL_MAX_TOKENS}.`,
+		);
+	}
+	const parsed = Number.parseInt(raw, 10);
+	if (parsed < MIN_LOCAL_MAX_TOKENS || parsed > MAX_LOCAL_MAX_TOKENS) {
+		throw new Error(
+			`CONDUIT_CHAT_LOCAL_MAX_TOKENS must be an integer between ${MIN_LOCAL_MAX_TOKENS} and ${MAX_LOCAL_MAX_TOKENS}.`,
+		);
+	}
+	return parsed;
+}
 
 export interface ConfiguredChatOptions {
 	generate: ChatGenerateFn;
@@ -81,6 +107,7 @@ export function resolveConfiguredChatOptions(
 	}
 	let localPort: number | undefined;
 	let localModel: string | undefined;
+	let localMaxTokens = DEFAULT_LOCAL_MAX_TOKENS;
 	if (rawLocalPort && rawLocalModel) {
 		localPort = loopbackPort(rawLocalPort);
 		if (localPort === undefined) {
@@ -103,6 +130,7 @@ export function resolveConfiguredChatOptions(
 			);
 		}
 		localModel = rawLocalModel;
+		localMaxTokens = resolveLocalMaxTokens();
 	}
 
 	const models: ChatModel[] = [];
@@ -135,7 +163,7 @@ export function resolveConfiguredChatOptions(
 				})
 			: undefined;
 
-	const generate: ChatGenerateFn = (
+	const generate: ChatGenerateFn = async (
 		input,
 		signal,
 		onText,
@@ -151,7 +179,8 @@ export function resolveConfiguredChatOptions(
 		) {
 			if (codePorts().includes(localPort))
 				throw new ChatStreamError("The local Chat port is assigned to Code.");
-			return streamNodeCode(
+			let truncated = false;
+			const text = await streamNodeCode(
 				"",
 				input,
 				signal,
@@ -159,12 +188,31 @@ export function resolveConfiguredChatOptions(
 				undefined,
 				model,
 				`http://127.0.0.1:${localPort}/v1/chat/completions`,
-				1024,
+				localMaxTokens,
 				structured,
+				(meta) => {
+					truncated = meta.truncated;
+				},
 			);
+			return truncated ? { text, truncated: true } : text;
 		}
 		if (streamKey) {
-			return streamNodeCode(streamKey, input, signal, onText, reasoning, model);
+			let truncated = false;
+			const text = await streamNodeCode(
+				streamKey,
+				input,
+				signal,
+				onText,
+				reasoning,
+				model,
+				undefined,
+				undefined,
+				undefined,
+				(meta) => {
+					truncated = meta.truncated;
+				},
+			);
+			return truncated ? { text, truncated: true } : text;
 		}
 		if (client && endpoint) {
 			if (codePorts().includes(Number(endpoint.port)))

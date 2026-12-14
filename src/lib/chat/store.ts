@@ -15,6 +15,7 @@ import type { ChatConversation, ChatMessage, ChatSummary } from "./types.js";
 const CHAT_ID_PATTERN = /^[0-9a-f-]{36}$/;
 const CHAT_FILENAME_PATTERN = /^[0-9a-f-]{36}\.json$/;
 const MAX_CACHED_RECORDS = 32;
+const DEFAULT_MAX_MUTATION_EPOCHS = 1024;
 const RECONCILE_BATCH_SIZE = 16;
 export const TEMPORARY_LIFETIME = 60 * 60 * 1000;
 
@@ -49,6 +50,7 @@ export interface ChatConversationStore {
 
 export interface FileChatStoreOptions {
 	warn?: (message: string, detail?: unknown) => void;
+	maxMutationEpochs?: number;
 }
 
 function sameFingerprint(a: FileFingerprint, b: FileFingerprint): boolean {
@@ -165,6 +167,8 @@ export class FileChatStore implements ChatConversationStore {
 		{ fingerprint: FileFingerprint; chat: ChatConversation }
 	>();
 	private readonly mutationEpoch = new Map<string, number>();
+	private globalEpoch = 0;
+	private readonly maxMutationEpochs: number;
 	private reconcilePromise: Promise<void> | null = null;
 	private readonly warn: (message: string, detail?: unknown) => void;
 
@@ -172,6 +176,10 @@ export class FileChatStore implements ChatConversationStore {
 		private readonly directory: string,
 		options?: FileChatStoreOptions,
 	) {
+		this.maxMutationEpochs = Math.max(
+			1,
+			options?.maxMutationEpochs ?? DEFAULT_MAX_MUTATION_EPOCHS,
+		);
 		this.warn =
 			options?.warn ??
 			((message, detail) => {
@@ -187,7 +195,23 @@ export class FileChatStore implements ChatConversationStore {
 	}
 
 	private bumpEpoch(id: string): number {
-		const next = (this.mutationEpoch.get(id) ?? 0) + 1;
+		const next = ++this.globalEpoch;
+		if (this.mutationEpoch.has(id)) {
+			this.mutationEpoch.delete(id);
+		} else if (this.mutationEpoch.size >= this.maxMutationEpochs) {
+			let pruned = false;
+			for (const key of this.mutationEpoch.keys()) {
+				if (!this.index.has(key)) {
+					this.mutationEpoch.delete(key);
+					pruned = true;
+					break;
+				}
+			}
+			if (!pruned) {
+				const oldest = this.mutationEpoch.keys().next().value;
+				if (oldest !== undefined) this.mutationEpoch.delete(oldest);
+			}
+		}
 		this.mutationEpoch.set(id, next);
 		return next;
 	}
@@ -214,12 +238,15 @@ export class FileChatStore implements ChatConversationStore {
 
 	async get(id: string): Promise<ChatConversation> {
 		const filePath = this.path(id);
+		const epochBefore = this.mutationEpoch.get(id) ?? 0;
 		let st: { ino: bigint; mtimeNs: bigint; size: bigint };
 		try {
 			st = await stat(filePath, { bigint: true });
 		} catch (err) {
 			if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-				this.evict(id);
+				if ((this.mutationEpoch.get(id) ?? 0) === epochBefore) {
+					this.evict(id);
+				}
 				throw new ChatError(404, "Conversation not found.");
 			}
 			throw err;
@@ -227,9 +254,11 @@ export class FileChatStore implements ChatConversationStore {
 		const fingerprint = toFingerprint(st);
 		const cached = this.recordCache.get(id);
 		if (cached && sameFingerprint(cached.fingerprint, fingerprint)) {
-			// Refresh LRU position
-			this.recordCache.delete(id);
-			this.recordCache.set(id, cached);
+			// Refresh LRU position only when no concurrent mutation occurred
+			if ((this.mutationEpoch.get(id) ?? 0) === epochBefore) {
+				this.recordCache.delete(id);
+				this.recordCache.set(id, cached);
+			}
 			return normalizeForRead(cached.chat);
 		}
 
@@ -238,7 +267,9 @@ export class FileChatStore implements ChatConversationStore {
 			raw = await readFile(filePath, "utf8");
 		} catch (err) {
 			if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-				this.evict(id);
+				if ((this.mutationEpoch.get(id) ?? 0) === epochBefore) {
+					this.evict(id);
+				}
 				throw new ChatError(404, "Conversation not found.");
 			}
 			throw err;
@@ -252,9 +283,11 @@ export class FileChatStore implements ChatConversationStore {
 		if (!isValidConversation(parsed)) {
 			throw new ChatError(500, "Conversation file is unreadable.");
 		}
-		this.corrupt.delete(id);
-		this.setCachedRecord(id, fingerprint, parsed);
-		this.index.set(id, buildIndexEntry(parsed, fingerprint));
+		if ((this.mutationEpoch.get(id) ?? 0) === epochBefore) {
+			this.corrupt.delete(id);
+			this.setCachedRecord(id, fingerprint, parsed);
+			this.index.set(id, buildIndexEntry(parsed, fingerprint));
+		}
 		return normalizeForRead(parsed);
 	}
 

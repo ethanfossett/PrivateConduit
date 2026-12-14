@@ -96,6 +96,45 @@ describe("server/routes/stt", () => {
 		expect(fetchMock).not.toHaveBeenCalled();
 	});
 
+	const VALID_HEADERS = {
+		"x-conduit-local-dictation": "1",
+		"content-type": "audio/webm",
+	};
+
+	it("returns 403 when x-conduit-local-dictation header is missing and 415 for non-audio Content-Type", async () => {
+		const capNoHdr = makeRes();
+		await handleSttRoute(
+			"/api/stt",
+			makeReq("POST", {
+				headers: { "content-type": "audio/webm" },
+				chunks: [Buffer.from("audio-bytes")],
+			}),
+			capNoHdr.res,
+		);
+		expect(capNoHdr.status).toBe(403);
+		expect(capNoHdr.json()).toEqual({
+			error: expect.objectContaining({ code: "FORBIDDEN" }),
+		});
+
+		const capWrongMime = makeRes();
+		await handleSttRoute(
+			"/api/stt",
+			makeReq("POST", {
+				headers: {
+					"x-conduit-local-dictation": "1",
+					"content-type": "application/json",
+				},
+				chunks: [Buffer.from("{}")],
+			}),
+			capWrongMime.res,
+		);
+		expect(capWrongMime.status).toBe(415);
+		expect(capWrongMime.json()).toEqual({
+			error: expect.objectContaining({ code: "UNSUPPORTED_MEDIA_TYPE" }),
+		});
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
 	it("rejects non-loopback, credentialed, and non-HTTP upstream URLs (SSRF guard)", async () => {
 		const blockedUrls = [
 			"http://169.254.169.254/latest/meta-data",
@@ -109,7 +148,10 @@ describe("server/routes/stt", () => {
 			const cap = makeRes();
 			const handled = await handleSttRoute(
 				"/api/stt",
-				makeReq("POST", { chunks: [Buffer.from("audio-bytes")] }),
+				makeReq("POST", {
+					headers: VALID_HEADERS,
+					chunks: [Buffer.from("audio-bytes")],
+				}),
 				cap.res,
 			);
 			expect(handled).toBe(true);
@@ -127,7 +169,11 @@ describe("server/routes/stt", () => {
 	it("returns 400 BAD_REQUEST for an empty audio body", async () => {
 		const cap = makeRes();
 
-		await handleSttRoute("/api/stt", makeReq("POST", { chunks: [] }), cap.res);
+		await handleSttRoute(
+			"/api/stt",
+			makeReq("POST", { headers: VALID_HEADERS, chunks: [] }),
+			cap.res,
+		);
 
 		expect(cap.status).toBe(400);
 		expect(cap.json()).toEqual({
@@ -136,20 +182,35 @@ describe("server/routes/stt", () => {
 		expect(fetchMock).not.toHaveBeenCalled();
 	});
 
-	it("rejects payloads exceeding 8 MiB without forwarding to upstream", async () => {
+	it("returns 413 with Connection: close for payloads exceeding 8 MiB without forwarding to upstream", async () => {
 		const cap = makeRes();
 		const bigChunk = Buffer.alloc(8 * 1024 * 1024 + 1, 0x41);
 
 		await handleSttRoute(
 			"/api/stt",
-			makeReq("POST", { chunks: [bigChunk] }),
+			makeReq("POST", { headers: VALID_HEADERS, chunks: [bigChunk] }),
 			cap.res,
 		);
 
-		expect(cap.status).toBe(503);
+		expect(cap.status).toBe(413);
+		expect(cap.headers["Connection"]).toBe("close");
 		expect(cap.json()).toEqual({
-			error: expect.objectContaining({ code: "STT_UNAVAILABLE" }),
+			error: expect.objectContaining({ code: "PAYLOAD_TOO_LARGE" }),
 		});
+
+		const capDeclared = makeRes();
+		await handleSttRoute(
+			"/api/stt",
+			makeReq("POST", {
+				headers: {
+					...VALID_HEADERS,
+					"content-length": String(8 * 1024 * 1024 + 1),
+				},
+			}),
+			capDeclared.res,
+		);
+		expect(capDeclared.status).toBe(413);
+		expect(capDeclared.headers["Connection"]).toBe("close");
 		expect(fetchMock).not.toHaveBeenCalled();
 	});
 
@@ -158,7 +219,10 @@ describe("server/routes/stt", () => {
 		const capRedirect = makeRes();
 		await handleSttRoute(
 			"/api/stt",
-			makeReq("POST", { chunks: [Buffer.from("wav-data")] }),
+			makeReq("POST", {
+				headers: VALID_HEADERS,
+				chunks: [Buffer.from("wav-data")],
+			}),
 			capRedirect.res,
 		);
 		expect(capRedirect.status).toBe(503);
@@ -175,7 +239,10 @@ describe("server/routes/stt", () => {
 		const cap500 = makeRes();
 		await handleSttRoute(
 			"/api/stt",
-			makeReq("POST", { chunks: [Buffer.from("wav-data")] }),
+			makeReq("POST", {
+				headers: VALID_HEADERS,
+				chunks: [Buffer.from("wav-data")],
+			}),
 			cap500.res,
 		);
 		expect(cap500.status).toBe(503);
@@ -193,7 +260,10 @@ describe("server/routes/stt", () => {
 		const handled = await handleSttRoute(
 			"/api/stt",
 			makeReq("POST", {
-				headers: { "content-type": "audio/mp4; codecs=mp4a" },
+				headers: {
+					"x-conduit-local-dictation": "1",
+					"content-type": "audio/mp4; codecs=mp4a",
+				},
 				chunks: [Buffer.from("m4a-bytes")],
 			}),
 			cap.res,

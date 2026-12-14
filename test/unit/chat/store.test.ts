@@ -180,6 +180,39 @@ describe("FileChatStore", () => {
 		const read2 = await store.get(chat.id);
 		expect(read2.title).toBe("Test Chat");
 	});
+
+	it("prevents stale get() reads from resurrecting deleted/updated chats via mutationEpoch and bounds epoch map (H12)", async () => {
+		const store = new FileChatStore(dir, { maxMutationEpochs: 3 });
+		const chat = makeChat({ title: "Original" });
+		await store.save(chat);
+
+		// Evict in-memory caches by constructing a fresh store that has not cached `chat.id`
+		const fresh = new FileChatStore(dir, { maxMutationEpochs: 3 });
+		// Start an unlocked get() and interleave remove() concurrently so mutationEpoch advances
+		const getPromise = fresh.get(chat.id);
+		await fresh.remove(chat.id);
+		await getPromise.catch(() => undefined);
+
+		// Deleted chat must NOT be resurrected in list()
+		expect(await fresh.list()).toEqual([]);
+
+		// Verify mutationEpoch map stays strictly bounded under maxMutationEpochs
+		const ids = [
+			randomUUID(),
+			randomUUID(),
+			randomUUID(),
+			randomUUID(),
+			randomUUID(),
+		];
+		for (const id of ids) {
+			await fresh.save(makeChat({ id, title: `Chat ${id.slice(0, 6)}` }));
+			await fresh.remove(id);
+		}
+		const epochMap = (
+			fresh as unknown as { mutationEpoch: Map<string, number> }
+		).mutationEpoch;
+		expect(epochMap.size).toBeLessThanOrEqual(3);
+	});
 });
 
 describe("TemporaryChatStore", () => {

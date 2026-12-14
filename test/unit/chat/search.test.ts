@@ -287,4 +287,28 @@ describe("ChatSearch TTL cache & eviction", () => {
 		search.clear(r40.chatId);
 		expect(search.get(r40.chatId, r40.id)).toBeUndefined();
 	});
+
+	it("does not mutate a superseded search entry when a newer search completes mid-read (M13)", async () => {
+		let releaseRead!: (excerpt: string) => void;
+		const readPromise = new Promise<string>((resolve) => {
+			releaseRead = resolve;
+		});
+		const search = new ChatSearch(
+			async (q) => [
+				{ url: `https://example.org/${q}`, title: q, snippet: `s:${q}` },
+			],
+			() => readPromise,
+		);
+
+		const first = await search.search("chat-race", "old");
+		const inFlightRead = search.read("chat-race", first.id, 0);
+
+		// Start a newer search while the old page read is still pending
+		const second = await search.search("chat-race", "new");
+		releaseRead("stale excerpt from old page");
+
+		expect(await inFlightRead).toBeUndefined();
+		expect(first.sources[0]?.excerpt).toBeUndefined();
+		expect(second.sources[0]?.excerpt).toBeUndefined();
+	});
 });

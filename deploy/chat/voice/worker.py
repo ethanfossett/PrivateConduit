@@ -239,83 +239,89 @@ class Session:
 
     async def run(self):
         global current
-        transport = SmallWebRTCTransport(self.connection, TransportParams(
-            audio_in_enabled=True, audio_in_sample_rate=RATE, audio_out_enabled=False,
-        ))
-        vad = VADProcessor(vad_analyzer=SileroVADAnalyzer(params=VADParams(
-            start_secs=0.10, stop_secs=0.42, min_volume=0.2,
-        )))
-        self.task = PipelineTask(Pipeline([transport.input(), vad, self.input]), params=PipelineParams(
-            audio_in_sample_rate=RATE, enable_metrics=False,
-        ), enable_rtvi=False)
-
-        @transport.event_handler("on_client_disconnected")
-        async def on_disconnected(_, _client):
-            await self.task.cancel()
-
-        @transport.event_handler("on_app_message")
-        async def on_message(_, message, _client):
-            if not isinstance(message, dict) or message.get("type") != "conduit-voice":
-                return
-            kind = message.get("kind")
-            if kind == "hello":
-                self.ready.set()
-                self.connection.send_app_message({"kind": "ready", "rate": model.sample_rate})
-            elif kind == "close":
-                await self.task.cancel()
-            elif kind == "hold":
-                self.input.held = message.get("enabled") is True
-                if not self.input.held and not self.input.speaking:
-                    self.input.commit()
-            elif kind == "capture":
-                self.input.set_capture(message.get("enabled") is True)
-            elif kind == "commit":
-                self.input.commit()
-            elif kind == "flush":
-                self.generation = None
-                self.clear_output()
-                self.output_allowed.set()
-            elif kind == "pause-output":
-                if message.get("enabled") is True:
-                    self.output_allowed.clear()
-                else:
-                    self.output_allowed.set()
-            elif kind == "speak":
-                generation, end, text = message.get("id"), message.get("end"), message.get("text")
-                if (
-                    not isinstance(generation, str) or len(generation) > 40
-                    or type(end) is not int or not 0 < end <= 64_000
-                    or not isinstance(text, str) or not 0 < len(text) <= 420
-                ):
-                    return
-                if self.generation != generation:
-                    self.clear_output()
-                    self.generation = generation
-                if self.queue.full():
-                    self.connection.send_app_message({"kind": "synthesis-error", "id": generation})
-                    return
-                self.queue.put_nowait((generation, end, text))
-
-        async def close_unconnected():
-            try:
-                await asyncio.wait_for(self.ready.wait(), timeout=12)
-            except asyncio.TimeoutError:
-                await self.task.cancel()
-
-        handshake = asyncio.create_task(close_unconnected())
-        self.output = asyncio.create_task(self.synthesize())
+        handshake = None
         try:
+            transport = SmallWebRTCTransport(self.connection, TransportParams(
+                audio_in_enabled=True, audio_in_sample_rate=RATE, audio_out_enabled=False,
+            ))
+            vad = VADProcessor(vad_analyzer=SileroVADAnalyzer(params=VADParams(
+                start_secs=0.10, stop_secs=0.42, min_volume=0.2,
+            )))
+            self.task = PipelineTask(Pipeline([transport.input(), vad, self.input]), params=PipelineParams(
+                audio_in_sample_rate=RATE, enable_metrics=False,
+            ), enable_rtvi=False)
+
+            @transport.event_handler("on_client_disconnected")
+            async def on_disconnected(_, _client):
+                await self.task.cancel()
+
+            @transport.event_handler("on_app_message")
+            async def on_message(_, message, _client):
+                if not isinstance(message, dict) or message.get("type") != "conduit-voice":
+                    return
+                kind = message.get("kind")
+                if kind == "hello":
+                    self.ready.set()
+                    self.connection.send_app_message({"kind": "ready", "rate": model.sample_rate})
+                elif kind == "close":
+                    await self.task.cancel()
+                elif kind == "hold":
+                    self.input.held = message.get("enabled") is True
+                    if not self.input.held and not self.input.speaking:
+                        self.input.commit()
+                elif kind == "capture":
+                    self.input.set_capture(message.get("enabled") is True)
+                elif kind == "commit":
+                    self.input.commit()
+                elif kind == "flush":
+                    self.generation = None
+                    self.clear_output()
+                    self.output_allowed.set()
+                elif kind == "pause-output":
+                    if message.get("enabled") is True:
+                        self.output_allowed.clear()
+                    else:
+                        self.output_allowed.set()
+                elif kind == "speak":
+                    generation, end, text = message.get("id"), message.get("end"), message.get("text")
+                    if (
+                        not isinstance(generation, str) or len(generation) > 40
+                        or type(end) is not int or not 0 < end <= 64_000
+                        or not isinstance(text, str) or not 0 < len(text) <= 420
+                    ):
+                        return
+                    if self.generation != generation:
+                        self.clear_output()
+                        self.generation = generation
+                    if self.queue.full():
+                        self.connection.send_app_message({"kind": "synthesis-error", "id": generation})
+                        return
+                    self.queue.put_nowait((generation, end, text))
+
+            async def close_unconnected():
+                try:
+                    await asyncio.wait_for(self.ready.wait(), timeout=12)
+                except asyncio.TimeoutError:
+                    await self.task.cancel()
+
+            handshake = asyncio.create_task(close_unconnected())
+            self.output = asyncio.create_task(self.synthesize())
             await asyncio.wait_for(PipelineRunner(handle_sigint=False).run(self.task), timeout=900)
         finally:
-            handshake.cancel()
-            self.output.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self.output
-            await self.input.close()
+            if handshake is not None:
+                handshake.cancel()
+            if self.output is not None:
+                self.output.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await self.output
             try:
-                await self.connection.disconnect()
+                await self.input.close()
             finally:
-                current = None
+                try:
+                    await self.connection.disconnect()
+                finally:
+                    if current is self:
+                        current = None
 
     def clear_output(self):
         while not self.queue.empty():
@@ -375,8 +381,16 @@ async def offer(payload: dict):
             await session.connection.disconnect()
             raise HTTPException(400) from None
         current = session
-        asyncio.create_task(session.run())
-        return session.connection.get_answer()
+        try:
+            answer = session.connection.get_answer()
+            asyncio.create_task(session.run())
+        except Exception:
+            if current is session:
+                current = None
+            await session.input.close()
+            await session.connection.disconnect()
+            raise
+        return answer
 
 
 if __name__ == "__main__":

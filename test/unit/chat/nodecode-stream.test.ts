@@ -340,4 +340,102 @@ describe("streamNodeCode SSE frame parsing", () => {
 		);
 		expect(reply.length).toBe(64_000);
 	});
+
+	it("reports truncated metadata on finish_reason=length and MAX_REPLY cap (M12)", async () => {
+		provideStream(
+			'data: {"choices":[{"delta":{"content":"Cut off"},"finish_reason":"length"}]}\n\n',
+		);
+		const lengthMeta = vi.fn();
+		await streamNodeCode(
+			"test-token",
+			"synthetic",
+			new AbortController().signal,
+			vi.fn(),
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			lengthMeta,
+		);
+		expect(lengthMeta).toHaveBeenCalledWith({ truncated: true });
+
+		provideStream(
+			'data: {"choices":[{"delta":{"content":"Complete"},"finish_reason":"stop"}]}\n\n',
+		);
+		const stopMeta = vi.fn();
+		await streamNodeCode(
+			"test-token",
+			"synthetic",
+			new AbortController().signal,
+			vi.fn(),
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			stopMeta,
+		);
+		expect(stopMeta).toHaveBeenCalledWith({ truncated: false });
+
+		const singleEvent = `data: {"choices":[{"delta":{"content":"${"z".repeat(200)}"}}]}\n\n`;
+		provideChunks([`${singleEvent.repeat(400)}data: [DONE]\n\n`]);
+		const capMeta = vi.fn();
+		await streamNodeCode(
+			"test-token",
+			"synthetic",
+			new AbortController().signal,
+			vi.fn(),
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			capMeta,
+		);
+		expect(capMeta).toHaveBeenCalledWith({ truncated: true });
+	});
+
+	it("retains the 50s pre-first-token deadline when reasoning === 'high' (M12)", async () => {
+		vi.useFakeTimers();
+		try {
+			const encoder = new TextEncoder();
+			let push!: (chunk: string) => void;
+			let finish!: () => void;
+			const stream = new ReadableStream<Uint8Array>({
+				start(controller) {
+					push = (chunk) => controller.enqueue(encoder.encode(chunk));
+					finish = () => controller.close();
+				},
+			});
+			vi.stubGlobal(
+				"fetch",
+				vi.fn(
+					async () =>
+						new Response(stream, {
+							headers: { "Content-Type": "text/event-stream" },
+						}),
+				),
+			);
+
+			const promise = streamNodeCode(
+				"test-token",
+				"complex question",
+				new AbortController().signal,
+				vi.fn(),
+				"high",
+			);
+
+			// Advance 35 seconds (> 25s normal stall timeout, < 50s high-reasoning deadline)
+			await vi.advanceTimersByTimeAsync(35_000);
+			push(
+				'data: {"choices":[{"delta":{"content":"Thoughtful answer"},"finish_reason":"stop"}]}\n\n',
+			);
+			finish();
+
+			await expect(promise).resolves.toBe("Thoughtful answer");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });

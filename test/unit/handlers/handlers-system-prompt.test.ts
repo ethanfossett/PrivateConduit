@@ -105,6 +105,48 @@ describe("handleSetSystemPrompt", () => {
 		expect(sendToCalls).toEqual([]);
 		expect(sendToSessionCalls).toEqual([]);
 	});
+
+	it("blocks secrets in system prompts on hosted models unless allowSecretsOnce or local model", async () => {
+		const secret = ["sk-ant-api03-", "AbCdEfGhIjKlMnOpQrStUvWxYz123456"].join(
+			"",
+		);
+		overrides.setModel("session-1", {
+			providerID: "anthropic",
+			modelID: "claude-sonnet-4",
+		});
+
+		await handleSetSystemPrompt(deps, "client-1", {
+			text: `Always authenticate with ${secret}`,
+		});
+
+		expect(overrides.getSystemPrompt("session-1")).toBeUndefined();
+		expect(sendToSessionCalls).toEqual([]);
+		expect(sendToCalls).toHaveLength(1);
+		expect(sendToCalls[0]?.msg).toMatchObject({
+			type: "error",
+			code: "SECRET_DETECTED",
+			statusCode: 422,
+		});
+
+		// Explicit allowSecretsOnce bypasses the block once
+		sendToCalls.length = 0;
+		await handleSetSystemPrompt(deps, "client-1", {
+			text: `Always authenticate with ${secret}`,
+			allowSecretsOnce: true,
+		} as Parameters<typeof handleSetSystemPrompt>[2]);
+		expect(overrides.getSystemPrompt("session-1")).toContain(secret);
+
+		// Local model allows without allowSecretsOnce
+		overrides.setModel("session-2", {
+			providerID: "ollama",
+			modelID: "qwen2.5-coder:32b",
+		});
+		await handleSetSystemPrompt(deps, "client-1", {
+			sessionId: "session-2",
+			text: `Local secret ${secret}`,
+		});
+		expect(overrides.getSystemPrompt("session-2")).toContain(secret);
+	});
 });
 
 describe("handleMessage with a per-chat system prompt", () => {

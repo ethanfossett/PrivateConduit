@@ -3,6 +3,10 @@
 // persisted to relay settings) and appended to OpenCode's own system prompt on
 // every message sent to that chat.
 
+import {
+	checkCodeOutboundSecrets,
+	classifySessionModelLocality,
+} from "../privacy/code-outbound-guard.js";
 import { saveRelaySettings } from "../relay/relay-settings.js";
 import type { PayloadMap } from "./payloads.js";
 import { resolveSessionForLog } from "./resolve-session.js";
@@ -23,6 +27,35 @@ export async function handleSetSystemPrompt(
 	}
 
 	const text = typeof payload.text === "string" ? payload.text : "";
+	const allowSecretsOnce =
+		(payload as { allowSecretsOnce?: unknown }).allowSecretsOnce === true;
+	const activeModel = deps.overrides.getModel(clientSession);
+	const secretCheck = await checkCodeOutboundSecrets({
+		text,
+		providerLocality: classifySessionModelLocality(activeModel),
+		allowSecretsOnce,
+	});
+	if (secretCheck.blocked) {
+		deps.log.warn(
+			`client=${clientId} session=${resolveSessionForLog(deps, clientId)} Blocked system prompt containing secrets on hosted model`,
+		);
+		deps.wsHandler.sendTo(clientId, {
+			type: "error",
+			code: "SECRET_DETECTED",
+			message: secretCheck.summary,
+			statusCode: 422,
+			details: {
+				matches: secretCheck.matches.map((m) => ({
+					source: m.source,
+					category: m.category,
+					label: m.label,
+					maskedPreview: m.maskedPreview,
+				})),
+			},
+		});
+		return;
+	}
+
 	deps.overrides.setSystemPrompt(clientSession, text);
 	const stored = deps.overrides.getSystemPrompt(clientSession) ?? "";
 

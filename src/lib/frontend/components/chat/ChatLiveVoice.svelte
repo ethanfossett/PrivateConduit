@@ -40,6 +40,7 @@
 	let keepalive: ReturnType<typeof setInterval> | undefined;
 	let activity: ReturnType<typeof setInterval> | undefined;
 	let duckTimer: ReturnType<typeof setTimeout> | undefined;
+	let offerAbort: AbortController | undefined;
 	let volume: GainNode | undefined;
 	let epoch = 0;
 	let rate = 24_000;
@@ -110,10 +111,14 @@
 	function stop(message = "") {
 		if (status === "idle") return;
 		epoch++;
+		offerAbort?.abort();
+		offerAbort = undefined;
 		clearTimeout(startup);
 		clearTimeout(network);
 		clearInterval(keepalive);
+		keepalive = undefined;
 		clearInterval(activity);
+		activity = undefined;
 		clearTimeout(duckTimer);
 		send({ kind: "close" });
 		channel?.close();
@@ -367,9 +372,16 @@
 			const dc = pc.createDataChannel("data");
 			channel = dc;
 			dc.onopen = () => {
+				if (run !== epoch) return;
 				send({ kind: "hello" });
+				clearInterval(keepalive);
 				keepalive = setInterval(() => {
-					if (dc.readyState === "open") dc.send("ping");
+					if (run !== epoch || dc.readyState !== "open") {
+						clearInterval(keepalive);
+						keepalive = undefined;
+						return;
+					}
+					dc.send("ping");
 				}, 1_000);
 			};
 			dc.onmessage = (event) => {
@@ -402,11 +414,15 @@
 				pc.addEventListener("icegatheringstatechange", ready);
 			});
 			if (run !== epoch) return;
+			const controller = new AbortController();
+			offerAbort = controller;
 			const response = await fetch(`/api/chat/${chat.id}/voice/offer`, {
 				method: "POST",
 				headers: { "Content-Type": "application/json", "X-Conduit-Chat": "1" },
 				body: JSON.stringify({ sdp: pc.localDescription?.sdp }),
+				signal: controller.signal,
 			});
+			if (offerAbort === controller) offerAbort = undefined;
 			if (!response.ok) {
 				const error = await response.json().catch(() => null);
 				throw new Error(error?.message ?? "Could not connect to local voice.");
@@ -414,7 +430,10 @@
 			const answer = await response.json();
 			if (run === epoch) await pc.setRemoteDescription(answer);
 		} catch (error) {
-			if (run === epoch) stop(error instanceof Error ? error.message : "Could not start voice.");
+			if (run === epoch) {
+				offerAbort = undefined;
+				stop(error instanceof Error ? error.message : "Could not start voice.");
+			}
 		}
 	}
 

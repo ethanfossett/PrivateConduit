@@ -679,6 +679,48 @@ class VoiceWorkerAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(session.connection.disconnected)
         self.assertIsNone(worker.current)
 
+    async def test_session_run_init_failure_clears_current_and_avoids_409_deadlock(self):
+        sdp = "v=0\r\na=candidate:1 1 UDP 1 100.64.1.2 5000 typ host\r\n"
+
+        # 1. SileroVADAnalyzer init error during session.run() must clear worker.current
+        with patch.object(worker, "SileroVADAnalyzer", side_effect=RuntimeError("vad init boom")):
+            session = worker.Session()
+            worker.current = session
+            with self.assertRaises(RuntimeError):
+                await session.run()
+            self.assertIsNone(worker.current)
+            self.assertTrue(session.connection.disconnected)
+
+        # 2. SmallWebRTCTransport init error during session.run() via /offer must clear current
+        created_tasks = []
+        orig_create_task = asyncio.create_task
+
+        def capture_task(coro):
+            t = orig_create_task(coro)
+            created_tasks.append(t)
+            return t
+
+        with patch.object(worker, "SmallWebRTCTransport", side_effect=RuntimeError("transport boom")):
+            with patch.object(worker.asyncio, "create_task", side_effect=capture_task):
+                answer = await worker.offer({"type": "offer", "sdp": sdp})
+                self.assertEqual(answer["type"], "answer")
+                self.assertEqual(len(created_tasks), 1)
+                with self.assertRaises(RuntimeError):
+                    await created_tasks[0]
+        self.assertIsNone(worker.current)
+
+        # 3. Subsequent /offer succeeds cleanly instead of deadlocking with HTTP 409
+        created_tasks.clear()
+        with patch.object(worker.asyncio, "create_task", side_effect=capture_task):
+            answer2 = await worker.offer({"type": "offer", "sdp": sdp})
+            self.assertEqual(answer2["type"], "answer")
+            self.assertIsNotNone(worker.current)
+            await asyncio.sleep(0)
+            transport = worker.SmallWebRTCTransport.last_instance
+            await transport.handlers["on_app_message"](transport, {"type": "conduit-voice", "kind": "close"}, None)
+            await created_tasks[0]
+        self.assertIsNone(worker.current)
+
 
 if __name__ == "__main__":
     unittest.main()

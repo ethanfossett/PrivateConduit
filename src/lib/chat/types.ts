@@ -20,6 +20,7 @@ export interface ChatMessage {
 	voice?: true;
 	voiceTurnId?: string;
 	interrupted?: true;
+	truncated?: boolean;
 	attachments?: ChatAttachment[];
 	documents?: ChatDocumentContext[];
 	documentsReviewed?: boolean;
@@ -83,6 +84,7 @@ export interface ChatTurn {
 	replaceFrom?: number;
 	reply?: string;
 	played?: number;
+	truncated?: boolean;
 	error?: string;
 }
 
@@ -99,6 +101,8 @@ export interface ChatTurnRequest {
 	editFrom?: number;
 	regenerate?: boolean;
 	retry?: boolean;
+	allowSecretsOnce?: boolean;
+	deleteFilesOnEnd?: boolean;
 }
 
 export type ChatSummary = Pick<
@@ -115,6 +119,7 @@ export interface ChatFile {
 	textPages: number;
 	saved: boolean;
 	temporary: boolean;
+	autoDelete?: boolean;
 }
 
 export interface ChatPageText {

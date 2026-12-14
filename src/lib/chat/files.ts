@@ -48,12 +48,14 @@ interface FileIndexEntry {
 
 export interface ChatFilesOptions {
 	warn?: (message: string, detail?: unknown) => void;
+	maxMutationEpochs?: number;
 }
 
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 256 * 1024 * 1024;
 const MAX_TEMP_BYTES = 32 * 1024 * 1024;
 const MAX_FILES = 100;
+const DEFAULT_MAX_MUTATION_EPOCHS = 1024;
 const RECONCILE_BATCH_SIZE = 16;
 const FILE_ID_PATTERN = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const FILE_DIR_PATTERN = /^[a-f0-9-]{36}$/;
@@ -122,6 +124,8 @@ export class ChatFiles {
 	private readonly fileIndex = new Map<string, FileIndexEntry>();
 	private readonly corrupt = new Map<string, FileFingerprint>();
 	private readonly mutationEpoch = new Map<string, number>();
+	private globalEpoch = 0;
+	private readonly maxMutationEpochs: number;
 	private reconcilePromise: Promise<void> | null = null;
 	private readonly warn: (message: string, detail?: unknown) => void;
 
@@ -129,6 +133,10 @@ export class ChatFiles {
 		private readonly directory: string,
 		options?: ChatFilesOptions,
 	) {
+		this.maxMutationEpochs = Math.max(
+			1,
+			options?.maxMutationEpochs ?? DEFAULT_MAX_MUTATION_EPOCHS,
+		);
 		this.warn =
 			options?.warn ??
 			((message, detail) => {
@@ -145,7 +153,23 @@ export class ChatFiles {
 	}
 
 	private bumpEpoch(id: string): number {
-		const next = (this.mutationEpoch.get(id) ?? 0) + 1;
+		const next = ++this.globalEpoch;
+		if (this.mutationEpoch.has(id)) {
+			this.mutationEpoch.delete(id);
+		} else if (this.mutationEpoch.size >= this.maxMutationEpochs) {
+			let pruned = false;
+			for (const key of this.mutationEpoch.keys()) {
+				if (!this.fileIndex.has(key)) {
+					this.mutationEpoch.delete(key);
+					pruned = true;
+					break;
+				}
+			}
+			if (!pruned) {
+				const oldest = this.mutationEpoch.keys().next().value;
+				if (oldest !== undefined) this.mutationEpoch.delete(oldest);
+			}
+		}
 		this.mutationEpoch.set(id, next);
 		return next;
 	}
@@ -188,12 +212,15 @@ export class ChatFiles {
 		const temporary = this.temporary.get(id);
 		if (temporary) return cloneRecord(temporary.record);
 		const metadataPath = join(this.path(id), "metadata.json");
+		const epochBefore = this.mutationEpoch.get(id) ?? 0;
 		let st: { ino: bigint; mtimeNs: bigint; size: bigint };
 		try {
 			st = await stat(metadataPath, { bigint: true });
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-				this.evict(id);
+				if ((this.mutationEpoch.get(id) ?? 0) === epochBefore) {
+					this.evict(id);
+				}
 				throw new ChatError(404, "PDF not found.");
 			}
 			throw error;
@@ -209,7 +236,9 @@ export class ChatFiles {
 			raw = await readFile(metadataPath, "utf8");
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-				this.evict(id);
+				if ((this.mutationEpoch.get(id) ?? 0) === epochBefore) {
+					this.evict(id);
+				}
 				throw new ChatError(404, "PDF not found.");
 			}
 			throw error;
@@ -223,8 +252,10 @@ export class ChatFiles {
 		if (!isValidDocumentRecord(parsed)) {
 			throw new ChatError(500, "PDF metadata is unreadable.");
 		}
-		this.corrupt.delete(id);
-		this.fileIndex.set(id, buildFileIndexEntry(parsed, fingerprint));
+		if ((this.mutationEpoch.get(id) ?? 0) === epochBefore) {
+			this.corrupt.delete(id);
+			this.fileIndex.set(id, buildFileIndexEntry(parsed, fingerprint));
+		}
 		return cloneRecord(parsed);
 	}
 
@@ -360,6 +391,7 @@ export class ChatFiles {
 		textPages,
 		saved,
 		temporary,
+		autoDelete,
 	}: DocumentRecord): ChatFile {
 		return {
 			id,
@@ -370,6 +402,7 @@ export class ChatFiles {
 			saved,
 			temporary,
 			...(createdAt !== undefined && { createdAt }),
+			...(autoDelete === true && { autoDelete: true }),
 		};
 	}
 
@@ -501,7 +534,21 @@ export class ChatFiles {
 		return this.summary(await this.record(id));
 	}
 
-	async update(id: string, changes: { name?: string; saved?: boolean }) {
+	async ownedNonLibraryIds(owner: string): Promise<string[]> {
+		await this.reconcileIndex();
+		const ids: string[] = [];
+		for (const { record } of this.fileIndex.values()) {
+			if (!record.saved && !record.temporary && record.owner === owner) {
+				ids.push(record.id);
+			}
+		}
+		return ids;
+	}
+
+	async update(
+		id: string,
+		changes: { name?: string; saved?: boolean; autoDelete?: boolean },
+	) {
 		return this.fileLocks.withLock(id, async () => {
 			const file = await this.record(id);
 			if (file.temporary)
@@ -511,6 +558,9 @@ export class ChatFiles {
 				...changes,
 				...(changes.name !== undefined && { name: cleanName(changes.name) }),
 			};
+			if (updated.autoDelete === false) {
+				delete updated.autoDelete;
+			}
 			await this.writeMetadata(updated);
 			return this.summary(updated);
 		});

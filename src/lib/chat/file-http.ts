@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { readRawBody } from "../server/http-utils.js";
+import { BodyTooLargeError, readRawBody } from "../server/http-utils.js";
 import { parseObject, readJsonObject, v } from "../server/http-validation.js";
 import {
 	CHAT_ID_PATTERN,
@@ -33,6 +33,7 @@ const FILE_UPDATE_SCHEMA = {
 	fields: {
 		name: v.string({ nonEmptyTrimmed: true, maxLength: 120 }).optional(),
 		saved: v.boolean().optional(),
+		autoDelete: v.boolean().optional(),
 	},
 };
 
@@ -139,7 +140,19 @@ const FILE_MUTATION_ROUTES: readonly RouteEntry<FileRouteContext>[] = [
 			const name =
 				ctx.url.searchParams.get("name")?.slice(0, 255) ?? "Document.pdf";
 			await ctx.service.get(chatId);
-			const data = await readRawBody(ctx.req, MAX_FILE_BYTES);
+			let data: Buffer;
+			try {
+				data = await readRawBody(ctx.req, MAX_FILE_BYTES);
+			} catch (err) {
+				if (
+					err instanceof BodyTooLargeError ||
+					(err instanceof Error && /too large/i.test(err.message))
+				) {
+					ctx.res.setHeader("Connection", "close");
+					throw new ChatError(413, "Choose a PDF of up to 10 MB.");
+				}
+				throw err;
+			}
 			ctx.respond(
 				ctx.res,
 				201,

@@ -40,8 +40,14 @@ export class ChatSearch {
 		const result = this.get(chatId, searchId);
 		const source = result?.sources[index];
 		if (!result || !source) return undefined;
-		source.excerpt = await this.readPage(source.url);
-		return result;
+		const excerpt = await this.readPage(source.url);
+		const current = this.get(chatId, searchId);
+		const currentSource = current?.sources[index];
+		if (!current || !currentSource || currentSource.url !== source.url) {
+			return undefined;
+		}
+		currentSource.excerpt = excerpt;
+		return current;
 	}
 
 	get(chatId: string, searchId: string): ChatSearchResult | undefined {

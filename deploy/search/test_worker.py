@@ -438,6 +438,22 @@ class SearchWorkerTest(unittest.TestCase):
         self.assertNotIn("result_count", read_ok[0])
         self.assertTrue(any(r["event"] == "stage_error" and r["stage"] == "http_server" and r["error_type"] == "unexpected_error" for r in records))
 
+    def test_validate_page_normalizes_case_and_default_port_443(self):
+        self.assertEqual(worker.validate_page("https://Example.COM/article"), "example.com")
+        self.assertEqual(worker.validate_page("https://example.com:443/article"), "example.com")
+        self.assertEqual(worker.validate_page("https://EXAMPLE.COM:443/article?q=1"), "example.com")
+
+        for bad_url in (
+            "https://example.com:8443/article",
+            "https://example.com:0443/article",
+            "https://example.com:/article",
+            "https://user:pass@example.com/article",
+            "https://EXAMPLE.LOCAL/article",
+            "https://example.com:99999/article",
+        ):
+            with self.assertRaises(worker.StageError, msg=f"Should reject {bad_url}"):
+                worker.validate_page(bad_url)
+
 
 if __name__ == "__main__":
     unittest.main()

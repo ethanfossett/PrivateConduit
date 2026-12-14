@@ -1,4 +1,4 @@
-import { createServer, type Server } from "node:http";
+import { createServer, request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatError } from "../../../src/lib/chat/errors.js";
@@ -802,5 +802,80 @@ describe("handleChatApi & handleChatFiles HTTP contract", () => {
 		const lateBody = await late.text();
 		expect(lateBody).toContain("event: done");
 		expect(mockBundle.service.streamSubscriberCount(CHAT_ID)).toBe(0);
+	});
+
+	it("accepts allowSecretsOnce & deleteFilesOnEnd on turns and returns 413 + Connection: close on oversized chunked PDF uploads (C4, H13, M11)", async () => {
+		const turnRes = await fetch(`${base}/api/chat/${CHAT_ID}/turns`, {
+			method: "POST",
+			headers: JSON_HEADERS,
+			body: JSON.stringify({
+				requestId: REQ_ID,
+				text: "Send once",
+				allowSecretsOnce: true,
+				deleteFilesOnEnd: true,
+			}),
+		});
+		expect(turnRes.status).toBe(202);
+		expect(mockBundle.service.startTurn).toHaveBeenCalledWith(
+			CHAT_ID,
+			expect.objectContaining({
+				allowSecretsOnce: true,
+				deleteFilesOnEnd: true,
+			}),
+		);
+
+		// Retry with allowSecretsOnce is accepted
+		const retryRes = await fetch(`${base}/api/chat/${CHAT_ID}/turns`, {
+			method: "POST",
+			headers: JSON_HEADERS,
+			body: JSON.stringify({
+				requestId: REQ_ID,
+				retry: true,
+				allowSecretsOnce: true,
+			}),
+		});
+		expect(retryRes.status).toBe(202);
+
+		// Oversized declared Content-Length returns 413 with Connection: close
+		const tooLarge = await new Promise<{
+			status: number;
+			connection: string | undefined;
+		}>((resolve, reject) => {
+			const req = httpRequest(
+				`${base}/api/chat/${CHAT_ID}/files`,
+				{
+					method: "POST",
+					headers: {
+						"X-Conduit-Chat": "1",
+						"Content-Type": "application/pdf",
+						"Content-Length": String(10 * 1024 * 1024 + 1),
+					},
+				},
+				(res) => {
+					res.resume();
+					res.on("end", () =>
+						resolve({
+							status: res.statusCode ?? 0,
+							connection: res.headers.connection,
+						}),
+					);
+				},
+			);
+			req.on("error", reject);
+			req.end();
+		});
+		expect(tooLarge.status).toBe(413);
+		expect(tooLarge.connection?.toLowerCase()).toBe("close");
+
+		// File autoDelete flag accepted by POST /api/chat/files/:id
+		const updateRes = await fetch(`${base}/api/chat/files/${FILE_ID}`, {
+			method: "POST",
+			headers: JSON_HEADERS,
+			body: JSON.stringify({ autoDelete: true }),
+		});
+		expect(updateRes.status).toBe(200);
+		expect(mockBundle.service.updateFile).toHaveBeenCalledWith(FILE_ID, {
+			autoDelete: true,
+		});
 	});
 });

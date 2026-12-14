@@ -170,13 +170,22 @@ describe("classifyProviderLocality", () => {
 			);
 		});
 
-		it("classifies unknown loopback provider with non-proprietary model as local", () => {
+		it("classifies unknown loopback provider as proxy-hosted unless explicitLocal is true", () => {
 			expect(
 				classifyProviderLocality({
 					providerId: "my-workstation-llm",
 					location: "loopback",
 					endpointPort: 8080,
 					modelId: "qwen2.5-coder-32b",
+				}),
+			).toBe("proxy-hosted");
+			expect(
+				classifyProviderLocality({
+					providerId: "my-workstation-llm",
+					location: "loopback",
+					endpointPort: 8080,
+					modelId: "qwen2.5-coder-32b",
+					explicitLocal: true,
 				}),
 			).toBe("local");
 		});

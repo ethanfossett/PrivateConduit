@@ -436,11 +436,16 @@ def validate_page(url):
         _raise_stage_error("page_validate", "Invalid page URL", error_type="invalid_url")
     try:
         target = urlsplit(url)
+        port = target.port
     except ValueError:
         _raise_stage_error("page_validate", "Invalid page URL", error_type="invalid_url")
-    name = target.hostname
+    name = (target.hostname or "").lower()
+    expected_netloc = f"{name}:443" if port == 443 else name
     if (
-        target.scheme != "https" or not name or target.netloc != name
+        target.scheme != "https" or not name
+        or target.username is not None or target.password is not None
+        or (port is not None and port != 443)
+        or target.netloc.lower() != expected_netloc
         or not re.fullmatch(r"(?=.{1,253}$)(?:[a-z0-9-]{1,63}\.)+[a-z][a-z0-9-]{1,62}", name)
         or name.endswith((".local", ".internal", ".localhost", ".home", ".test", ".invalid", ".onion"))
     ):

@@ -1,4 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { formatSecretBlockSummary } from "../privacy/code-outbound-guard.js";
+import { scanOutboundPayload } from "../privacy/secret-scanner.js";
 import type { ChatGenerateFn } from "./config.js";
 import type { DocumentReviews } from "./document-review.js";
 import { ChatError } from "./errors.js";
@@ -46,6 +48,11 @@ export interface ChatTurnRunnerDeps {
 	getChat: (id: string) => Promise<ChatConversation>;
 	saveChat: (chat: ChatConversation) => Promise<void>;
 	expireTemporary: () => void;
+	onTurnDocumentsDone?: (
+		chatId: string,
+		fileIds: string[],
+		forceDelete: boolean,
+	) => Promise<void>;
 	notifyTurn: ((id: string, failed: boolean) => void) | undefined;
 	now: () => number;
 }
@@ -85,7 +92,35 @@ export class ChatTurnRunner {
 		req: IncomingMessage,
 		res: ServerResponse,
 	): Promise<void> {
-		const chat = await this.deps.getChat(id);
+		let chat = await this.deps.getChat(id);
+		// Re-check activeTurns synchronously after awaiting getChat(id): if the
+		// turn completed during the microtask/I/O yield, re-read the persisted
+		// state so attach() emits the terminal SSE event cleanly instead of
+		// subscribing to a turn that already finished.
+		while (chat.turn?.status === "running") {
+			const live = this.activeTurns.get(id)?.chat;
+			if (
+				live &&
+				live.turn?.status === "running" &&
+				live.turn.id === chat.turn.id
+			) {
+				chat = live;
+				break;
+			}
+			const refreshed = await this.deps.getChat(id);
+			if (refreshed.turn?.status === "running" && !this.activeTurns.has(id)) {
+				chat = {
+					...refreshed,
+					turn: {
+						...refreshed.turn,
+						status: "failed",
+						error: "The turn is no longer running.",
+					},
+				};
+				break;
+			}
+			chat = refreshed;
+		}
 		this.deps.turnStreams.attach(chat, req, res);
 	}
 
@@ -158,7 +193,12 @@ export class ChatTurnRunner {
 				if (request.documentApproval) this.deps.documentReviews.clear(id);
 				if (request.searchId) this.deps.searchWorker?.clear(id);
 				const controller = new AbortController();
-				const done = this.finishTurn(accepted, turn, controller.signal);
+				const done = this.finishTurn(
+					accepted,
+					turn,
+					controller.signal,
+					request.deleteFilesOnEnd === true,
+				);
 				this.activeTurns.set(id, { chat: accepted, controller, done });
 				if (this.deps.notifyTurn && !accepted.temporary && !turn.prompt.voice) {
 					const notify = this.deps.notifyTurn;
@@ -251,6 +291,11 @@ export class ChatTurnRunner {
 			}
 			this.checkModel(previous.prompt.model, previous.prompt.reasoning);
 			await this.checkPreviouslyReviewed(previous.prompt);
+			this.enforceOutboundSecrets(
+				previous.prompt,
+				previous.prompt.model,
+				request.allowSecretsOnce,
+			);
 			return {
 				id: request.requestId,
 				status: "running",
@@ -353,12 +398,65 @@ export class ChatTurnRunner {
 				sourceContext: { query: search.query, sources: search.sources },
 			}),
 		};
+		this.enforceOutboundSecrets(prompt, model, request.allowSecretsOnce);
 		return {
 			id: request.requestId,
 			status: "running",
 			prompt,
 			...(replaceFrom !== undefined && { replaceFrom }),
 		};
+	}
+
+	private enforceOutboundSecrets(
+		prompt: ChatMessage,
+		model: string | undefined,
+		allowSecretsOnce: boolean | undefined,
+	): void {
+		if (allowSecretsOnce === true) return;
+		const selected = this.deps.models.find(({ id }) => id === model);
+		if (selected?.local === true) return;
+
+		const textAttachments: Array<{
+			id: string;
+			name: string;
+			content: string;
+		}> = [];
+		for (let i = 0; i < (prompt.attachments?.length ?? 0); i++) {
+			const att = prompt.attachments?.[i];
+			if (!att) continue;
+			textAttachments.push({
+				id: `att-${i}`,
+				name: att.name,
+				content: att.text,
+			});
+		}
+		for (const doc of prompt.documents ?? []) {
+			for (const page of doc.pages) {
+				textAttachments.push({
+					id: `doc-${doc.id}-p${page.page}`,
+					name: `${doc.name} (p.${page.page})`,
+					content: page.excerpt,
+				});
+			}
+		}
+
+		const scan = scanOutboundPayload({
+			promptText: prompt.text,
+			textAttachments,
+		});
+		if (!scan.hasSecrets) return;
+
+		throw new ChatError(422, formatSecretBlockSummary(scan.matches), {
+			code: "SECRET_DETECTED",
+			details: {
+				matches: scan.matches.map((m) => ({
+					source: m.source,
+					category: m.category,
+					label: m.label,
+					maskedPreview: m.maskedPreview,
+				})),
+			},
+		});
 	}
 
 	private checkModel(
@@ -395,6 +493,7 @@ export class ChatTurnRunner {
 		chat: ChatConversation,
 		turn: ChatTurn,
 		signal: AbortSignal,
+		deleteFilesOnEnd = false,
 	): Promise<ChatConversation> {
 		const history = chat.messages.slice(
 			0,
@@ -404,13 +503,14 @@ export class ChatTurnRunner {
 		let checkpoint: Promise<void> | undefined;
 		let lastCheckpoint = 0;
 		let settled = false;
+		let completed = false;
 		try {
 			const built = this.deps.promptBuilder.buildTurnPrompt(
 				chat,
 				turn,
 				history.length,
 			);
-			const reply = await Promise.resolve().then(() =>
+			const generated = await Promise.resolve().then(() =>
 				this.deps.generate(
 					built.input,
 					signal,
@@ -447,7 +547,11 @@ export class ChatTurnRunner {
 			settled = true;
 			await checkpoint;
 			if (signal.aborted) throw new Error("Stopped");
+			const reply = typeof generated === "string" ? generated : generated.text;
 			if (!reply.trim()) throw new Error("Empty reply");
+			const truncated =
+				(typeof generated !== "string" && generated.truncated === true) ||
+				reply.length >= MAX_REPLY;
 			const { turn: _turn, ...rest } = chat;
 			const answer = reply.slice(0, MAX_REPLY);
 			const citations = documentCitations(answer, built.documents);
@@ -480,12 +584,14 @@ export class ChatTurnRunner {
 						...(built.model && { model: built.model }),
 						...(built.voice && { voiceTurnId: turn.id }),
 						...(citations.length && { fileCitations: citations }),
+						...(truncated && { truncated: true }),
 					},
 				],
 			};
 			await this.deps.chatLocks.withLock(chat.id, () =>
 				this.deps.saveChat(updated),
 			);
+			completed = true;
 		} catch (error) {
 			settled = true;
 			await checkpoint;
@@ -536,6 +642,16 @@ export class ChatTurnRunner {
 				.catch(() => undefined);
 		} finally {
 			this.activeTurns.delete(chat.id);
+			if (
+				completed &&
+				turn.prompt.documents?.length &&
+				this.deps.onTurnDocumentsDone
+			) {
+				const docIds = turn.prompt.documents.map(({ id }) => id);
+				await this.deps
+					.onTurnDocumentsDone(chat.id, docIds, deleteFilesOnEnd)
+					.catch(() => undefined);
+			}
 			this.deps.turnStreams.publishTerminal(chat.id, turn.id, updated);
 			this.deps.expireTemporary();
 		}
