@@ -447,7 +447,7 @@ def validate_page(url):
         or (port is not None and port != 443)
         or target.netloc.lower() != expected_netloc
         or not re.fullmatch(r"(?=.{1,253}$)(?:[a-z0-9-]{1,63}\.)+[a-z][a-z0-9-]{1,62}", name)
-        or name.endswith((".local", ".internal", ".localhost", ".home", ".test", ".invalid", ".onion"))
+        or name.endswith((".local", ".internal", ".localhost", ".home", ".test", ".invalid", ".onion", ".ts.net"))
     ):
         _raise_stage_error("page_validate", "Unsupported page URL", error_type="invalid_url")
     return name
@@ -523,33 +523,114 @@ def resolve_public_ipv4(name):
     return str(addresses[0])
 
 
+DEFAULT_READ_MAX_CHARS = 2400
+MIN_READ_MAX_CHARS = 200
+MAX_READ_MAX_CHARS = 6000
+
+
 class PageText(HTMLParser):
     SKIP = {"head", "script", "style", "noscript", "template", "svg", "canvas", "iframe"}
     BREAK = {"p", "div", "br", "li", "article", "h1", "h2", "h3", "section", "main", "tr"}
+    CODE = {"pre", "code"}
 
     def __init__(self):
         super().__init__()
         self.skipped = []
+        self.code_stack = []
         self.parts = []
 
     def handle_starttag(self, tag, _):
         if tag in self.SKIP:
             self.skipped.append(tag)
-        elif tag in self.BREAK and not self.skipped:
-            self.parts.append(" ")
+            return
+        if self.skipped:
+            return
+        if tag == "pre":
+            if not self.code_stack:
+                self.parts.append(("code", "\n"))
+            self.code_stack.append("pre")
+        elif tag == "code":
+            self.code_stack.append("code")
+        elif tag == "br" and self.code_stack:
+            self.parts.append(("code", "\n"))
+        elif tag in self.BREAK and not self.code_stack:
+            self.parts.append(("prose", " "))
 
     def handle_endtag(self, tag):
-        if self.skipped and tag == self.skipped[-1]:
-            self.skipped.pop()
-        elif tag in self.BREAK and not self.skipped:
-            self.parts.append(" ")
+        if self.skipped:
+            if tag == self.skipped[-1]:
+                self.skipped.pop()
+            return
+        if tag in self.CODE and self.code_stack and tag == self.code_stack[-1]:
+            self.code_stack.pop()
+            if tag == "pre" and not self.code_stack:
+                self.parts.append(("code", "\n"))
+        elif tag in self.BREAK and not self.code_stack:
+            self.parts.append(("prose", " "))
 
     def handle_data(self, data):
         if not self.skipped:
-            self.parts.append(data)
+            kind = "code" if self.code_stack else "prose"
+            self.parts.append((kind, data))
 
 
-def read_page(url):
+def _normalize_html_parts(parts):
+    merged = []
+    for kind, text in parts:
+        if not text:
+            continue
+        if merged and merged[-1][0] == kind:
+            merged[-1] = (kind, merged[-1][1] + text)
+        else:
+            merged.append((kind, text))
+
+    normalized = []
+    for kind, text in merged:
+        if kind == "prose":
+            cleaned = re.sub(r"\s+", " ", text)
+        else:
+            cleaned = text.replace("\r\n", "\n").replace("\r", "\n")
+            cleaned = re.sub(r"[ \t]+\n", "\n", cleaned)
+            cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+        if cleaned:
+            normalized.append((kind, cleaned))
+
+    if not normalized:
+        return ""
+
+    if normalized[0][0] == "prose":
+        normalized[0] = ("prose", normalized[0][1].lstrip())
+    if normalized[-1][0] == "prose":
+        normalized[-1] = ("prose", normalized[-1][1].rstrip())
+
+    out = []
+    for kind, chunk in normalized:
+        if not chunk:
+            continue
+        if kind == "code" and chunk.startswith("\n") and out:
+            out[-1] = out[-1].rstrip(" \t")
+        elif kind == "prose" and out and out[-1].endswith("\n"):
+            chunk = chunk.lstrip(" \t")
+            if not chunk:
+                continue
+        out.append(chunk)
+
+    result = "".join(out)
+    result = re.sub(r"\n{3,}", "\n\n", result)
+    return result.strip("\n")
+
+
+def _normalize_plain_text(text):
+    cleaned = text.replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = re.sub(r"[ \t]+\n", "\n", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip("\n")
+
+
+def read_page(url, max_chars=DEFAULT_READ_MAX_CHARS):
+    if type(max_chars) is not int:
+        _raise_stage_error("page_extract", "Invalid max_chars", error_type="invalid_request")
+    clamped_max_chars = max(MIN_READ_MAX_CHARS, min(MAX_READ_MAX_CHARS, max_chars))
     name = validate_page(url)
     verify_exit()
     address = resolve_public_ipv4(name)
@@ -569,7 +650,7 @@ def read_page(url):
         )
 
     extract_started = time.monotonic()
-    if content_type not in (b"text/html", b"application/xhtml+xml", b"text/plain"):
+    if content_type not in (b"text/html", b"application/xhtml+xml", b"text/plain", b"text/markdown"):
         _raise_stage_error(
             "page_extract",
             "Unsupported page content",
@@ -583,7 +664,9 @@ def read_page(url):
             extractor = PageText()
             extractor.feed(text)
             extractor.close()
-            text = "".join(extractor.parts)
+            extracted = _normalize_html_parts(extractor.parts)
+        else:
+            extracted = _normalize_plain_text(text)
     except Exception:
         _raise_stage_error(
             "page_extract",
@@ -592,8 +675,8 @@ def read_page(url):
             status_bucket="2xx",
             elapsed_ms=_elapsed_ms(extract_started),
         )
-    excerpt = " ".join(text.split())[:2400]
-    if not excerpt:
+    excerpt = extracted[:clamped_max_chars]
+    if not excerpt.strip():
         _raise_stage_error(
             "page_extract",
             "Empty page",
@@ -612,7 +695,7 @@ class QuietHTTPServer(ThreadingHTTPServer):
 
 
 def create_server(token, key, provider, bind="127.0.0.1", port=8754):
-    slots = threading.BoundedSemaphore(2)
+    slots = threading.BoundedSemaphore(4)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -682,6 +765,16 @@ def create_server(token, key, provider, bind="127.0.0.1", port=8754):
                         raise ValueError("Invalid request")
                     if endpoint == "read":
                         target_url = request["url"]
+                        max_chars = DEFAULT_READ_MAX_CHARS
+                        if "max_chars" in request and request["max_chars"] is not None:
+                            raw_max_chars = request["max_chars"]
+                            if (
+                                type(raw_max_chars) is not int
+                                or raw_max_chars < MIN_READ_MAX_CHARS
+                                or raw_max_chars > MAX_READ_MAX_CHARS
+                            ):
+                                raise ValueError("Invalid max_chars")
+                            max_chars = raw_max_chars
                     elif endpoint == "search":
                         query = request["query"]
                         if not isinstance(query, str) or not query.strip() or len(query) > 400:
@@ -699,7 +792,7 @@ def create_server(token, key, provider, bind="127.0.0.1", port=8754):
                     verify_exit()
                     result = {"mullvad": True}
                 elif endpoint == "read":
-                    result = {"excerpt": read_page(target_url)}
+                    result = {"excerpt": read_page(target_url, max_chars=max_chars)}
                 else:
                     result = {"sources": search(query, key, provider)}
             except StageError:

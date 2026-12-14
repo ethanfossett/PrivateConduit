@@ -156,10 +156,15 @@ describe("handleChatApi & handleChatFiles HTTP contract", () => {
 		});
 		expect(mockBundle.service.list).toHaveBeenCalledWith("q".repeat(240));
 
-		// Research status
+		// Research status (backwards-compatible alias returning { mullvad, status, configured, checkedAt })
 		const rStatus = await fetch(`${base}/api/chat/research/status`);
 		expect(rStatus.status).toBe(200);
-		expect(await rStatus.json()).toEqual({ mullvad: true });
+		expect(await rStatus.json()).toMatchObject({
+			mullvad: true,
+			status: "verified",
+			configured: true,
+			checkedAt: expect.any(Number),
+		});
 		expect(
 			(await fetch(`${base}/api/chat/research/status`, { method: "POST" }))
 				.status,
@@ -193,7 +198,12 @@ describe("handleChatApi & handleChatFiles HTTP contract", () => {
 		});
 		expect(
 			await fetch(`${base}/api/chat/research/status`).then((r) => r.json()),
-		).toEqual({ mullvad: false });
+		).toMatchObject({
+			mullvad: false,
+			status: "unconfigured",
+			configured: false,
+			checkedAt: expect.any(Number),
+		});
 		expect((await fetch(`${base}/api/chat`, { method: "POST" })).status).toBe(
 			503,
 		);

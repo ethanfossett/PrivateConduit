@@ -1011,6 +1011,25 @@ describe("ChatService fileDeletionBarrier, deleteFile scrub, search limits, bran
 		).rejects.toMatchObject({ status: 409 });
 		const read = await h.service.readSource(c1.id, r1.id, 0);
 		expect(read.sources[0]?.excerpt).toBe("page text");
+
+		// C4 outbound secret guard on Chat lookup: blocks with 422 SECRET_DETECTED unless allowSecretsOnce: true
+		const fakeKey = "sk-ant-api03-1234567890abcdef1234567890";
+		const callsBeforeSecret = lookupFn.mock.calls.length;
+		await expect(
+			h.service.lookup(c1.id, `troubleshoot ${fakeKey}`),
+		).rejects.toMatchObject({
+			status: 422,
+			code: "SECRET_DETECTED",
+		});
+		expect(lookupFn.mock.calls.length).toBe(callsBeforeSecret);
+
+		lookupFn.mockResolvedValueOnce([
+			{ url: "https://example.org/override", title: "O", snippet: "s" },
+		]);
+		const allowed = await h.service.lookup(c1.id, `troubleshoot ${fakeKey}`, {
+			allowSecretsOnce: true,
+		});
+		expect(allowed.sources[0]?.url).toBe("https://example.org/override");
 	});
 
 	it("validates branch, conversation cap (300), context pin/exclude limits, editMetadata, previewContext, and temp expiry", async () => {

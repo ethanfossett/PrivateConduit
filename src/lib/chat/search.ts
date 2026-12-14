@@ -1,35 +1,81 @@
-import { randomUUID } from "node:crypto";
+import {
+	createConfiguredMullvadSearch,
+	type MullvadHealthPosture,
+	MullvadSearchService,
+	parseSources,
+} from "../privacy/mullvad-search.js";
 import type { ChatSearchResult, ChatSource } from "./types.js";
 
-const SEARCH_LIFETIME = 10 * 60_000;
-const MAX_SEARCHES = 40;
+export { parseSources };
+
+const CHAT_MAX_SEARCHES = 40;
 
 export class ChatSearch {
-	private readonly pending = new Map<
-		string,
-		{ result: ChatSearchResult; expiresAt: number; timer: NodeJS.Timeout }
-	>();
+	private service: MullvadSearchService;
+	readonly verifyMullvad?: () => Promise<boolean>;
 
+	constructor(service: MullvadSearchService);
 	constructor(
-		private readonly lookup: (query: string) => Promise<ChatSource[]>,
-		private readonly readPage: (url: string) => Promise<string>,
-		readonly verifyMullvad?: () => Promise<boolean>,
-	) {}
-
-	async search(chatId: string, query: string): Promise<ChatSearchResult> {
-		const sources = await this.lookup(query);
-		this.clear(chatId);
-		if (this.pending.size >= MAX_SEARCHES) {
-			const oldest = this.pending.keys().next().value;
-			if (oldest) this.clear(oldest);
+		lookup: (query: string) => Promise<ChatSource[]>,
+		readPage: (url: string) => Promise<string>,
+		verifyMullvad?: () => Promise<boolean>,
+	);
+	constructor(
+		lookupOrService:
+			| MullvadSearchService
+			| ((query: string) => Promise<ChatSource[]>),
+		readPage?: (url: string) => Promise<string>,
+		verifyMullvad?: () => Promise<boolean>,
+	) {
+		if (lookupOrService instanceof MullvadSearchService) {
+			this.service = lookupOrService;
+			this.verifyMullvad = async () =>
+				(await this.service.getHealthStatus({ force: true })).status ===
+				"verified";
+		} else {
+			if (!readPage) {
+				throw new TypeError("ChatSearch requires a readPage handler.");
+			}
+			this.service = new MullvadSearchService({
+				backend: {
+					lookup: lookupOrService,
+					readPage,
+					verifyMullvad,
+				},
+				maxPendingEntries: CHAT_MAX_SEARCHES,
+			});
+			if (verifyMullvad) {
+				this.verifyMullvad = async () =>
+					(await this.service.getHealthStatus({ force: true })).status ===
+					"verified";
+			}
 		}
-		const result = { id: randomUUID(), query, sources };
-		this.pending.set(chatId, {
-			result,
-			expiresAt: Date.now() + SEARCH_LIFETIME,
-			timer: setTimeout(() => this.clear(chatId), SEARCH_LIFETIME).unref(),
-		});
-		return result;
+	}
+
+	private scopeKey(chatId: string): string {
+		return `chat:${chatId}`;
+	}
+
+	/**
+	 * Rebind this ChatSearch wrapper to the daemon-owned shared MullvadSearchService
+	 * without replacing the ChatSearch object reference held by ChatTurnRunner.
+	 */
+	rebindService(service: MullvadSearchService): void {
+		this.service = service;
+	}
+
+	getHealthStatus(options?: {
+		force?: boolean | undefined;
+	}): Promise<MullvadHealthPosture> {
+		return this.service.getHealthStatus(options);
+	}
+
+	async search(
+		chatId: string,
+		query: string,
+		options?: { allowSecretsOnce?: boolean | undefined },
+	): Promise<ChatSearchResult> {
+		return this.service.search(this.scopeKey(chatId), query, options);
 	}
 
 	async read(
@@ -37,118 +83,26 @@ export class ChatSearch {
 		searchId: string,
 		index: number,
 	): Promise<ChatSearchResult | undefined> {
-		const result = this.get(chatId, searchId);
-		const source = result?.sources[index];
-		if (!result || !source) return undefined;
-		const excerpt = await this.readPage(source.url);
-		const current = this.get(chatId, searchId);
-		const currentSource = current?.sources[index];
-		if (!current || !currentSource || currentSource.url !== source.url) {
-			return undefined;
-		}
-		currentSource.excerpt = excerpt;
-		return current;
+		return this.service.readSource(this.scopeKey(chatId), searchId, index);
 	}
 
 	get(chatId: string, searchId: string): ChatSearchResult | undefined {
-		const stored = this.pending.get(chatId);
-		if (!stored) return undefined;
-		if (stored.expiresAt <= Date.now()) {
-			this.clear(chatId);
-			return undefined;
-		}
-		return stored.result.id === searchId ? stored.result : undefined;
+		return this.service.get(this.scopeKey(chatId), searchId);
 	}
 
-	clear(chatId: string) {
-		const stored = this.pending.get(chatId);
-		if (stored) clearTimeout(stored.timer);
-		this.pending.delete(chatId);
+	clear(chatId: string): void {
+		this.service.clear(this.scopeKey(chatId));
 	}
 }
 
-export function parseSources(input: unknown): ChatSource[] {
-	if (!Array.isArray(input)) throw new TypeError("Expected search results.");
-	const sources: ChatSource[] = [];
-	for (const item of input.slice(0, 5)) {
-		if (!item || typeof item !== "object") continue;
-		const { url, title, snippet } = item as Partial<ChatSource>;
-		if (
-			typeof url !== "string" ||
-			url.length > 2048 ||
-			typeof title !== "string" ||
-			typeof snippet !== "string"
-		)
-			continue;
-		const link = URL.parse(url);
-		if (!link || link.protocol !== "https:" || link.username || link.password)
-			continue;
-		sources.push({
-			url: link.href,
-			title: title.slice(0, 240),
-			snippet: snippet.slice(0, 1200),
-		});
+export function createConfiguredSearch(
+	mullvadService?: MullvadSearchService,
+): ChatSearch | undefined {
+	if (mullvadService) {
+		return mullvadService.configured
+			? new ChatSearch(mullvadService)
+			: undefined;
 	}
-	return sources;
-}
-
-export function createConfiguredSearch(): ChatSearch | undefined {
-	const configured = process.env["CONDUIT_CHAT_SEARCH_URL"];
-	const token = process.env["CONDUIT_CHAT_SEARCH_TOKEN"];
-	if (!configured || !token || !/^[a-f0-9]{64}$/.test(token)) return undefined;
-	const url = URL.parse(configured);
-	if (
-		!url ||
-		url.protocol !== "http:" ||
-		url.hostname !== "127.0.0.1" ||
-		!url.port ||
-		url.pathname !== "/" ||
-		url.username ||
-		url.password ||
-		url.search ||
-		url.hash
-	)
-		return undefined;
-	const origin = url.origin;
-	async function workerRequest(path: string, body: unknown) {
-		const response = await fetch(new URL(path, origin), {
-			method: "POST",
-			headers: {
-				Authorization: `Bearer ${token}`,
-				"Content-Type": "application/json",
-			},
-			body: JSON.stringify(body),
-			signal: AbortSignal.timeout(23_000),
-			redirect: "error",
-		});
-		if (!response.ok) throw new Error("Search unavailable.");
-		const data: unknown = await response.json();
-		if (!data || typeof data !== "object")
-			throw new Error("Invalid search response.");
-		return data;
-	}
-	return new ChatSearch(
-		async (query) => {
-			const data = await workerRequest("/search", { query });
-			return parseSources("sources" in data ? data.sources : null);
-		},
-		async (pageUrl) => {
-			const data = await workerRequest("/read", { url: pageUrl });
-			if (
-				!("excerpt" in data) ||
-				typeof data.excerpt !== "string" ||
-				!data.excerpt
-			)
-				throw new Error("Invalid excerpt response.");
-			return data.excerpt.slice(0, 2400);
-		},
-		async () => {
-			try {
-				const data = await workerRequest("/status", {});
-				return "mullvad" in data && data.mullvad === true;
-			} catch {
-				return false;
-			}
-		},
-	);
+	const service = createConfiguredMullvadSearch();
+	return service ? new ChatSearch(service) : undefined;
 }

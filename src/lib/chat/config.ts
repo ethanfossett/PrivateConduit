@@ -1,5 +1,6 @@
 import { OpenCodeClient } from "../instance/opencode-client.js";
 import { NODECODE_MODEL_ID, nodecodeModel } from "../nodecode.js";
+import type { MullvadSearchService } from "../privacy/mullvad-search.js";
 import {
 	ChatStreamError,
 	type CompletionMessage,
@@ -69,6 +70,7 @@ export function parseChatOpenCodeUrl(configured: string): URL | undefined {
 
 export function resolveConfiguredChatOptions(
 	codePorts: () => number[],
+	mullvadService?: MullvadSearchService,
 ): ConfiguredChatOptions | undefined {
 	const streamKey =
 		process.env["CONDUIT_CHAT_NODECODE_API_KEY"]?.trim() || undefined;
@@ -226,7 +228,7 @@ export function resolveConfiguredChatOptions(
 
 	return {
 		generate,
-		searchWorker: createConfiguredSearch(),
+		searchWorker: createConfiguredSearch(mullvadService),
 		reasoningEnabled: !!streamKey,
 		models,
 	};

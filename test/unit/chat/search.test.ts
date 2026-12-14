@@ -224,6 +224,20 @@ describe("createConfiguredSearch", () => {
 		}
 		fetchMock.mockRejectedValueOnce(new Error("network down"));
 		expect(await search.verifyMullvad?.()).toBe(false);
+
+		// CONDUIT_MULLVAD_SEARCH_* takes precedence over CONDUIT_CHAT_SEARCH_*
+		vi.stubEnv("CONDUIT_MULLVAD_SEARCH_URL", "http://127.0.0.1:8759/");
+		vi.stubEnv("CONDUIT_MULLVAD_SEARCH_TOKEN", "b".repeat(64));
+		const mullvadSearch = createConfiguredSearch();
+		expect(mullvadSearch).toBeInstanceOf(ChatSearch);
+		fetchMock.mockResolvedValueOnce(jsonResponse({ sources: [] }));
+		await mullvadSearch?.search("chat-m", "prefer mullvad env");
+		const lastCall = fetchMock.mock.calls.at(-1);
+		expect(String(lastCall?.[0])).toBe("http://127.0.0.1:8759/search");
+		expect(lastCall?.[1]?.headers).toEqual({
+			Authorization: `Bearer ${"b".repeat(64)}`,
+			"Content-Type": "application/json",
+		});
 	});
 });
 

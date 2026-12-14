@@ -26,6 +26,11 @@ import {
 	setLogFormat,
 	setLogLevel,
 } from "../logger.js";
+import {
+	createConfiguredMullvadSearch,
+	type MullvadHealthPosture,
+	MullvadSearchService,
+} from "../privacy/mullvad-search.js";
 import type { ProjectRelay } from "../relay/relay-stack.js";
 import type { RequestRouter } from "../server/http-router.js";
 import type { PushNotificationManager } from "../server/push.js";
@@ -163,6 +168,8 @@ export interface DaemonStatus {
 	keepAwake: boolean;
 	/** Runtime sandbox posture metadata (bwrap vs host). */
 	sandbox?: SandboxPosture;
+	/** Cached Mullvad private research tunnel posture. */
+	mullvad?: MullvadHealthPosture;
 	projects: Array<{
 		slug: string;
 		directory: string;
@@ -239,9 +246,11 @@ export class Daemon {
 	// Port scanner for auto-discovery
 	private scanner: PortScanner | null = null;
 
-	// HTTP request router
+	// HTTP request router & shared Mullvad search service
 	private router: RequestRouter | null = null;
 	private chat: ChatService | undefined;
+	/** Single shared daemon-owned Mullvad private research service. */
+	mullvadSearch: MullvadSearchService;
 
 	// Crash counter & config save queue
 	private readonly crashCounter = new CrashCounter();
@@ -284,6 +293,8 @@ export class Daemon {
 		this.keepAwakeCommand = options?.keepAwakeCommand;
 		this.keepAwakeArgs = options?.keepAwakeArgs;
 		this.smartDefault = options?.smartDefault ?? true;
+		this.mullvadSearch =
+			createConfiguredMullvadSearch() ?? new MullvadSearchService();
 		this.instanceManager = new InstanceManager(this.serviceRegistry);
 		this.registry = new ProjectRegistry(this.serviceRegistry);
 
@@ -420,13 +431,22 @@ export class Daemon {
 			`[startup:${elapsed()}] TLS certs ${this.tlsEnabled ? "loaded" : "skipped"}`,
 		);
 
-		// Create ChatService and HTTP RequestRouter
+		// Refresh shared Mullvad search service if env vars were set after construction
+		if (!this.mullvadSearch.configured) {
+			const configured = createConfiguredMullvadSearch();
+			if (configured) {
+				this.mullvadSearch = configured;
+			}
+		}
+
+		// Create ChatService and HTTP RequestRouter wired to the single shared MullvadSearchService
 		this.chat = createDaemonChatService({
 			configDir: this.configDir,
 			instanceManager: this.instanceManager,
 			pushManager: this.pushManager,
 			log: this.log,
 		});
+		this.chat?.bindMullvadSearch(this.mullvadSearch);
 		this.router = createDaemonRequestRouter({
 			chat: this.chat,
 			auth: this.auth,
@@ -444,6 +464,7 @@ export class Daemon {
 				this.addProject(dir, slug, instanceId),
 			removeProject: (slug) => this.removeProject(slug),
 		});
+		this.router.setMullvadSearch(this.mullvadSearch);
 
 		// Start HTTP server
 		await this.startHttpServer();
@@ -625,6 +646,7 @@ export class Daemon {
 		// Close active Chat SSE streams and timers before closing HTTP server
 		this.chat?.close();
 		this.chat = undefined;
+		this.mullvadSearch.clearAll();
 
 		// Close HTTP server
 		await this.closeHttp();
@@ -818,6 +840,7 @@ export class Daemon {
 					};
 				}),
 			),
+			mullvad: this.mullvadSearch.getCachedHealthStatus(),
 			projects: Array.from(this.registry.slugs()).map((slug) => {
 				// biome-ignore lint/style/noNonNullAssertion: slug comes from registry.slugs(), entry is guaranteed
 				const entry = this.registry.get(slug)!;

@@ -8,6 +8,7 @@ import type { AuthManager } from "../auth.js";
 import { handleChatApi } from "../chat/http.js";
 import type { ChatService } from "../chat/service.js";
 import { createLogger } from "../logger.js";
+import type { MullvadSearchService } from "../privacy/mullvad-search.js";
 import type { ApiError } from "../shared-types.js";
 import {
 	expectedRequestOrigin,
@@ -29,6 +30,7 @@ import {
 	type RouterProject,
 } from "./routes/projects.js";
 import { handlePushRoutes } from "./routes/push.js";
+import { handleResearchRoutes } from "./routes/research.js";
 import { handleSttRoute } from "./routes/stt.js";
 import { handleCaDownload, handleSystemRoutes } from "./routes/system.js";
 import { serveStaticFile, tryServeStatic } from "./static-files.js";
@@ -40,6 +42,7 @@ const log = createLogger("router");
 
 export interface RequestRouterDeps {
 	chat?: ChatService;
+	mullvadSearch?: MullvadSearchService | undefined;
 	auth: AuthManager;
 	staticDir: string;
 	getProjects: () => RouterProject[];
@@ -89,6 +92,7 @@ function sendForbidden(res: ServerResponse, message: string): void {
 
 export class RequestRouter {
 	private readonly chat: ChatService | undefined;
+	private mullvadSearch: MullvadSearchService | undefined;
 	private readonly auth: AuthManager;
 	private readonly sessionCookieName = getSessionCookieName();
 	private readonly staticDir: string;
@@ -110,6 +114,7 @@ export class RequestRouter {
 
 	constructor(deps: RequestRouterDeps) {
 		this.chat = deps.chat;
+		this.mullvadSearch = deps.mullvadSearch;
 		this.auth = deps.auth;
 		this.staticDir = deps.staticDir;
 		this.getProjects = deps.getProjects;
@@ -134,6 +139,11 @@ export class RequestRouter {
 				allowedHosts: deps.allowedHosts,
 			}),
 		};
+	}
+
+	/** Attach or replace the shared daemon-owned MullvadSearchService. */
+	setMullvadSearch(service: MullvadSearchService | undefined): void {
+		this.mullvadSearch = service;
 	}
 
 	async handleRequest(
@@ -213,28 +223,31 @@ export class RequestRouter {
 			// Rule C (CSRF custom-header policy):
 			// - Browser requests (carrying `Origin` or `Sec-Fetch-Site`) MUST include
 			//   the surface-specific custom header on every state-changing method:
-			//     * `/api/chat*`                  -> `x-conduit-chat: 1`
-			//     * `/api/code/:slug/worktree`    -> `x-conduit-workstation: 1`
-			//     * `/api/stt`                    -> `x-conduit-local-dictation: 1` or `x-conduit-request: 1`
-			//     * `/api/auth/logout`            -> `x-conduit-request: 1` or `x-conduit-chat: 1`
-			//     * all other mutating routes     -> `x-conduit-request: 1`
+			//     * `/api/chat*`                      -> `x-conduit-chat: 1`
+			//     * `/api/code/:slug/worktree`        -> `x-conduit-workstation: 1`
+			//     * `/api/code/:slug/research/{search,read}` -> `x-conduit-request: 1`
+			//     * `/api/stt`                        -> `x-conduit-local-dictation: 1` or `x-conduit-request: 1`
+			//     * `/api/auth/logout`                -> `x-conduit-request: 1` or `x-conduit-chat: 1`
+			//     * all other mutating routes         -> `x-conduit-request: 1`
 			// - Non-browser CLI / smoke-check callers (sending neither `Origin` nor
 			//   `Sec-Fetch-Site`) bypass Rule C at the router layer so direct curl/CLI
 			//   automation continues to work; individual high-risk handlers
-			//   (`POST /api/code/:slug/worktree`, `POST /api/chat/:id/files`) still
-			//   require their surface header unconditionally.
+			//   (`POST /api/code/:slug/worktree`, `POST /api/code/:slug/research/*`,
+			//   `POST /api/chat/:id/files`) still require their surface header unconditionally.
 			if (!isSafeMethod && (hasOrigin || secFetchSite !== undefined)) {
 				const hasRequiredHeader = isChatApi
 					? req.headers["x-conduit-chat"] === "1"
 					: /^\/api\/code\/[^/]+\/worktree$/.test(pathname)
 						? req.headers["x-conduit-workstation"] === "1"
-						: pathname === "/api/stt"
-							? req.headers["x-conduit-local-dictation"] === "1" ||
-								req.headers["x-conduit-request"] === "1"
-							: pathname === "/api/auth/logout"
-								? req.headers["x-conduit-request"] === "1" ||
-									req.headers["x-conduit-chat"] === "1"
-								: req.headers["x-conduit-request"] === "1";
+						: /^\/api\/code\/[^/]+\/research\/(search|read)$/.test(pathname)
+							? req.headers["x-conduit-request"] === "1"
+							: pathname === "/api/stt"
+								? req.headers["x-conduit-local-dictation"] === "1" ||
+									req.headers["x-conduit-request"] === "1"
+								: pathname === "/api/auth/logout"
+									? req.headers["x-conduit-request"] === "1" ||
+										req.headers["x-conduit-chat"] === "1"
+									: req.headers["x-conduit-request"] === "1";
 				if (!hasRequiredHeader) {
 					sendForbidden(res, "Same-origin request header required");
 					return;
@@ -331,6 +344,16 @@ export class RequestRouter {
 					projectCount: () => this.getProjects().length,
 					getHealthResponse: this.getHealthResponse,
 					getStatusResponse: this.getStatusResponse,
+					mullvadSearch: this.mullvadSearch,
+				})
+			) {
+				return;
+			}
+
+			if (
+				await handleResearchRoutes(pathname, url, req, res, {
+					mullvadSearch: this.mullvadSearch,
+					getProjects: this.getProjects,
 				})
 			) {
 				return;

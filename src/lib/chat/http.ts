@@ -1,5 +1,9 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
+	DEFAULT_HEALTH_TTL_MS,
+	type MullvadHealthPosture,
+} from "../privacy/mullvad-search.js";
+import {
 	HttpValidationError,
 	isUuid,
 	parseObject,
@@ -60,6 +64,7 @@ const SEARCH_SCHEMA = {
 	errorMessage: "Chat search accepts one reviewed query.",
 	fields: {
 		query: v.string().required(),
+		allowSecretsOnce: v.boolean().optional(),
 	},
 };
 
@@ -217,11 +222,15 @@ const CHAT_ROUTES: readonly RouteEntry<ChatRouteContext>[] = [
 		"POST",
 		"/api/chat/:id/search",
 		async ({ id }, ctx) => {
-			const { query } = parseObject(
+			const { query, allowSecretsOnce } = parseObject(
 				await readChatJsonBody(ctx.req),
 				SEARCH_SCHEMA,
 			);
-			respond(ctx.res, 200, await ctx.service.lookup(id, query));
+			const result =
+				allowSecretsOnce !== undefined
+					? await ctx.service.lookup(id, query, { allowSecretsOnce })
+					: await ctx.service.lookup(id, query);
+			respond(ctx.res, 200, result);
 		},
 		{ validators: ID_VALIDATOR },
 	),
@@ -371,8 +380,41 @@ export async function handleChatApi(
 			return;
 		}
 		if (path === `${root}/research/status` && req.method === "GET") {
+			const reqUrl = new URL(req.url ?? path, "http://localhost");
+			const fresh = reqUrl.searchParams.get("fresh") === "1";
+			let posture: MullvadHealthPosture;
+			if (service && typeof service.getResearchStatus === "function") {
+				posture = await service.getResearchStatus({ force: fresh });
+			} else if (service) {
+				const verified = await service.verifyResearchExit();
+				posture = {
+					configured: service.searchEnabled,
+					status: !service.searchEnabled
+						? "unconfigured"
+						: verified
+							? "verified"
+							: "blocked",
+					checkedAt: Date.now(),
+					ttlMs: DEFAULT_HEALTH_TTL_MS,
+					...(!verified &&
+						service.searchEnabled && { errorCode: "exit_unverified" }),
+				};
+			} else {
+				posture = {
+					configured: false,
+					status: "unconfigured",
+					checkedAt: Date.now(),
+					ttlMs: DEFAULT_HEALTH_TTL_MS,
+				};
+			}
 			respond(res, 200, {
-				mullvad: (await service?.verifyResearchExit()) ?? false,
+				mullvad: posture.status === "verified",
+				status: posture.status,
+				configured: posture.configured,
+				checkedAt: posture.checkedAt,
+				...(posture.errorCode !== undefined && {
+					errorCode: posture.errorCode,
+				}),
 			});
 			return;
 		}

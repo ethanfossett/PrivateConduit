@@ -363,15 +363,15 @@ class SearchWorkerTest(unittest.TestCase):
                 status, _ = post(f"/{CANARY_HOST}?q={CANARY_QUERY}", b"{}", auth_headers)
                 self.assertEqual(status, 404)
 
-                # 429 concurrency limit
-                server._slots.acquire()
-                server._slots.acquire()
+                # 429 concurrency limit (4 concurrent slots)
+                for _ in range(4):
+                    server._slots.acquire()
                 try:
                     status, _ = post("/status", b"{}", auth_headers)
                     self.assertEqual(status, 429)
                 finally:
-                    server._slots.release()
-                    server._slots.release()
+                    for _ in range(4):
+                        server._slots.release()
 
                 # 503 invalid Content-Length / malformed JSON containing canaries
                 conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
@@ -450,9 +450,108 @@ class SearchWorkerTest(unittest.TestCase):
             "https://user:pass@example.com/article",
             "https://EXAMPLE.LOCAL/article",
             "https://example.com:99999/article",
+            "https://host.example.ts.net/article",
+            "https://HOST.EXAMPLE.TS.NET/article",
         ):
             with self.assertRaises(worker.StageError, msg=f"Should reject {bad_url}"):
                 worker.validate_page(bad_url)
+
+    def test_read_page_supports_markdown_and_preserves_code_newlines(self):
+        dns = {"Status": 0, "Answer": [{"type": 1, "data": "93.184.216.34"}]}
+        md_body = b"# Guide\n\n\n\n```python\ndef add(a, b):\n    return a + b\n```\n\n\nEnd\n"
+        with patch.object(
+            worker,
+            "proxy_get",
+            side_effect=[
+                (b'{"mullvad_exit_ip":true}', b"application/json"),
+                (json.dumps(dns).encode(), b"application/dns-json"),
+                (md_body, b"text/markdown"),
+            ],
+        ):
+            excerpt = worker.read_page("https://example.org/guide.md")
+        self.assertEqual(
+            excerpt,
+            "# Guide\n\n```python\ndef add(a, b):\n    return a + b\n```\n\nEnd",
+        )
+
+        html_body = (
+            b"<main><p>Use <code>foo()</code> here.</p>"
+            b"<pre><code>const a = 1;\n  const b = 2;\n\n\n\nreturn a + b;</code></pre>"
+            b"<p>Done.</p></main>"
+        )
+        with patch.object(
+            worker,
+            "proxy_get",
+            side_effect=[
+                (b'{"mullvad_exit_ip":true}', b"application/json"),
+                (json.dumps(dns).encode(), b"application/dns-json"),
+                (html_body, b"text/html"),
+            ],
+        ):
+            html_excerpt = worker.read_page("https://example.org/docs")
+        self.assertEqual(
+            html_excerpt,
+            "Use foo() here.\nconst a = 1;\n  const b = 2;\n\nreturn a + b;\nDone.",
+        )
+
+    def test_read_page_max_chars_bounds_and_http_validation(self):
+        dns = {"Status": 0, "Answer": [{"type": 1, "data": "93.184.216.34"}]}
+        long_text = ("x" * 7000).encode()
+
+        def read_with_limit(limit):
+            with patch.object(
+                worker,
+                "proxy_get",
+                side_effect=[
+                    (b'{"mullvad_exit_ip":true}', b"application/json"),
+                    (json.dumps(dns).encode(), b"application/dns-json"),
+                    (long_text, b"text/plain"),
+                ],
+            ):
+                return worker.read_page("https://example.org/long", max_chars=limit)
+
+        self.assertEqual(len(read_with_limit(2400)), 2400)
+        self.assertEqual(len(read_with_limit(5000)), 5000)
+        # Direct call clamps below 200 and above 6000
+        self.assertEqual(len(read_with_limit(50)), 200)
+        self.assertEqual(len(read_with_limit(9999)), 6000)
+        # Direct call rejects bool/non-int
+        with self.assertRaises(worker.StageError):
+            worker.read_page("https://example.org/long", max_chars=True)
+
+        # HTTP POST /read validates max_chars in 200..6000
+        server = worker.create_server(CANARY_TOKEN, CANARY_KEY, "brave", bind="127.0.0.1", port=0)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+        thread.start()
+        auth_headers = {
+            "Authorization": f"Bearer {CANARY_TOKEN}",
+            "Content-Type": "application/json",
+        }
+        try:
+            def post_read(payload):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                try:
+                    conn.request("POST", "/read", body=json.dumps(payload).encode(), headers=auth_headers)
+                    resp = conn.getresponse()
+                    return resp.status, json.loads(resp.read())
+                finally:
+                    conn.close()
+
+            with patch.object(worker, "read_page", return_value="ok") as read_mock:
+                status, data = post_read({"url": "https://example.org/doc", "max_chars": 4500})
+                self.assertEqual(status, 200)
+                self.assertEqual(data, {"excerpt": "ok"})
+                read_mock.assert_called_once_with("https://example.org/doc", max_chars=4500)
+
+            for bad_max in (199, 6001, 0, -10, True, "2400", 2400.5):
+                with self.subTest(bad_max=bad_max):
+                    status, _ = post_read({"url": "https://example.org/doc", "max_chars": bad_max})
+                    self.assertEqual(status, 503)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
 
 
 if __name__ == "__main__":

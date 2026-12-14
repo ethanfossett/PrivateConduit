@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createLogger } from "../../logger.js";
+import type { MullvadSearchService } from "../../privacy/mullvad-search.js";
 import type {
 	ApiError,
 	HealthResponse,
@@ -20,6 +21,7 @@ export interface SystemRouteDeps {
 	projectCount: () => number;
 	getHealthResponse?: (() => object) | undefined;
 	getStatusResponse?: (() => object) | undefined;
+	mullvadSearch?: MullvadSearchService | undefined;
 }
 
 export async function handleSystemRoutes(
@@ -76,7 +78,7 @@ export async function handleSystemRoutes(
 
 	// Status API (/api/status)
 	if (pathname === "/api/status") {
-		const body = deps.getStatusResponse
+		const baseBody = deps.getStatusResponse
 			? deps.getStatusResponse()
 			: deps.getHealthResponse
 				? deps.getHealthResponse()
@@ -85,6 +87,14 @@ export async function handleSystemRoutes(
 						projects: deps.projectCount(),
 						uptime: process.uptime(),
 					} satisfies HealthResponse);
+		const body = deps.mullvadSearch
+			? {
+					...baseBody,
+					mullvad: await deps.mullvadSearch.getHealthStatus({
+						force: url.searchParams.get("fresh") === "1",
+					}),
+				}
+			: baseBody;
 		res.writeHead(200, { "Content-Type": "application/json" });
 		res.end(JSON.stringify(body));
 		return true;

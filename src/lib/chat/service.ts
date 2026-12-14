@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
+import {
+	DEFAULT_HEALTH_TTL_MS,
+	type MullvadHealthPosture,
+	type MullvadSearchService,
+	ResearchSecretError,
+} from "../privacy/mullvad-search.js";
 import { type ChatGenerateFn, resolveConfiguredChatOptions } from "./config.js";
 import { assembleHistory, canRecall } from "./context.js";
 import { DocumentReviews } from "./document-review.js";
@@ -139,18 +145,43 @@ export class ChatService {
 		return !!this.searchWorker;
 	}
 
+	/** Bind the daemon-owned shared MullvadSearchService into Chat's search adapter. */
+	bindMullvadSearch(service: MullvadSearchService): void {
+		if (this.searchWorker && service.configured) {
+			this.searchWorker.rebindService(service);
+		}
+	}
+
 	async verifyResearchExit(): Promise<boolean> {
 		return (await this.searchWorker?.verifyMullvad?.()) ?? false;
 	}
 
-	async lookup(id: string, input: string) {
+	async getResearchStatus(options?: {
+		force?: boolean | undefined;
+	}): Promise<MullvadHealthPosture> {
+		if (!this.searchWorker) {
+			return {
+				configured: false,
+				status: "unconfigured",
+				checkedAt: this.now(),
+				ttlMs: DEFAULT_HEALTH_TTL_MS,
+			};
+		}
+		return this.searchWorker.getHealthStatus(options);
+	}
+
+	async lookup(
+		id: string,
+		input: string,
+		options?: { allowSecretsOnce?: boolean | undefined },
+	) {
 		const query = input.trim();
 		if (!query || query.length > 400)
 			throw new ChatError(
 				400,
 				"Enter a search query of at most 400 characters.",
 			);
-		return this.withSearch(id, (worker) => worker.search(id, query));
+		return this.withSearch(id, (worker) => worker.search(id, query, options));
 	}
 
 	async readSource(id: string, searchId: string, index: number) {
@@ -178,7 +209,14 @@ export class ChatService {
 		this.activeSearches.add(id);
 		try {
 			await this.get(id);
-			return await operation(worker).catch(() => {
+			return await operation(worker).catch((err) => {
+				if (err instanceof ResearchSecretError) {
+					throw new ChatError(422, err.message, {
+						code: err.code,
+						details: { matches: err.matches },
+					});
+				}
+				if (err instanceof ChatError) throw err;
 				throw new ChatError(
 					503,
 					"Private search could not complete the request. Check the Mullvad worker or try another source.",
@@ -677,8 +715,9 @@ export function createConfiguredChat(
 	directory: string,
 	codePorts: () => number[],
 	notifyTurn?: (id: string, failed: boolean) => void,
+	mullvadService?: MullvadSearchService,
 ): ChatService | undefined {
-	const options = resolveConfiguredChatOptions(codePorts);
+	const options = resolveConfiguredChatOptions(codePorts, mullvadService);
 	if (!options) return undefined;
 	return new ChatService(
 		directory,
