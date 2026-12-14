@@ -5,11 +5,20 @@
 
 <script lang="ts">
 	import { type Component, onDestroy, untrack } from "svelte";
+	import type { ResearchSearchResult } from "../../../privacy/mullvad-search.js";
+	import type { AttachedResearchRef } from "../input/composer-commands.js";
 	import Header from "./Header.svelte";
 	import Sidebar from "./Sidebar.svelte";
 	import InputArea from "../input/InputArea.svelte";
+	import SecretReviewModal from "../input/SecretReviewModal.svelte";
 	import DisplayRecovery from "../shared/DisplayRecovery.svelte";
 	import { recordDisplayError } from "../../utils/display-error.js";
+	import {
+		redactSecretsInText,
+		type SecretCategory,
+		type SecretMatch,
+		scanTextForSecrets,
+	} from "../../utils/secret-scanner.js";
 	import { observeVisualViewportHeight } from "../../utils/viewport-keyboard.svelte.js";
 	import MessageList from "../chat/MessageList.svelte";
 	import ConnectOverlay from "../overlays/ConnectOverlay.svelte";
@@ -85,11 +94,31 @@
 		visible: boolean;
 		onClose?: () => void;
 	}> | null>(null);
+	let PrivateResearchPanelComp = $state.raw<Component<{
+		mode: "chat" | "code";
+		targetLabel: string;
+		query?: string;
+		searchResult: ResearchSearchResult | null;
+		busy: boolean;
+		readingIndex?: number | null;
+		error?: string;
+		mullvadChecking?: boolean;
+		mullvadAvailable: boolean;
+		mullvadBlocked: boolean;
+		selectedIndices?: number[];
+		onQueryInput?: () => void;
+		onSearch: (query: string, options?: { allowSecretsOnce?: boolean }) => void;
+		onReadSource: (index: number) => void;
+		onToggleSource?: (index: number) => void;
+		onAttach?: (indices: number[]) => void;
+		onSecretDetected?: (matches: SecretMatch[], query: string) => void;
+		onClose: () => void;
+	}> | null>(null);
 
 	// ─── Layout classes ────────────────────────────────────────────────────────
 
 	const layoutClass = $derived.by(() => {
-		let cls = "flex h-dvh";
+		let cls = "glass-canvas flex h-dvh";
 		if (uiState.sidebarCollapsed) cls += " sidebar-collapsed";
 		return cls;
 	});
@@ -104,7 +133,372 @@
 	let fuzzyFinderVisible = $state(false);
 	const handoff = $derived(chatHandoff.pending?.project === slugState.current ? chatHandoff.pending : null);
 
+	// ─── Code Private Research state (lazy-loaded panel) ──────────────────────
+
+	let codeResearchOpen = $state(false);
+	let researchQuery = $state("");
+	let researchResult = $state<ResearchSearchResult | null>(null);
+	let researchBusy = $state(false);
+	let researchReadingIndex = $state<number | null>(null);
+	let researchError = $state("");
+	let researchMullvadChecking = $state(false);
+	let researchMullvadAvailable = $state(false);
+	let researchMullvadBlocked = $state(false);
+	let researchSelectedIndices = $state<number[]>([]);
+	let attachedResearch = $state<AttachedResearchRef | null>(null);
+	let researchCheckSeq = 0;
+	let researchSecretReview = $state<{
+		matches: SecretMatch[];
+		query: string;
+		resolve: (decision: "redact" | "send_anyway" | "cancel") => void;
+	} | null>(null);
+
+	function requestResearchSecretReview(
+		matches: SecretMatch[],
+		query: string,
+	): Promise<"redact" | "send_anyway" | "cancel"> {
+		if (researchSecretReview) {
+			researchSecretReview.resolve("cancel");
+			researchSecretReview = null;
+		}
+		return new Promise((resolve) => {
+			researchSecretReview = { matches, query, resolve };
+		});
+	}
+
+	function resolveResearchSecretReview(
+		decision: "redact" | "send_anyway" | "cancel",
+	): void {
+		const current = researchSecretReview;
+		if (!current) return;
+		researchSecretReview = null;
+		current.resolve(decision);
+	}
+
+	function resetCodeResearchState(): void {
+		researchCheckSeq++;
+		codeResearchOpen = false;
+		researchQuery = "";
+		researchResult = null;
+		researchBusy = false;
+		researchReadingIndex = null;
+		researchError = "";
+		researchMullvadChecking = false;
+		researchSelectedIndices = [];
+		attachedResearch = null;
+		if (researchSecretReview) {
+			researchSecretReview.resolve("cancel");
+			researchSecretReview = null;
+		}
+	}
+
+	function probeCodeResearchStatus(): void {
+		const seq = ++researchCheckSeq;
+		researchMullvadChecking = true;
+		researchError = "";
+		void fetch("/api/privacy/research/status?fresh=1", {
+			method: "GET",
+			cache: "no-store",
+		})
+			.then(async (res) => {
+				if (seq !== researchCheckSeq) return;
+				if (!res.ok) {
+					researchMullvadAvailable = false;
+					researchMullvadBlocked = true;
+					return;
+				}
+				const data = (await res.json().catch(() => null)) as {
+					mullvad?: boolean;
+					status?: string;
+				} | null;
+				if (seq !== researchCheckSeq) return;
+				const verified = data?.mullvad === true || data?.status === "verified";
+				researchMullvadAvailable = verified;
+				researchMullvadBlocked = !verified;
+			})
+			.catch(() => {
+				if (seq !== researchCheckSeq) return;
+				researchMullvadAvailable = false;
+				researchMullvadBlocked = true;
+			})
+			.finally(() => {
+				if (seq === researchCheckSeq) {
+					researchMullvadChecking = false;
+				}
+			});
+	}
+
+	function toggleCodeResearch(): void {
+		if (codeResearchOpen) {
+			codeResearchOpen = false;
+			return;
+		}
+		codeResearchOpen = true;
+		probeCodeResearchStatus();
+	}
+
+	function parseCodeResearchSecretMatches(
+		details: unknown,
+		fallbackQuery: string,
+	): SecretMatch[] {
+		if (details && typeof details === "object") {
+			const rawMatches = (details as Record<string, unknown>)["matches"];
+			if (Array.isArray(rawMatches) && rawMatches.length > 0) {
+				const parsed: SecretMatch[] = [];
+				rawMatches.forEach((item, idx) => {
+					if (!item || typeof item !== "object") return;
+					const rec = item as Record<string, unknown>;
+					parsed.push({
+						id: `code-research-secret-${idx}`,
+						source:
+							typeof rec["source"] === "string"
+								? rec["source"]
+								: "Research Query",
+						category: (
+							typeof rec["category"] === "string"
+								? rec["category"]
+								: "provider_api_key"
+						) as SecretCategory,
+						label:
+							typeof rec["label"] === "string"
+								? rec["label"]
+								: "Potential Secret",
+						maskedPreview:
+							typeof rec["maskedPreview"] === "string"
+								? rec["maskedPreview"]
+								: "***",
+						start: 0,
+						end: 0,
+						valueStart: 0,
+						valueEnd: 0,
+					});
+				});
+				if (parsed.length > 0) return parsed;
+			}
+		}
+		return scanTextForSecrets(fallbackQuery, "Research Query");
+	}
+
+	async function runCodeResearchSearch(
+		rawQuery: string,
+		options?: { allowSecretsOnce?: boolean },
+	): Promise<void> {
+		const slug = slugState.current;
+		const sessionId = sessionState.currentId;
+		const trimmed = rawQuery.trim();
+		if (!slug || !sessionId || !trimmed || researchBusy) return;
+
+		let outboundQuery = trimmed;
+		let allowSecretsOnce = options?.allowSecretsOnce === true;
+
+		researchBusy = true;
+		researchError = "";
+		try {
+			for (let attempt = 0; attempt < 2; attempt++) {
+				const res = await fetch(
+					`/api/code/${encodeURIComponent(slug)}/research/search`,
+					{
+						method: "POST",
+						headers: {
+							"Content-Type": "application/json",
+							"x-conduit-request": "1",
+						},
+						body: JSON.stringify({
+							sessionId,
+							query: outboundQuery,
+							...(allowSecretsOnce && { allowSecretsOnce: true }),
+						}),
+					},
+				);
+				const data = (await res.json().catch(() => null)) as Record<
+					string,
+					unknown
+				> | null;
+				if (res.status === 422 && data?.["code"] === "SECRET_DETECTED" && attempt === 0) {
+					const matches = parseCodeResearchSecretMatches(
+						data["details"],
+						outboundQuery,
+					);
+					const decision = await requestResearchSecretReview(
+						matches,
+						outboundQuery,
+					);
+					if (
+						decision === "cancel" ||
+						slugState.current !== slug ||
+						sessionState.currentId !== sessionId
+					) {
+						return;
+					}
+					if (decision === "redact") {
+						const localMatches = scanTextForSecrets(
+							outboundQuery,
+							"Research Query",
+						);
+						outboundQuery =
+							localMatches.length > 0
+								? redactSecretsInText(outboundQuery, localMatches)
+								: outboundQuery;
+						researchQuery = outboundQuery;
+						allowSecretsOnce = false;
+					} else {
+						allowSecretsOnce = true;
+					}
+					continue;
+				}
+				if (!res.ok) {
+					if (res.status === 503 || data?.["code"] === "MULLVAD_UNAVAILABLE") {
+						researchMullvadAvailable = false;
+						researchMullvadBlocked = true;
+					}
+					researchError =
+						typeof data?.["message"] === "string"
+							? data["message"]
+							: "Private web search is unavailable.";
+					return;
+				}
+				if (
+					slugState.current !== slug ||
+					sessionState.currentId !== sessionId
+				) {
+					return;
+				}
+				const parsed = data as unknown as ResearchSearchResult;
+				researchResult = parsed;
+				researchSelectedIndices = parsed.sources.map((_, idx) => idx);
+				attachedResearch = null;
+				return;
+			}
+		} catch {
+			researchMullvadAvailable = false;
+			researchMullvadBlocked = true;
+			researchError =
+				"Mullvad VPN tunnel unverified — private research blocked (fail-closed).";
+		} finally {
+			researchBusy = false;
+		}
+	}
+
+	async function handleCodeResearchSecretDetected(
+		matches: SecretMatch[],
+		query: string,
+	): Promise<void> {
+		const decision = await requestResearchSecretReview(matches, query);
+		if (decision === "cancel") return;
+		if (decision === "redact") {
+			const redacted = redactSecretsInText(query, matches);
+			researchQuery = redacted;
+			await runCodeResearchSearch(redacted);
+		} else {
+			await runCodeResearchSearch(query, { allowSecretsOnce: true });
+		}
+	}
+
+	async function readCodeResearchSource(index: number): Promise<void> {
+		const slug = slugState.current;
+		const sessionId = sessionState.currentId;
+		const currentResult = researchResult;
+		if (!slug || !sessionId || !currentResult || researchBusy) return;
+
+		researchBusy = true;
+		researchReadingIndex = index;
+		researchError = "";
+		try {
+			const res = await fetch(
+				`/api/code/${encodeURIComponent(slug)}/research/read`,
+				{
+					method: "POST",
+					headers: {
+						"Content-Type": "application/json",
+						"x-conduit-request": "1",
+					},
+					body: JSON.stringify({
+						sessionId,
+						searchId: currentResult.id,
+						index,
+						maxChars: 6000,
+					}),
+				},
+			);
+			const data = (await res.json().catch(() => null)) as Record<
+				string,
+				unknown
+			> | null;
+			if (!res.ok) {
+				if (res.status === 409 || data?.["code"] === "RESEARCH_EXPIRED") {
+					researchResult = null;
+					researchSelectedIndices = [];
+					attachedResearch = null;
+				} else if (
+					res.status === 503 ||
+					data?.["code"] === "MULLVAD_UNAVAILABLE"
+				) {
+					researchMullvadAvailable = false;
+					researchMullvadBlocked = true;
+				}
+				researchError =
+					typeof data?.["message"] === "string"
+						? data["message"]
+						: "Could not read page excerpt.";
+				return;
+			}
+			if (
+				slugState.current !== slug ||
+				sessionState.currentId !== sessionId
+			) {
+				return;
+			}
+			researchResult = data as unknown as ResearchSearchResult;
+			if (!researchSelectedIndices.includes(index)) {
+				researchSelectedIndices = [...researchSelectedIndices, index].sort(
+					(a, b) => a - b,
+				);
+			}
+		} catch {
+			researchMullvadAvailable = false;
+			researchMullvadBlocked = true;
+			researchError =
+				"Mullvad VPN tunnel unverified — private research blocked (fail-closed).";
+		} finally {
+			researchBusy = false;
+			researchReadingIndex = null;
+		}
+	}
+
+	function toggleCodeResearchSource(index: number): void {
+		if (researchSelectedIndices.includes(index)) {
+			researchSelectedIndices = researchSelectedIndices.filter(
+				(item) => item !== index,
+			);
+		} else {
+			researchSelectedIndices = [...researchSelectedIndices, index].sort(
+				(a, b) => a - b,
+			);
+		}
+	}
+
+	function attachCodeResearch(indices: number[]): void {
+		if (!researchResult || indices.length === 0) return;
+		attachedResearch = {
+			searchId: researchResult.id,
+			sourceIndices: indices,
+			query: researchResult.query,
+		};
+		codeResearchOpen = false;
+	}
+
+	function clearAttachedResearch(): void {
+		attachedResearch = null;
+	}
+
 	// Trigger dynamic imports on first open
+	$effect(() => {
+		if (codeResearchOpen && !PrivateResearchPanelComp) {
+			void import("../privacy/PrivateResearchPanel.svelte").then((m) => {
+				PrivateResearchPanelComp = m.default;
+			});
+		}
+	});
 	$effect(() => {
 		if (terminalState.panelOpen && !TerminalPanelComp) {
 			void import("../terminal/TerminalPanel.svelte").then((m) => {
@@ -162,6 +556,10 @@
 	onDestroy(() => {
 		activeDragCleanup?.();
 		activeDragCleanup = null;
+		if (researchSecretReview) {
+			researchSecretReview.resolve("cancel");
+			researchSecretReview = null;
+		}
 	});
 
 	// ─── Terminal resize state ─────────────────────────────────────────────
@@ -569,6 +967,25 @@
 		return () => window.removeEventListener("debug:toggle", onDebugToggle);
 	});
 
+	// ─── Reset Code Private Research when project or session changes ──────────
+	$effect(() => {
+		const _slug = slugState.current;
+		const _sid = sessionState.currentId;
+		untrack(() => {
+			resetCodeResearchState();
+		});
+	});
+
+	// ─── Code Private Research toggle event bridge ───────────────────────────
+	$effect(() => {
+		function onResearchToggle() {
+			toggleCodeResearch();
+		}
+		window.addEventListener("research:toggle", onResearchToggle);
+		return () =>
+			window.removeEventListener("research:toggle", onResearchToggle);
+	});
+
 	// ─── VCS panel toggle event (from Header changes icon) ─────────────────────
 	$effect(() => {
 		function onVcsToggle() {
@@ -676,7 +1093,46 @@
 				{/snippet}
 			</svelte:boundary>
 			{/key}
-			<InputArea />
+			{#if codeResearchOpen}
+				{#if PrivateResearchPanelComp}
+					<PrivateResearchPanelComp
+						mode="code"
+						targetLabel={researchSelectedIndices.length > 0
+							? `Attach ${researchSelectedIndices.length} ${researchSelectedIndices.length === 1 ? "source" : "sources"} to next message`
+							: "Attach selected sources to next message"}
+						bind:query={researchQuery}
+						searchResult={researchResult}
+						busy={researchBusy}
+						readingIndex={researchReadingIndex}
+						error={researchError}
+						mullvadChecking={researchMullvadChecking}
+						mullvadAvailable={researchMullvadAvailable}
+						mullvadBlocked={researchMullvadBlocked}
+						selectedIndices={researchSelectedIndices}
+						onQueryInput={() => {
+							researchError = "";
+						}}
+						onSearch={runCodeResearchSearch}
+						onReadSource={readCodeResearchSource}
+						onToggleSource={toggleCodeResearchSource}
+						onAttach={attachCodeResearch}
+						onSecretDetected={handleCodeResearchSecretDetected}
+						onClose={() => {
+							codeResearchOpen = false;
+						}}
+					/>
+				{:else}
+					<div class="mx-auto w-full max-w-[760px] px-4 py-2 text-xs text-text-muted">
+						Loading private research…
+					</div>
+				{/if}
+			{/if}
+			<InputArea
+				researchOpen={codeResearchOpen}
+				{attachedResearch}
+				onToggleResearch={toggleCodeResearch}
+				onClearResearch={clearAttachedResearch}
+			/>
 		</div>
 
 		<!-- Terminal Panel (resizable bottom panel, lazy-loaded) -->
@@ -737,3 +1193,12 @@
 {#if fuzzyFinderVisible}
 	<FuzzyFileFinder visible={fuzzyFinderVisible} onClose={() => (fuzzyFinderVisible = false)} />
 {/if}
+<SecretReviewModal
+	open={researchSecretReview !== null}
+	providerLabel="Mullvad Web Search"
+	localityLabel="Web Search"
+	matches={researchSecretReview?.matches ?? []}
+	onRedactAndSend={() => resolveResearchSecretReview("redact")}
+	onSendAnyway={() => resolveResearchSecretReview("send_anyway")}
+	onCancel={() => resolveResearchSecretReview("cancel")}
+/>

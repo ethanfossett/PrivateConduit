@@ -14,12 +14,19 @@ import type { ProjectsListResponse } from "../../shared-types.js";
 export class ChatApiError extends Error {
 	readonly status: number;
 	readonly code?: string;
+	readonly details?: Record<string, unknown>;
 
-	constructor(status: number, message: string, code?: string) {
+	constructor(
+		status: number,
+		message: string,
+		code?: string,
+		details?: Record<string, unknown>,
+	) {
 		super(message);
 		this.name = "ChatApiError";
 		this.status = status;
 		if (code !== undefined) this.code = code;
+		if (details !== undefined) this.details = details;
 	}
 }
 
@@ -86,11 +93,24 @@ function buildAbortSignal(
 function extractErrorDetails(payload: unknown): {
 	message: string;
 	code?: string;
+	details?: Record<string, unknown>;
 } {
 	if (payload && typeof payload === "object") {
 		const record = payload as Record<string, unknown>;
+		const topCode =
+			typeof record["code"] === "string" ? record["code"] : undefined;
+		const topDetails =
+			record["details"] &&
+			typeof record["details"] === "object" &&
+			!Array.isArray(record["details"])
+				? (record["details"] as Record<string, unknown>)
+				: undefined;
 		if (typeof record["message"] === "string" && record["message"]) {
-			return { message: record["message"] };
+			return {
+				message: record["message"],
+				...(topCode !== undefined && { code: topCode }),
+				...(topDetails !== undefined && { details: topDetails }),
+			};
 		}
 		const nested = record["error"];
 		if (nested && typeof nested === "object") {
@@ -100,8 +120,18 @@ function extractErrorDetails(payload: unknown): {
 					? errRecord["message"]
 					: "Chat is unavailable.";
 			const code =
-				typeof errRecord["code"] === "string" ? errRecord["code"] : undefined;
-			return code !== undefined ? { message, code } : { message };
+				typeof errRecord["code"] === "string" ? errRecord["code"] : topCode;
+			const details =
+				errRecord["details"] &&
+				typeof errRecord["details"] === "object" &&
+				!Array.isArray(errRecord["details"])
+					? (errRecord["details"] as Record<string, unknown>)
+					: topDetails;
+			return {
+				message,
+				...(code !== undefined && { code }),
+				...(details !== undefined && { details }),
+			};
 		}
 	}
 	return { message: "Chat is unavailable." };
@@ -136,8 +166,8 @@ export async function chatRequest<T>(
 		);
 	});
 	if (!response.ok) {
-		const { message, code } = extractErrorDetails(result);
-		throw new ChatApiError(response.status, message, code);
+		const { message, code, details } = extractErrorDetails(result);
+		throw new ChatApiError(response.status, message, code, details);
 	}
 	return result as T;
 }
@@ -246,8 +276,10 @@ export function createChatApi(options: CreateChatApiOptions = {}) {
 				query ? `?q=${encodeURIComponent(query)}` : "",
 			);
 		},
-		getResearchStatus() {
-			return req<{ mullvad: boolean }>("/research/status");
+		getResearchStatus(opts?: { fresh?: boolean }) {
+			return req<{ mullvad: boolean }>(
+				opts?.fresh ? "/research/status?fresh=1" : "/research/status",
+			);
 		},
 		createConversation(
 			input:
@@ -292,11 +324,18 @@ export function createChatApi(options: CreateChatApiOptions = {}) {
 				body,
 			);
 		},
-		searchWeb(id: string, query: string) {
+		searchWeb(
+			id: string,
+			query: string,
+			opts?: { allowSecretsOnce?: boolean },
+		) {
 			return req<ChatSearchResult>(
 				`/${encodeURIComponent(id)}/search`,
 				"POST",
-				{ query },
+				{
+					query,
+					...(opts?.allowSecretsOnce === true && { allowSecretsOnce: true }),
+				},
 			);
 		},
 		readSearchSource(id: string, searchId: string, index: number) {

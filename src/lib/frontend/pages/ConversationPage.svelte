@@ -32,7 +32,7 @@
 </script>
 
 <div
-	class="flex min-h-0 flex-col bg-bg text-text"
+	class="glass-canvas flex min-h-0 flex-col bg-bg text-text"
 	class:h-dvh={!vvHeight}
 	style={vvHeight ? `height: ${vvHeight}px;` : ""}
 >
@@ -142,13 +142,18 @@
 							bind:query={convState.searchQuery}
 							result={convState.searchResult}
 							bind:includeSources={convState.includeSources}
-							busy={convState.busy}
+							busy={convState.busy || convState.searching}
+							readingIndex={convState.readingSourceIndex}
+							error={convState.searchError}
+							providerLabel={conversation.modelChoice?.label ?? "your active model"}
 							onQueryInput={() => {
 								convState.searchResult = null;
+								convState.searchError = "";
 								convState.includeSources = false;
 							}}
 							onSearch={conversation.search}
 							onReadSource={conversation.readSource}
+							onSecretDetected={conversation.handleSearchSecretDetected}
 							onClose={conversation.resetSearch}
 						/>
 					{/if}

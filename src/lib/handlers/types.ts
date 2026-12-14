@@ -9,6 +9,7 @@ import type {
 	PromptOptions,
 } from "../instance/opencode-client.js";
 import type { Logger } from "../logger.js";
+import type { MullvadSearchService } from "../privacy/mullvad-search.js";
 import type { MessageCache } from "../relay/message-cache.js";
 import type { MessagePollerManager } from "../relay/message-poller-manager.js";
 import type { PendingUserMessages } from "../relay/pending-user-messages.js";
@@ -111,6 +112,8 @@ export interface HandlerDeps {
 	projectMgmt?: ProjectManagementDeps;
 	/** Port scan capability (optional — only available in daemon mode) */
 	scanDeps?: ScanDeps;
+	/** Shared Mullvad private research service (optional — for Code research turn attachment) */
+	mullvadSearch?: MullvadSearchService;
 }
 
 export type MessageHandler<K extends keyof PayloadMap = keyof PayloadMap> = (

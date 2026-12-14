@@ -28,8 +28,11 @@ import {
 	saveDraft,
 } from "../utils/drafts.js";
 import {
+	redactSecretsInText,
+	type SecretCategory,
 	type SecretMatch,
 	scanOutboundPayload,
+	scanTextForSecrets,
 } from "../utils/secret-scanner.js";
 import {
 	CODE_TO_CHAT_MAX_CHARS,
@@ -114,6 +117,8 @@ export interface ConversationState {
 	researchExit: "checking" | "verified" | "unavailable";
 	searchQuery: string;
 	searchResult: ChatSearchResult | null;
+	searchError: string;
+	readingSourceIndex: number | null;
 	includeSources: boolean;
 	documentHidden: boolean;
 	sseFallback: boolean;
@@ -200,6 +205,8 @@ export function createConversationController(
 		researchExit: "checking",
 		searchQuery: "",
 		searchResult: null,
+		searchError: "",
+		readingSourceIndex: null,
 		includeSources: false,
 		documentHidden: typeof document !== "undefined" ? document.hidden : false,
 		sseFallback: false,
@@ -302,12 +309,15 @@ export function createConversationController(
 		matches: SecretMatch[],
 		providerLabel: string,
 		localityLabel: string,
+		options?: { hideLocalHint?: boolean },
 	): Promise<ChatSecretDecision> {
 		if (state.secretReview) {
 			state.secretReview.resolve("cancel");
 			state.secretReview = null;
 		}
-		const localModel = state.models.find((m) => m.local === true);
+		const localModel = options?.hideLocalHint
+			? undefined
+			: state.models.find((m) => m.local === true);
 		return new Promise((resolve) => {
 			state.secretReview = {
 				matches,
@@ -317,6 +327,46 @@ export function createConversationController(
 				resolve,
 			};
 		});
+	}
+
+	function parseServerSecretMatches(
+		details: Record<string, unknown> | undefined,
+		fallbackQuery: string,
+	): SecretMatch[] {
+		const rawMatches = details?.["matches"];
+		if (Array.isArray(rawMatches) && rawMatches.length > 0) {
+			const parsed: SecretMatch[] = [];
+			rawMatches.forEach((item, idx) => {
+				if (!item || typeof item !== "object") return;
+				const rec = item as Record<string, unknown>;
+				const label =
+					typeof rec["label"] === "string" ? rec["label"] : "Potential Secret";
+				const source =
+					typeof rec["source"] === "string" ? rec["source"] : "Research Query";
+				const maskedPreview =
+					typeof rec["maskedPreview"] === "string"
+						? rec["maskedPreview"]
+						: "***";
+				const category = (
+					typeof rec["category"] === "string"
+						? rec["category"]
+						: "provider_api_key"
+				) as SecretCategory;
+				parsed.push({
+					id: `server-secret-${idx}`,
+					source,
+					category,
+					label,
+					maskedPreview,
+					start: 0,
+					end: 0,
+					valueStart: 0,
+					valueEnd: 0,
+				});
+			});
+			if (parsed.length > 0) return parsed;
+		}
+		return scanTextForSecrets(fallbackQuery, "Research Query");
 	}
 
 	function resolveSecretReview(decision: ChatSecretDecision): void {
@@ -485,6 +535,8 @@ export function createConversationController(
 		state.showSearch = false;
 		state.searchQuery = "";
 		state.searchResult = null;
+		state.searchError = "";
+		state.readingSourceIndex = null;
 		state.includeSources = false;
 	}
 
@@ -494,9 +546,10 @@ export function createConversationController(
 			return;
 		}
 		state.showSearch = true;
+		state.searchError = "";
 		state.researchExit = "checking";
 		const seq = ++researchCheckSeq;
-		void api.getResearchStatus().then(
+		void api.getResearchStatus({ fresh: true }).then(
 			(result) => {
 				if (state.showSearch && researchCheckSeq === seq) {
 					state.researchExit = result.mullvad ? "verified" : "unavailable";
@@ -997,6 +1050,80 @@ export function createConversationController(
 		document.getElementById("chat-message")?.focus();
 	}
 
+	async function executeSearchQuery(
+		rawQuery: string,
+		options?: { allowSecretsOnce?: boolean },
+	): Promise<void> {
+		const conversation = state.chat;
+		const query = rawQuery.trim();
+		if (!conversation || !query) return;
+		await runScoped("searching", async () => {
+			state.searchError = "";
+			state.includeSources = false;
+			state.searchResult = null;
+			let outboundQuery = query;
+			let allowSecretsOnce = options?.allowSecretsOnce === true;
+
+			for (let attempt = 0; attempt < 2; attempt++) {
+				try {
+					state.searchResult = await api.searchWeb(
+						conversation.id,
+						outboundQuery,
+						allowSecretsOnce ? { allowSecretsOnce: true } : undefined,
+					);
+					return;
+				} catch (err) {
+					if (
+						err instanceof ChatApiError &&
+						err.status === 422 &&
+						err.code === "SECRET_DETECTED" &&
+						attempt === 0
+					) {
+						const matches = parseServerSecretMatches(
+							err.details,
+							outboundQuery,
+						);
+						const decision = await requestSecretReview(
+							matches,
+							"Mullvad Web Search",
+							"Web Search",
+							{ hideLocalHint: true },
+						);
+						if (decision === "cancel" || state.chat?.id !== conversation.id) {
+							return;
+						}
+						if (decision === "redact") {
+							const localScan = scanTextForSecrets(
+								outboundQuery,
+								"Research Query",
+							);
+							outboundQuery =
+								localScan.length > 0
+									? redactSecretsInText(outboundQuery, localScan)
+									: outboundQuery;
+							state.searchQuery = outboundQuery;
+							allowSecretsOnce = false;
+						} else {
+							allowSecretsOnce = true;
+						}
+						continue;
+					}
+					if (
+						err instanceof ChatApiError &&
+						(err.status === 503 || err.code === "MULLVAD_UNAVAILABLE")
+					) {
+						state.researchExit = "unavailable";
+					}
+					state.searchError =
+						err instanceof Error
+							? err.message
+							: "Private web search is unavailable.";
+					return;
+				}
+			}
+		});
+	}
+
 	function endEdit(): void {
 		if (state.editFrom === null || !previousDraft) return;
 		state.editFrom = null;
@@ -1273,16 +1400,70 @@ export function createConversationController(
 			if (_storageKey && state.editFrom === null) saveDraft(_storageKey, value);
 		},
 
-		search(event: SubmitEvent) {
-			event.preventDefault();
+		search(
+			queryOrEvent: SubmitEvent | string,
+			options?: { allowSecretsOnce?: boolean },
+		) {
+			let query: string;
+			if (typeof queryOrEvent === "string") {
+				query = queryOrEvent;
+			} else {
+				queryOrEvent.preventDefault();
+				query = state.searchQuery;
+			}
 			const conversation = state.chat;
-			const query = state.searchQuery.trim();
-			if (!conversation || !query) return;
-			void runScoped("searching", async () => {
-				state.includeSources = false;
-				state.searchResult = null;
-				state.searchResult = await api.searchWeb(conversation.id, query);
-			});
+			const trimmed = query.trim();
+			if (!conversation || !trimmed) return;
+			void (async () => {
+				let outboundQuery = trimmed;
+				let allowSecretsOnce = options?.allowSecretsOnce === true;
+				if (!allowSecretsOnce) {
+					const localMatches = scanTextForSecrets(
+						outboundQuery,
+						"Research Query",
+					);
+					if (localMatches.length > 0) {
+						const decision = await requestSecretReview(
+							localMatches,
+							"Mullvad Web Search",
+							"Web Search",
+							{ hideLocalHint: true },
+						);
+						if (decision === "cancel" || state.chat?.id !== conversation.id) {
+							return;
+						}
+						if (decision === "redact") {
+							outboundQuery = redactSecretsInText(outboundQuery, localMatches);
+							state.searchQuery = outboundQuery;
+						} else {
+							allowSecretsOnce = true;
+						}
+					}
+				}
+				await executeSearchQuery(
+					outboundQuery,
+					allowSecretsOnce ? { allowSecretsOnce: true } : undefined,
+				);
+			})();
+		},
+
+		async handleSearchSecretDetected(matches: SecretMatch[], query: string) {
+			const conversation = state.chat;
+			if (!conversation) return;
+			const decision = await requestSecretReview(
+				matches,
+				"Mullvad Web Search",
+				"Web Search",
+				{ hideLocalHint: true },
+			);
+			if (decision === "cancel" || state.chat?.id !== conversation.id) return;
+			if (decision === "redact") {
+				const redacted = redactSecretsInText(query, matches);
+				state.searchQuery = redacted;
+				await executeSearchQuery(redacted);
+			} else {
+				await executeSearchQuery(query, { allowSecretsOnce: true });
+			}
 		},
 
 		readSource(index: number) {
@@ -1290,12 +1471,27 @@ export function createConversationController(
 			const result = state.searchResult;
 			if (!conversation || !result) return;
 			void runScoped("searching", async () => {
-				state.searchResult = await api.readSearchSource(
-					conversation.id,
-					result.id,
-					index,
-				);
-				state.includeSources = false;
+				state.searchError = "";
+				state.readingSourceIndex = index;
+				try {
+					state.searchResult = await api.readSearchSource(
+						conversation.id,
+						result.id,
+						index,
+					);
+					state.includeSources = false;
+				} catch (err) {
+					if (
+						err instanceof ChatApiError &&
+						(err.status === 503 || err.code === "MULLVAD_UNAVAILABLE")
+					) {
+						state.researchExit = "unavailable";
+					}
+					state.searchError =
+						err instanceof Error ? err.message : "Could not read page excerpt.";
+				} finally {
+					state.readingSourceIndex = null;
+				}
 			});
 		},
 

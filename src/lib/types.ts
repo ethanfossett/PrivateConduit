@@ -264,6 +264,8 @@ export interface ProjectRelayConfig {
 	}>;
 	/** Optional push notification manager for server-side push delivery */
 	pushManager?: PushNotificationManager;
+	/** Optional shared Mullvad private research service for Code research turns */
+	mullvadSearch?: import("./privacy/mullvad-search.js").MullvadSearchService;
 	/** Config directory for cache storage (default: projectDir/.conduit) */
 	configDir?: string;
 	/**

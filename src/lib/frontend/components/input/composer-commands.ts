@@ -53,11 +53,19 @@ export interface QuerySlice {
 	query: string;
 }
 
+export interface AttachedResearchRef {
+	searchId: string;
+	sourceIndices: number[];
+	query?: string;
+}
+
 export interface DraftSnapshot {
 	sessionId: string | null;
 	project: string | null;
 	text: string;
 	attachments: readonly PendingAttachment[];
+	researchId?: string | null;
+	researchSourceIndices?: readonly number[];
 }
 
 /** Check whether the current composer state still matches a pre-async snapshot. */
@@ -65,6 +73,8 @@ export function matchesDraftSnapshot(
 	expected: DraftSnapshot,
 	current: DraftSnapshot,
 ): boolean {
+	const expectedIndices = expected.researchSourceIndices ?? [];
+	const currentIndices = current.researchSourceIndices ?? [];
 	return (
 		expected.sessionId === current.sessionId &&
 		expected.project === current.project &&
@@ -72,7 +82,10 @@ export function matchesDraftSnapshot(
 		expected.attachments.length === current.attachments.length &&
 		expected.attachments.every(
 			(att, i) => att.id === current.attachments[i]?.id,
-		)
+		) &&
+		(expected.researchId ?? null) === (current.researchId ?? null) &&
+		expectedIndices.length === currentIndices.length &&
+		expectedIndices.every((idx, i) => idx === currentIndices[i])
 	);
 }
 
@@ -485,6 +498,7 @@ export async function executePromptSubmission(options: {
 	text: string;
 	originalText: string;
 	originalAttachments: PendingAttachment[];
+	attachedResearch?: AttachedResearchRef | null;
 	targetSession: string;
 	targetProject: string | null;
 	delivery: "steer" | "queue" | undefined;
@@ -506,11 +520,20 @@ export async function executePromptSubmission(options: {
 	onWarnAttachmentStorage: () => void;
 	onAcceptedCurrent: (targetSession: string, recovered: boolean) => void;
 }): Promise<void> {
+	const research =
+		options.attachedResearch?.searchId &&
+		options.attachedResearch.sourceIndices.length > 0
+			? options.attachedResearch
+			: null;
 	const snapshot: DraftSnapshot = {
 		sessionId: options.targetSession,
 		project: options.targetProject,
 		text: options.originalText,
 		attachments: options.originalAttachments,
+		...(research && {
+			researchId: research.searchId,
+			researchSourceIndices: [...research.sourceIndices],
+		}),
 	};
 
 	const resolved = await resolvePromptAtReferences(
@@ -576,6 +599,10 @@ export async function executePromptSubmission(options: {
 			...(attachments.length > 0 && { files: attachments }),
 			...(options.delivery && { delivery: options.delivery }),
 			...(allowSecretsOnce && { allowSecretsOnce: true }),
+			...(research && {
+				researchId: research.searchId,
+				researchSourceIndices: [...research.sourceIndices],
+			}),
 		},
 		options.targetProject ?? "standalone",
 		() =>

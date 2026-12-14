@@ -14,6 +14,7 @@ import { formatErrorDetail, RelayError } from "../errors.js";
 import { dispatchMessage, type HandlerDeps } from "../handlers/index.js";
 import type { OpenCodeClient } from "../instance/opencode-client.js";
 import type { Logger } from "../logger.js";
+import type { MullvadSearchService } from "../privacy/mullvad-search.js";
 import { ClientMessageQueue } from "../server/client-message-queue.js";
 import { RateLimiter } from "../server/rate-limiter.js";
 import type { WebSocketHandler } from "../server/ws-handler.js";
@@ -52,6 +53,7 @@ export interface HandlerDepsWiringDeps {
 	registry: SessionRegistry;
 	pollerManager: MessagePollerManager;
 	ptyDeps: PtyUpstreamDeps;
+	mullvadSearch?: MullvadSearchService;
 }
 
 // ─── Return type ─────────────────────────────────────────────────────────────
@@ -87,6 +89,7 @@ export function wireHandlerDeps(
 		registry,
 		pollerManager,
 		ptyDeps,
+		mullvadSearch,
 	} = deps;
 
 	// Per-client sliding-window rate limiter for chat messages
@@ -177,6 +180,9 @@ export function wireHandlerDeps(
 			}),
 		...(config.triggerScan != null && {
 			scanDeps: { triggerScan: config.triggerScan },
+		}),
+		...((mullvadSearch ?? config.mullvadSearch) != null && {
+			mullvadSearch: mullvadSearch ?? config.mullvadSearch,
 		}),
 	};
 

@@ -18,6 +18,7 @@ import {
 	isLoopbackUrl,
 } from "../instance/instance-manager.js";
 import { createLogger, type Logger } from "../logger.js";
+import type { MullvadSearchService } from "../privacy/mullvad-search.js";
 import type { ProjectRelay } from "../relay/relay-stack.js";
 import { RequestRouter, type RouterProject } from "../server/http-router.js";
 import type { PushNotificationManager } from "../server/push.js";
@@ -34,6 +35,17 @@ import { isVersionCheckEnabled, VersionChecker } from "./version-check.js";
 import { createCodeWorktree, readCodeReview } from "./workstation-git.js";
 
 const execFileAsync = promisify(execFile);
+
+/**
+ * Weakly tracks the shared MullvadSearchService bound to a daemon's
+ * RequestRouter via `router.setMullvadSearch(...)` so `buildDaemonRelayFactory`
+ * can forward it to project relays even when `daemon.ts` constructs both with
+ * the same `ProjectRegistry` instance.
+ */
+const registryMullvadSearch = new WeakMap<
+	ProjectRegistry,
+	MullvadSearchService | undefined
+>();
 
 /**
  * Roll back a newly created Conduit git worktree + branch + metadata JSON file
@@ -279,7 +291,7 @@ export interface CreateRouterDeps {
 export function createDaemonRequestRouter(
 	deps: CreateRouterDeps,
 ): RequestRouter {
-	return new RequestRouter({
+	const router = new RequestRouter({
 		...(deps.chat && { chat: deps.chat }),
 		auth: deps.auth,
 		staticDir: deps.staticDir,
@@ -363,6 +375,12 @@ export function createDaemonRequestRouter(
 		}),
 		getStatusResponse: () => deps.getStatus(),
 	});
+	const originalSetMullvadSearch = router.setMullvadSearch.bind(router);
+	router.setMullvadSearch = (service: MullvadSearchService | undefined) => {
+		registryMullvadSearch.set(deps.registry, service);
+		originalSetMullvadSearch(service);
+	};
+	return router;
 }
 
 // ─── Background Services Startup ─────────────────────────────────────────────
@@ -461,6 +479,8 @@ export interface RelayFactoryDeps {
 	instanceManager: InstanceManager;
 	getScanner: () => PortScanner | null;
 	getPushManager: () => PushNotificationManager | null;
+	getMullvadSearch?: () => MullvadSearchService | undefined;
+	mullvadSearch?: MullvadSearchService;
 	configDir: string;
 	getProjects: () => ReadonlyArray<Readonly<StoredProject>>;
 	addProject: (dir: string) => Promise<StoredProject>;
@@ -479,6 +499,10 @@ export function buildDaemonRelayFactory(
 		const { createProjectRelay } = await import("../relay/relay-stack.js");
 		const scanner = deps.getScanner();
 		const pushManager = deps.getPushManager();
+		const mullvadSearch =
+			deps.getMullvadSearch?.() ??
+			deps.mullvadSearch ??
+			registryMullvadSearch.get(deps.registry);
 		return createProjectRelay({
 			// biome-ignore lint/style/noNonNullAssertion: safe — only called when httpServer is available
 			httpServer: deps.getHttpServer()!,
@@ -524,6 +548,7 @@ export function buildDaemonRelayFactory(
 			setProjectInstance: (slug: string, instanceId: string) =>
 				deps.setProjectInstance(slug, instanceId),
 			...(pushManager != null && { pushManager }),
+			...(mullvadSearch != null && { mullvadSearch }),
 			configDir: deps.configDir,
 		});
 	};

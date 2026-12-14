@@ -38,6 +38,7 @@
 	import SecretReviewModal from "./SecretReviewModal.svelte";
 	import {
 		appendDictationTranscript,
+		type AttachedResearchRef,
 		executePromptSubmission,
 		executeSlashCommandSubmission,
 		extractClipboardFiles,
@@ -51,6 +52,18 @@
 		resolveSlashCommandSelection,
 		type SecretReviewDecision,
 	} from "./composer-commands.js";
+
+	let {
+		researchOpen = false,
+		attachedResearch = null,
+		onToggleResearch,
+		onClearResearch,
+	}: {
+		researchOpen?: boolean;
+		attachedResearch?: AttachedResearchRef | null;
+		onToggleResearch?: () => void;
+		onClearResearch?: () => void;
+	} = $props();
 
 	// ─── State ─────────────────────────────────────────────────────────────────
 
@@ -323,6 +336,7 @@
 		pendingAttachments = [];
 		inputText = "";
 		cursorPos = 0;
+		onClearResearch?.();
 		if (sessionState.currentId) {
 			const key = draftKey(slugState.current ?? "standalone", sessionState.currentId);
 			persistDraft(key, "");
@@ -354,6 +368,7 @@
 				text,
 				originalText,
 				originalAttachments,
+				attachedResearch,
 				targetSession,
 				targetProject: slugState.current,
 				delivery,
@@ -364,7 +379,14 @@
 				localityLabel: formatLocalityLabel(activeLocality),
 				confirmSensitive: (ref) => confirm(`Include sensitive file @${ref} in this prompt?`, "Include file"),
 				requestReview: requestSecretReview,
-				getCurrentSnapshot: () => ({ sessionId: sessionState.currentId, project: slugState.current, text: inputText, attachments: pendingAttachments }),
+				getCurrentSnapshot: () => ({
+					sessionId: sessionState.currentId,
+					project: slugState.current,
+					text: inputText,
+					attachments: pendingAttachments,
+					researchId: attachedResearch?.searchId ?? null,
+					researchSourceIndices: attachedResearch?.sourceIndices ?? [],
+				}),
 				isDestroyed: () => destroyed,
 				clearInputSyncTimer,
 				onWarn: (msg) => showToast(msg, { variant: "warn" }),
@@ -664,7 +686,7 @@
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div
 			id="input-row"
-			class="flex flex-col border rounded-3xl py-1.5 px-1.5 transition-[border-color,box-shadow,background-color] duration-200 max-md:rounded-[20px] focus-within:border-text-dimmer focus-within:shadow-[0_0_0_1px_var(--color-border)] {isDragOver ? 'border-accent bg-accent-bg/20' : 'border-border bg-input-bg'}"
+			class="glass-bar flex flex-col border rounded-[24px] py-1.5 px-1.5 transition-[border-color,box-shadow,background-color] duration-200 max-md:rounded-[22px] focus-within:border-accent/50 {isDragOver ? 'border-accent bg-accent-bg/20' : ''}"
 			ondragenter={handleDragEnter}
 			ondragover={handleDragOver}
 			ondragleave={handleDragLeave}
@@ -674,7 +696,7 @@
 				<textarea
 					id="input"
 					rows="1"
-					placeholder="Message OpenCode&hellip;"
+					placeholder="Message coding agent&hellip;"
 					autocomplete="off"
 					enterkeyhint={isCoarsePointer ? "enter" : "send"}
 					class="flex-1 min-w-0 bg-transparent border-none text-text text-[16px] md:text-[14px] font-sans leading-[1.4] pt-2 pb-1 px-2.5 resize-none outline-none min-h-6 max-h-[120px] overflow-y-auto placeholder:text-text-muted"
@@ -688,6 +710,29 @@
 				></textarea>
 			</div>
 
+			{#if attachedResearch && attachedResearch.sourceIndices.length > 0}
+				<div
+					data-testid="attached-research-chip"
+					class="flex flex-wrap items-center gap-1.5 px-2 pb-1.5"
+				>
+					<span class="inline-flex items-center gap-1.5 rounded-full border border-accent/35 bg-accent-bg px-2.5 py-1 text-xs font-medium text-text">
+						<Icon name="shield-check" size={13} class="text-success shrink-0" />
+						<span>
+							{`Research (${attachedResearch.sourceIndices.length} ${attachedResearch.sourceIndices.length === 1 ? "source" : "sources"})`}
+						</span>
+						<button
+							type="button"
+							data-testid="remove-research-chip-btn"
+							aria-label="Remove attached research"
+							class="inline-flex h-6 w-6 items-center justify-center rounded-full text-text-muted hover:bg-bg-alt hover:text-text cursor-pointer touch-manipulation"
+							onclick={() => onClearResearch?.()}
+						>
+							<Icon name="x" size={12} />
+						</button>
+					</span>
+				</div>
+			{/if}
+
 			<ComposerAttachments
 				attachments={pendingAttachments}
 				{attachmentsLoading}
@@ -700,6 +745,8 @@
 			<ComposerToolbar
 				{attachMenuOpen}
 				hasAttachments={pendingAttachments.length > 0}
+				{researchOpen}
+				hasAttachedResearch={Boolean(attachedResearch && attachedResearch.sourceIndices.length > 0)}
 				{preparingSend}
 				{attachmentsLoading}
 				{canSend}
@@ -708,6 +755,7 @@
 				onAttachCamera={() => { attachMenuOpen = false; openFilePicker({ accept: "image/*", capture: "environment" }, processSelectedFiles); }}
 				onAttachPhotos={() => { attachMenuOpen = false; openFilePicker({ accept: "image/*", multiple: true }, processSelectedFiles); }}
 				onAttachFiles={() => { attachMenuOpen = false; openFilePicker({ multiple: true }, processSelectedFiles); }}
+				{onToggleResearch}
 				onDictationActivity={(active) => { dictationActive = active; }}
 				onDictationTranscript={handleDictationTranscript}
 				onQueueClick={() => sendMessage("queue")}

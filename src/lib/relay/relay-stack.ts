@@ -15,6 +15,7 @@ import { ServiceRegistry } from "../daemon/service-registry.js";
 import { formatErrorDetail } from "../errors.js";
 import { OpenCodeClient } from "../instance/opencode-client.js";
 import { createLogger, type Logger } from "../logger.js";
+import type { MullvadSearchService } from "../privacy/mullvad-search.js";
 import { isAllowedWsOrigin } from "../server/origin.js";
 import type { PushNotificationManager } from "../server/push.js";
 import { RelayServer } from "../server/server.js";
@@ -79,6 +80,8 @@ export interface RelayStackConfig {
 	log?: Logger;
 	/** Optional pre-initialized push notification manager */
 	pushManager?: PushNotificationManager;
+	/** Optional shared Mullvad private research service */
+	mullvadSearch?: MullvadSearchService;
 	/** Config directory for cache storage (default: projectDir/.conduit) */
 	configDir?: string;
 	/**
@@ -335,6 +338,9 @@ export async function createProjectRelay(
 			registry,
 			pollerManager,
 			ptyDeps,
+			...(config.mullvadSearch != null && {
+				mullvadSearch: config.mullvadSearch,
+			}),
 		});
 
 		// ── SSE consumer ────────────────────────────────────────────────────────
@@ -650,6 +656,9 @@ export async function createRelayStack(
 				getProjects: getProjectList,
 				addProject: addProjectRelay,
 				...(pushMgr != null && { pushManager: pushMgr }),
+				...(config.mullvadSearch != null && {
+					mullvadSearch: config.mullvadSearch,
+				}),
 				...(config.configDir != null && { configDir: config.configDir }),
 			});
 
@@ -685,6 +694,9 @@ export async function createRelayStack(
 		getProjects: getProjectList,
 		addProject: addProjectRelay,
 		...(pushMgr != null && { pushManager: pushMgr }),
+		...(config.mullvadSearch != null && {
+			mullvadSearch: config.mullvadSearch,
+		}),
 		...(config.configDir != null && { configDir: config.configDir }),
 		...(config.pollerGatingConfig != null && {
 			pollerGatingConfig: config.pollerGatingConfig,

@@ -137,7 +137,7 @@ function normalizeForRead(chat: ChatConversation): ChatConversation {
 				...chat.turn,
 				status: "failed",
 				error:
-					"Conduit restarted before this reply finished. Retry to generate a new reply.",
+					"Private Conduit restarted before this reply finished. Retry to generate a new reply.",
 			},
 		};
 	}

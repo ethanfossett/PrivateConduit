@@ -21,6 +21,8 @@
 	let {
 		attachMenuOpen,
 		hasAttachments,
+		researchOpen = false,
+		hasAttachedResearch = false,
 		preparingSend,
 		attachmentsLoading,
 		canSend,
@@ -29,6 +31,7 @@
 		onAttachCamera,
 		onAttachPhotos,
 		onAttachFiles,
+		onToggleResearch,
 		onDictationActivity,
 		onDictationTranscript,
 		onQueueClick,
@@ -37,6 +40,8 @@
 	}: {
 		attachMenuOpen: boolean;
 		hasAttachments: boolean;
+		researchOpen?: boolean;
+		hasAttachedResearch?: boolean;
 		preparingSend: boolean;
 		attachmentsLoading: boolean;
 		canSend: boolean;
@@ -45,6 +50,7 @@
 		onAttachCamera: () => void;
 		onAttachPhotos: () => void;
 		onAttachFiles: () => void;
+		onToggleResearch?: () => void;
 		onDictationActivity: (active: boolean) => void;
 		onDictationTranscript: (
 			capturedSessionId: string,
@@ -72,6 +78,13 @@
 			skillId: skill.id,
 			sessionId: sessionState.currentId ?? undefined,
 		});
+	}
+	function handleResearchClick() {
+		if (onToggleResearch) {
+			onToggleResearch();
+		} else {
+			window.dispatchEvent(new CustomEvent("research:toggle"));
+		}
 	}
 </script>
 
@@ -118,6 +131,20 @@
 			<Icon name="shield" size={13} class="shrink-0" />
 			<span>{isReadOnly ? "Read-Only" : "Plan"}</span>
 		</button>
+
+		<!-- Private Research (Mullvad-backed) trigger -->
+		<button
+			id="code-research-btn"
+			data-testid="code-research-btn"
+			type="button"
+			aria-pressed={researchOpen || hasAttachedResearch}
+			title="Private web research through Mullvad VPN"
+			class="inline-flex items-center gap-1 h-8 max-md:min-h-[44px] max-md:min-w-[44px] px-2 rounded-[10px] border text-xs font-brand cursor-pointer transition-colors duration-150 touch-manipulation {researchOpen || hasAttachedResearch ? 'border-accent/50 bg-accent-bg text-accent font-medium' : 'border-transparent bg-transparent text-text-muted hover:bg-bg-alt hover:text-text-secondary'}"
+			onclick={handleResearchClick}
+		>
+			<Icon name={hasAttachedResearch ? "shield-check" : "search"} size={13} class="shrink-0" />
+			<span>Research</span>
+		</button>
 	</div>
 
 	<div
@@ -152,7 +179,7 @@
 		<button
 			id="send"
 			type="button"
-			class="send-btn shrink-0 w-8 h-8 max-md:min-h-[44px] max-md:min-w-[44px] rounded-[10px] border-none bg-brand-a text-white cursor-pointer flex items-center justify-center transition-[background,opacity] duration-150 touch-manipulation hover:not-disabled:opacity-90 disabled:opacity-25 disabled:cursor-default active:not-disabled:opacity-70"
+			class="send-btn shrink-0 w-8 h-8 max-md:min-h-[44px] max-md:min-w-[44px] rounded-full border-none bg-accent text-[var(--color-accent-fg)] cursor-pointer flex items-center justify-center transition-[background,opacity,transform] duration-150 touch-manipulation hover:not-disabled:bg-accent-hover disabled:opacity-25 disabled:cursor-default active:not-disabled:scale-95"
 			disabled={!canSend}
 			title={isProcessing() ? "Send now — interrupts the running turn" : "Send message"}
 			onclick={onSendClick}
