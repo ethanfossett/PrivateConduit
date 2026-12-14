@@ -2,9 +2,11 @@ import type { IncomingMessage } from "node:http";
 import { describe, expect, it } from "vitest";
 import {
 	expectedRequestOrigin,
+	isAllowedHostHeader,
 	isAllowedWsOrigin,
 	isHttpsRequest,
 	isLoopbackAddress,
+	isProxyTrusted,
 	isSameOriginHeader,
 } from "../../../src/lib/server/origin.js";
 
@@ -28,7 +30,7 @@ describe("origin & proxy-trust helpers", () => {
 		expect(isLoopbackAddress(undefined)).toBe(false);
 	});
 
-	it("trusts X-Forwarded-Proto and X-Forwarded-Host only from loopback peers", () => {
+	it("ignores X-Forwarded-Proto and X-Forwarded-Host from loopback unless trustProxy / CONDUIT_TRUST_PROXY=1 is enabled", () => {
 		const proxied = fakeReq(
 			{
 				host: "127.0.0.1:2646",
@@ -37,12 +39,42 @@ describe("origin & proxy-trust helpers", () => {
 			},
 			"127.0.0.1",
 		);
-		expect(isHttpsRequest(proxied, false)).toBe(true);
-		expect(expectedRequestOrigin(proxied, false)).toBe(
+
+		// Default (no proxy trust): X-Forwarded-* headers are ignored even from loopback
+		expect(isProxyTrusted(proxied, { env: {} })).toBe(false);
+		expect(isHttpsRequest(proxied, false, { env: {} })).toBe(false);
+		expect(
+			expectedRequestOrigin(proxied, false, {
+				env: {},
+				allowedHosts: ["node.tailnet.ts.net"],
+			}),
+		).toBe("http://127.0.0.1:2646");
+
+		// Explicit trustProxy + allowlisted Tailnet host: trusted
+		const trustedOpts = {
+			trustProxy: true,
+			allowedHosts: ["node.tailnet.ts.net"],
+			env: {},
+		};
+		expect(isProxyTrusted(proxied, trustedOpts)).toBe(true);
+		expect(isHttpsRequest(proxied, false, trustedOpts)).toBe(true);
+		expect(expectedRequestOrigin(proxied, false, trustedOpts)).toBe(
 			"https://node.tailnet.ts.net:8457",
 		);
 
-		// Non-loopback peer spoofing forwarded headers must be ignored
+		// Env-based CONDUIT_TRUST_PROXY=1 + CONDUIT_ALLOWED_HOSTS works identically
+		const envOpts = {
+			env: {
+				CONDUIT_TRUST_PROXY: "1",
+				CONDUIT_ALLOWED_HOSTS: "node.tailnet.ts.net",
+			},
+		};
+		expect(isHttpsRequest(proxied, false, envOpts)).toBe(true);
+		expect(expectedRequestOrigin(proxied, false, envOpts)).toBe(
+			"https://node.tailnet.ts.net:8457",
+		);
+
+		// Non-loopback peer spoofing forwarded headers must be ignored even when trustProxy=true
 		const spoofed = fakeReq(
 			{
 				host: "192.168.1.10:2646",
@@ -51,10 +83,44 @@ describe("origin & proxy-trust helpers", () => {
 			},
 			"192.168.1.99",
 		);
-		expect(isHttpsRequest(spoofed, false)).toBe(false);
-		expect(expectedRequestOrigin(spoofed, false)).toBe(
-			"http://192.168.1.10:2646",
-		);
+		expect(
+			isHttpsRequest(spoofed, false, {
+				trustProxy: true,
+				allowedHosts: ["192.168.1.10"],
+				env: {},
+			}),
+		).toBe(false);
+		expect(
+			expectedRequestOrigin(spoofed, false, {
+				trustProxy: true,
+				allowedHosts: ["192.168.1.10"],
+				env: {},
+			}),
+		).toBe("http://192.168.1.10:2646");
+	});
+
+	it("enforces strict Host allowlist to prevent DNS rebinding", () => {
+		expect(isAllowedHostHeader("localhost", { env: {} })).toBe(true);
+		expect(isAllowedHostHeader("127.0.0.1", { env: {} })).toBe(true);
+		expect(isAllowedHostHeader("[::1]", { env: {} })).toBe(true);
+		expect(isAllowedHostHeader("evil.example", { env: {} })).toBe(false);
+		expect(isAllowedHostHeader("rebind.attacker.com", { env: {} })).toBe(false);
+
+		// DNS rebinding attempt: attacker domain resolves to 127.0.0.1 and matches Origin
+		const rebindingReq = fakeReq({
+			host: "evil.example:2646",
+			origin: "http://evil.example:2646",
+			"sec-fetch-site": "same-origin",
+		});
+		expect(expectedRequestOrigin(rebindingReq, false, { env: {} })).toBeNull();
+		expect(isSameOriginHeader(rebindingReq, false, { env: {} })).toBe(false);
+		expect(isAllowedWsOrigin(rebindingReq, false, { env: {} })).toBe(false);
+
+		// Wildcard allowlist entry matches subdomain only, never bare domain or unrelated host
+		const wildcardOpts = { env: { CONDUIT_ALLOWED_HOSTS: "*.my-tail.ts.net" } };
+		expect(isAllowedHostHeader("box.my-tail.ts.net", wildcardOpts)).toBe(true);
+		expect(isAllowedHostHeader("my-tail.ts.net", wildcardOpts)).toBe(false);
+		expect(isAllowedHostHeader("evil.example", wildcardOpts)).toBe(false);
 	});
 
 	it("validates exact Origin matching including scheme and port", () => {
@@ -84,7 +150,12 @@ describe("origin & proxy-trust helpers", () => {
 	});
 
 	it("enforces CSWSH WebSocket origin checks across direct and Tailscale Serve requests", () => {
-		// Same-origin Tailscale Serve WS upgrade allowed
+		const trustedOpts = {
+			trustProxy: true,
+			allowedHosts: ["node.tailnet.ts.net"],
+			env: {},
+		};
+		// Same-origin Tailscale Serve WS upgrade allowed when proxy trust & host allowlist configured
 		expect(
 			isAllowedWsOrigin(
 				fakeReq({
@@ -95,6 +166,7 @@ describe("origin & proxy-trust helpers", () => {
 					"sec-fetch-site": "same-origin",
 				}),
 				false,
+				trustedOpts,
 			),
 		).toBe(true);
 

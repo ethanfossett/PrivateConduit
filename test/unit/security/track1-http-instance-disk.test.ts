@@ -327,24 +327,44 @@ describe("Track 1 Security — Instance Management Hardening", () => {
 			).toThrow(/LD_PRELOAD/);
 		});
 
-		it("scrubs Conduit/Chat/Push secrets from base spawn env", () => {
+		it("forwards only allowlisted base env vars and strips secrets/arbitrary host vars", () => {
 			const scrubbed = buildScrubbedSpawnEnv(
 				{
 					PATH: "/usr/bin",
+					HOME: "/home/tester",
+					USER: "tester",
+					LANG: "en_US.UTF-8",
+					LC_ALL: "C.UTF-8",
+					TERM: "xterm-256color",
+					TMPDIR: "/tmp",
+					SSL_CERT_FILE: "/etc/ssl/certs/ca-certificates.crt",
+					CONDUIT_SANDBOX: "bwrap",
 					CONDUIT_PIN: "123456",
 					CONDUIT_PIN_HASH: "scrypt$abc",
 					CONDUIT_CHAT_API_KEY: "chat-secret",
 					NODECODE_API_KEY: "nodecode-secret",
 					VAPID_PRIVATE_KEY: "vapid-secret",
 					PRIVATECONDUIT_TOKEN: "pc-secret",
-					SAFE_VAR: "keep-me",
+					AWS_SECRET_ACCESS_KEY: "aws-secret",
+					ARBITRARY_HOST_VAR: "should-not-leak",
 				},
 				{ CUSTOM_KEY: "custom-val" },
 			);
 
 			expect(scrubbed["PATH"]).toBe("/usr/bin");
-			expect(scrubbed["SAFE_VAR"]).toBe("keep-me");
+			expect(scrubbed["HOME"]).toBe("/home/tester");
+			expect(scrubbed["USER"]).toBe("tester");
+			expect(scrubbed["LANG"]).toBe("en_US.UTF-8");
+			expect(scrubbed["LC_ALL"]).toBe("C.UTF-8");
+			expect(scrubbed["TERM"]).toBe("xterm-256color");
+			expect(scrubbed["TMPDIR"]).toBe("/tmp");
+			expect(scrubbed["SSL_CERT_FILE"]).toBe(
+				"/etc/ssl/certs/ca-certificates.crt",
+			);
+			expect(scrubbed["CONDUIT_SANDBOX"]).toBe("bwrap");
 			expect(scrubbed["CUSTOM_KEY"]).toBe("custom-val");
+			expect(scrubbed["ARBITRARY_HOST_VAR"]).toBeUndefined();
+			expect(scrubbed["AWS_SECRET_ACCESS_KEY"]).toBeUndefined();
 			expect(scrubbed["CONDUIT_PIN"]).toBeUndefined();
 			expect(scrubbed["CONDUIT_PIN_HASH"]).toBeUndefined();
 			expect(scrubbed["CONDUIT_CHAT_API_KEY"]).toBeUndefined();

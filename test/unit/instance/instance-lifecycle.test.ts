@@ -108,13 +108,20 @@ describe("instance lifecycle integration", () => {
 	});
 
 	it("addProject assigns instanceId from available instances", async () => {
-		const daemon = new Daemon({
-			port: 0,
-			configDir: tmpDir,
-			opencodeUrl: "http://localhost:4096",
-		});
-		const project = await daemon.addProject("/tmp/lifecycle-test");
-		expect(project.instanceId).toBe("default");
+		const prevRoots = process.env["CONDUIT_ALLOWED_ROOTS"];
+		process.env["CONDUIT_ALLOWED_ROOTS"] = "/tmp";
+		try {
+			const daemon = new Daemon({
+				port: 0,
+				configDir: tmpDir,
+				opencodeUrl: "http://localhost:4096",
+			});
+			const project = await daemon.addProject("/tmp/lifecycle-test");
+			expect(project.instanceId).toBe("default");
+		} finally {
+			if (prevRoots === undefined) delete process.env["CONDUIT_ALLOWED_ROOTS"];
+			else process.env["CONDUIT_ALLOWED_ROOTS"] = prevRoots;
+		}
 	});
 
 	// ─── IPC round-trip tests ─────────────────────────────────────────────────

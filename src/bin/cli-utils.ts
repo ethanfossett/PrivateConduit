@@ -369,7 +369,7 @@ export async function sendIPCCommand(
 			msg,
 		});
 		try {
-			appendFileSync(logPath, `${entry}\n`);
+			appendFileSync(logPath, `${entry}\n`, { mode: 0o600 });
 		} catch {
 			// Best-effort — don't crash if log write fails
 		}

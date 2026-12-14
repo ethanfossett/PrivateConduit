@@ -21,8 +21,12 @@ const DANGEROUS_ENV_PREFIXES: readonly string[] = [
 	"LD_",
 	"DYLD_",
 	"OPENCODE_CONFIG",
+	"OPENCODE_SERVER_",
 	"SSL_CERT_",
 	"CONDUIT_",
+	"GIT_",
+	"XDG_",
+	"OPENSSL_",
 ];
 
 const DANGEROUS_ENV_KEYS = new Set<string>([
@@ -70,16 +74,20 @@ const CLOUD_METADATA_HOSTS = new Set<string>([
 	"::ffff:a9fe:aa02",
 ]);
 
-const SCRUBBED_BASE_ENV_KEYS = new Set<string>([
-	"CONDUIT_PIN",
-	"CONDUIT_PIN_HASH",
-	"NODECODE_API_KEY",
+const ALLOWED_BASE_ENV_KEYS = new Set<string>([
+	"PATH",
+	"HOME",
+	"USER",
+	"LANG",
+	"TERM",
+	"TMPDIR",
+	"CONDUIT_SANDBOX",
 ]);
 
-const SCRUBBED_BASE_ENV_PREFIXES: readonly string[] = [
-	"CONDUIT_CHAT_",
-	"VAPID_",
-	"PRIVATECONDUIT_",
+const ALLOWED_BASE_ENV_PREFIXES: readonly string[] = [
+	"LC_",
+	"SSL_CERT_",
+	"CONDUIT_SANDBOX_",
 ];
 
 /**
@@ -233,8 +241,8 @@ export function sanitizeInstanceForClient(
 
 /**
  * Build a scrubbed environment for spawning managed OpenCode instances,
- * stripping Conduit/Chat/Push secrets from the base process env before
- * merging instance-specific env overrides.
+ * forwarding only an explicit safe allowlist from the host process env
+ * before merging validated instance-specific env overrides.
  */
 export function buildScrubbedSpawnEnv(
 	baseEnv: NodeJS.ProcessEnv = process.env,
@@ -245,12 +253,11 @@ export function buildScrubbedSpawnEnv(
 		if (value === undefined) continue;
 		const upper = key.toUpperCase();
 		if (
-			SCRUBBED_BASE_ENV_KEYS.has(upper) ||
-			SCRUBBED_BASE_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix))
+			ALLOWED_BASE_ENV_KEYS.has(upper) ||
+			ALLOWED_BASE_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix))
 		) {
-			continue;
+			scrubbed[key] = value;
 		}
-		scrubbed[key] = value;
 	}
 	if (instanceEnv) {
 		Object.assign(scrubbed, instanceEnv);

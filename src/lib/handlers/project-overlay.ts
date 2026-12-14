@@ -4,7 +4,7 @@
 // Keeping them in a dedicated file means earlier values still persist and we
 // never rewrite (or strip comments from) the user's own opencode.json/jsonc.
 
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Logger } from "../logger.js";
 
@@ -41,7 +41,11 @@ export async function mergeProjectOverlay(
 		// Fresh overlay.
 	}
 	const merged = deepMerge(existing, patch);
-	await mkdir(dir, { recursive: true });
-	await writeFile(file, `${JSON.stringify(merged, null, 2)}\n`);
+	await mkdir(dir, { recursive: true, mode: 0o700 });
+	await writeFile(file, `${JSON.stringify(merged, null, 2)}\n`, {
+		encoding: "utf-8",
+		mode: 0o600,
+	});
+	await chmod(file, 0o600).catch(() => undefined);
 	log?.info(`[overlay] merged project config into ${file}`);
 }

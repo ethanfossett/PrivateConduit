@@ -12,6 +12,7 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
+import https from "node:https";
 import { createRequire } from "node:module";
 import { isIP } from "node:net";
 import { join } from "node:path";
@@ -19,6 +20,15 @@ import { setTimeout as wait } from "node:timers/promises";
 
 import { DEFAULT_CONFIG_DIR } from "../env.js";
 import { createLogger } from "../logger.js";
+import { NOTIFICATION_HISTORY_TTL_MS } from "../notification-content.js";
+
+export { NOTIFICATION_HISTORY_TTL_MS };
+
+/** Maximum allowed length for a Web Push subscription endpoint URL. */
+export const MAX_PUSH_ENDPOINT_LENGTH = 2048;
+
+/** Maximum number of stored Web Push subscriptions (LRU eviction beyond cap). */
+export const MAX_PUSH_SUBSCRIPTIONS = 32;
 
 // ─── Push Endpoint SSRF Validation ────────────────────────────────────────────
 
@@ -29,6 +39,10 @@ export type DnsLookupFn = (
 
 export type PushEndpointValidationResult =
 	| { ok: true }
+	| { ok: false; reason: string };
+
+export type ResolvedPushEndpointResult =
+	| { ok: true; hostname: string; address: string; family: 4 | 6 }
 	| { ok: false; reason: string };
 
 function isPrivateOrReservedIpv4Octets(
@@ -53,7 +67,7 @@ function isPrivateOrReservedIpv4Octets(
 function expandIpv6(addr: string): number[] | null {
 	let normalized = addr.toLowerCase();
 
-	// Handle dotted-quad IPv4 suffix (e.g. ::ffff:127.0.0.1)
+	// Handle dotted-quad IPv4 suffix (e.g. ::ffff:127.0.0.1 or 64:ff9b::127.0.0.1)
 	const lastColon = normalized.lastIndexOf(":");
 	if (lastColon !== -1 && normalized.slice(lastColon + 1).includes(".")) {
 		const ipv4Part = normalized.slice(lastColon + 1);
@@ -104,7 +118,8 @@ function expandIpv6(addr: string): number[] | null {
 
 /**
  * Returns true if `ip` is a private, loopback, link-local, multicast,
- * CGNAT, or otherwise reserved IPv4 or IPv6 address (including IPv4-mapped IPv6).
+ * CGNAT, IPv6 transition (NAT64/6to4/Teredo), or otherwise reserved IPv4/IPv6
+ * address (including IPv4-mapped IPv6).
  */
 export function isPrivateOrReservedIp(ip: string): boolean {
 	const raw = ip.trim().toLowerCase();
@@ -133,7 +148,8 @@ export function isPrivateOrReservedIp(ip: string): boolean {
 	if (family === 6) {
 		const groups = expandIpv6(clean);
 		const g0 = groups?.[0];
-		if (!groups || g0 === undefined) return true;
+		const g1 = groups?.[1];
+		if (!groups || g0 === undefined || g1 === undefined) return true;
 		// :: (unspecified)
 		if (groups.every((g) => g === 0)) return true;
 		// ::1 (loopback)
@@ -146,6 +162,12 @@ export function isPrivateOrReservedIp(ip: string): boolean {
 		if ((g0 & 0xffc0) === 0xfe80) return true;
 		// ff00::/8 (multicast)
 		if ((g0 & 0xff00) === 0xff00) return true;
+		// 64:ff9b::/96 & 64:ff9b:1::/48 (NAT64)
+		if (g0 === 0x0064 && g1 === 0xff9b) return true;
+		// 2002::/16 (6to4)
+		if (g0 === 0x2002) return true;
+		// 2001:0000::/32 (Teredo)
+		if (g0 === 0x2001 && g1 === 0x0000) return true;
 		// ::ffff:0:0/96 (IPv4-mapped IPv6)
 		const hi = groups[6];
 		const lo = groups[7];
@@ -173,16 +195,28 @@ export function isPrivateOrReservedIp(ip: string): boolean {
 }
 
 /**
- * Validate a Web Push subscription endpoint against SSRF attacks.
- * Requires https:, rejects credentials, local/internal hostnames, private/reserved
- * IP literals, and fails closed if DNS resolution fails or returns ANY private IP.
+ * Resolve and validate a Web Push subscription endpoint against SSRF attacks.
+ * Enforces:
+ * - length <= 2048
+ * - `https:` scheme and port `443` (default or explicit)
+ * - no embedded credentials
+ * - no local/internal hostnames or private/reserved IPs (including NAT64/6to4/Teredo)
+ * - fails closed if DNS resolution fails or returns ANY private/reserved IP
+ * Returns the validated `{ hostname, address, family }` for IP-pinned outbound TLS delivery.
  */
-export async function validatePushEndpoint(
+export async function resolveAndValidatePushEndpoint(
 	endpoint: string,
 	lookupFn: DnsLookupFn = dnsLookup,
-): Promise<PushEndpointValidationResult> {
+): Promise<ResolvedPushEndpointResult> {
 	if (typeof endpoint !== "string" || endpoint.trim().length === 0) {
 		return { ok: false, reason: "Missing push endpoint" };
+	}
+
+	if (endpoint.length > MAX_PUSH_ENDPOINT_LENGTH) {
+		return {
+			ok: false,
+			reason: `Push endpoint exceeds maximum length of ${MAX_PUSH_ENDPOINT_LENGTH} characters`,
+		};
 	}
 
 	let parsed: URL;
@@ -194,6 +228,11 @@ export async function validatePushEndpoint(
 
 	if (parsed.protocol !== "https:") {
 		return { ok: false, reason: "Push endpoint must use https:" };
+	}
+
+	// Restrict Web Push delivery strictly to HTTPS port 443 (WHATWG URL normalizes :443 to "")
+	if (parsed.port !== "" && parsed.port !== "443") {
+		return { ok: false, reason: "Push endpoint must use port 443" };
 	}
 
 	if (parsed.username || parsed.password) {
@@ -226,14 +265,15 @@ export async function validatePushEndpoint(
 		};
 	}
 
-	if (isIP(host) !== 0) {
+	const ipFamily = isIP(host);
+	if (ipFamily === 4 || ipFamily === 6) {
 		if (isPrivateOrReservedIp(host)) {
 			return {
 				ok: false,
 				reason: "Private or reserved IP push endpoints are not allowed",
 			};
 		}
-		return { ok: true };
+		return { ok: true, hostname: normHost, address: host, family: ipFamily };
 	}
 
 	let records: Array<{ address: string; family: number }>;
@@ -253,10 +293,12 @@ export async function validatePushEndpoint(
 		};
 	}
 
+	let firstValid: { address: string; family: 4 | 6 } | null = null;
 	for (const record of records) {
+		const fam = record?.address ? isIP(record.address) : 0;
 		if (
 			!record?.address ||
-			isIP(record.address) === 0 ||
+			(fam !== 4 && fam !== 6) ||
 			isPrivateOrReservedIp(record.address)
 		) {
 			return {
@@ -264,9 +306,81 @@ export async function validatePushEndpoint(
 				reason: "Push endpoint resolves to a private or reserved IP address",
 			};
 		}
+		if (!firstValid) {
+			firstValid = { address: record.address, family: fam };
+		}
 	}
 
-	return { ok: true };
+	if (!firstValid) {
+		return {
+			ok: false,
+			reason: "Push endpoint hostname returned no valid addresses",
+		};
+	}
+
+	return {
+		ok: true,
+		hostname: normHost,
+		address: firstValid.address,
+		family: firstValid.family,
+	};
+}
+
+/**
+ * Validate a Web Push subscription endpoint against SSRF attacks.
+ * Requires https: on port 443, length <= 2048, rejects credentials,
+ * local/internal hostnames, private/reserved IP literals, and fails closed if
+ * DNS resolution fails or returns ANY private IP.
+ */
+export async function validatePushEndpoint(
+	endpoint: string,
+	lookupFn: DnsLookupFn = dnsLookup,
+): Promise<PushEndpointValidationResult> {
+	const resolved = await resolveAndValidatePushEndpoint(endpoint, lookupFn);
+	return resolved.ok ? { ok: true } : resolved;
+}
+
+/**
+ * Create a single-use `https.Agent` whose `lookup` callback pins outbound TLS
+ * connections to the already-validated `(pinnedAddress, pinnedFamily)` for
+ * `expectedHostname`, preventing DNS-rebinding TOCTOU between validation and
+ * `web-push.sendNotification()`.
+ */
+export function createPinnedHttpsAgent(
+	expectedHostname: string,
+	pinnedAddress: string,
+	pinnedFamily: 4 | 6,
+): https.Agent {
+	const normalizedExpected = expectedHostname.toLowerCase().replace(/\.$/, "");
+	return new https.Agent({
+		keepAlive: false,
+		lookup: (hostname, options, callback) => {
+			const cb = typeof options === "function" ? options : callback;
+			const opts =
+				typeof options === "object" && options !== null ? options : {};
+			const reqHost = hostname.toLowerCase().replace(/\.$/, "");
+			if (reqHost !== normalizedExpected) {
+				cb(
+					new Error(
+						`Blocked unexpected push DNS lookup for "${hostname}" (expected "${expectedHostname}")`,
+					),
+					"",
+					4,
+				);
+				return;
+			}
+			if ("all" in opts && opts.all) {
+				(
+					cb as unknown as (
+						err: NodeJS.ErrnoException | null,
+						addresses: Array<{ address: string; family: number }>,
+					) => void
+				)(null, [{ address: pinnedAddress, family: pinnedFamily }]);
+			} else {
+				cb(null, pinnedAddress, pinnedFamily);
+			}
+		},
+	});
 }
 
 // web-push is CJS-only — use createRequire (same pattern as ws in ws-handler.ts)
@@ -281,7 +395,12 @@ export interface WebPushModule {
 	sendNotification(
 		subscription: PushSubscriptionData,
 		payload: string,
-		options?: { TTL?: number; timeout?: number; vapidDetails?: VapidDetails },
+		options?: {
+			TTL?: number;
+			timeout?: number;
+			vapidDetails?: VapidDetails;
+			agent?: https.Agent;
+		},
 	): Promise<{ statusCode: number }>;
 }
 
@@ -315,6 +434,12 @@ export interface PushManagerOptions {
 	validateEndpoint?: (
 		endpoint: string,
 	) => Promise<PushEndpointValidationResult>;
+	/** Maximum number of stored subscriptions (default: 32, LRU eviction). */
+	maxSubscriptions?: number;
+	/** Notification history retention TTL in ms (default: 14 days). */
+	historyTtlMs?: number;
+	/** Injectable clock for testing. */
+	now?: () => number;
 }
 
 export interface PushPayload {
@@ -346,6 +471,9 @@ export class PushNotificationManager {
 	private readonly customValidateEndpoint:
 		| ((endpoint: string) => Promise<PushEndpointValidationResult>)
 		| undefined;
+	private readonly maxSubscriptions: number;
+	private readonly historyTtlMs: number;
+	private readonly now: () => number;
 	private vapidKeys: { publicKey: string; privateKey: string } | null = null;
 	private subscriptions = new Map<string, PushSubscriptionData>();
 	private history: NotificationEntry[] = [];
@@ -356,6 +484,12 @@ export class PushNotificationManager {
 		this.webpush = options?._webpush ?? defaultWebpush;
 		this.dnsLookupFn = options?.dnsLookup;
 		this.customValidateEndpoint = options?.validateEndpoint;
+		this.maxSubscriptions = Math.max(
+			1,
+			options?.maxSubscriptions ?? MAX_PUSH_SUBSCRIPTIONS,
+		);
+		this.historyTtlMs = options?.historyTtlMs ?? NOTIFICATION_HISTORY_TTL_MS;
+		this.now = options?.now ?? Date.now;
 	}
 
 	/** Validate a push subscription endpoint using this manager's SSRF validator. */
@@ -368,6 +502,30 @@ export class PushNotificationManager {
 		return validatePushEndpoint(endpoint, this.dnsLookupFn);
 	}
 
+	private async resolveValidatedEndpoint(
+		endpoint: string,
+	): Promise<
+		{ ok: true; agent?: https.Agent } | { ok: false; reason: string }
+	> {
+		if (this.customValidateEndpoint) {
+			const res = await this.customValidateEndpoint(endpoint);
+			return res.ok ? { ok: true } : res;
+		}
+		const resolved = await resolveAndValidatePushEndpoint(
+			endpoint,
+			this.dnsLookupFn,
+		);
+		if (!resolved.ok) return resolved;
+		return {
+			ok: true,
+			agent: createPinnedHttpsAgent(
+				resolved.hostname,
+				resolved.address,
+				resolved.family,
+			),
+		};
+	}
+
 	// ─── Init: generate or load VAPID keys, restore subscriptions ──────
 
 	/** Generate or load VAPID keys, restore persisted subscriptions. Returns public key for frontend. */
@@ -378,7 +536,16 @@ export class PushNotificationManager {
 			const saved: unknown = JSON.parse(
 				readFileSync(join(this.configDir, "notification-history.json"), "utf8"),
 			);
-			if (Array.isArray(saved)) this.history = saved.slice(0, 100);
+			if (Array.isArray(saved)) {
+				this.history = saved.slice(0, 100);
+				if (this.pruneExpiredHistory()) {
+					try {
+						this.persistNotificationHistory();
+					} catch {
+						this.log.warn("Could not save pruned notification history");
+					}
+				}
+			}
 		} catch (err) {
 			if ((err as NodeJS.ErrnoException).code !== "ENOENT")
 				this.log.warn("Could not load notification history");
@@ -393,10 +560,24 @@ export class PushNotificationManager {
 
 	// ─── Subscription management ────────────────────────────────────────
 
-	/** Register a push subscription from a browser. */
+	/** Register a push subscription from a browser (LRU-evicting above maxSubscriptions). */
 	addSubscription(clientId: string, subscription: PushSubscriptionData): void {
-		if (!subscription?.endpoint) return;
+		if (
+			!subscription?.endpoint ||
+			subscription.endpoint.length > MAX_PUSH_ENDPOINT_LENGTH
+		) {
+			return;
+		}
+		// Refresh LRU recency by deleting before re-inserting
+		if (this.subscriptions.has(clientId)) {
+			this.subscriptions.delete(clientId);
+		}
 		this.subscriptions.set(clientId, subscription);
+		while (this.subscriptions.size > this.maxSubscriptions) {
+			const oldestKey = this.subscriptions.keys().next().value;
+			if (oldestKey === undefined) break;
+			this.subscriptions.delete(oldestKey);
+		}
 		this.saveSubscriptions();
 	}
 
@@ -427,7 +608,24 @@ export class PushNotificationManager {
 	}
 
 	listNotifications(): readonly NotificationEntry[] {
+		if (this.pruneExpiredHistory()) {
+			try {
+				this.persistNotificationHistory();
+			} catch {
+				this.log.warn("Could not save pruned notification history");
+			}
+		}
 		return this.history;
+	}
+
+	private pruneExpiredHistory(): boolean {
+		const cutoff = this.now() - this.historyTtlMs;
+		const before = this.history.length;
+		this.history = this.history.filter(
+			(entry) =>
+				typeof entry?.createdAt === "number" && entry.createdAt >= cutoff,
+		);
+		return this.history.length !== before;
 	}
 
 	private recordNotification(payload: PushPayload): void {
@@ -444,10 +642,11 @@ export class PushNotificationManager {
 			/^\/chat\?c=[0-9a-f-]+$/.test(payload.url)
 				? payload.url
 				: undefined;
+		this.pruneExpiredHistory();
 		this.history = [
 			{
 				id: randomUUID(),
-				createdAt: Date.now(),
+				createdAt: this.now(),
 				title: payload.title,
 				body: payload.body,
 				href: explicit ?? (project === "/" ? project : project + session),
@@ -473,6 +672,7 @@ export class PushNotificationManager {
 	}
 
 	private persistNotificationHistory(): void {
+		mkdirSync(this.configDir, { recursive: true, mode: 0o700 });
 		const destination = join(this.configDir, "notification-history.json");
 		const staging = `${destination}.${randomUUID()}.tmp`;
 		try {
@@ -502,13 +702,6 @@ export class PushNotificationManager {
 	): Promise<boolean> {
 		const sub = this.subscriptions.get(clientId);
 		if (!sub) return false;
-		const endpointCheck = await this.validateEndpoint(sub.endpoint);
-		if (!endpointCheck.ok) {
-			this.log.warn(
-				`Blocked push delivery to unsafe endpoint: ${endpointCheck.reason}`,
-			);
-			return false;
-		}
 		const json = JSON.stringify(
 			sub.showDetails === true || payload.type === "delivery_check"
 				? payload
@@ -525,11 +718,21 @@ export class PushNotificationManager {
 				: 86400;
 		for (const retry of [true, false]) {
 			if (this.subscriptions.get(clientId) !== sub) return false;
+			// Re-validate and re-pin DNS before every attempt (including retries)
+			const endpointCheck = await this.resolveValidatedEndpoint(sub.endpoint);
+			if (!endpointCheck.ok) {
+				this.log.warn(
+					`Blocked push delivery to unsafe endpoint: ${endpointCheck.reason}`,
+				);
+				return false;
+			}
+			const agent = endpointCheck.agent;
 			try {
 				await this.webpush.sendNotification(sub, json, {
 					vapidDetails,
 					TTL,
 					timeout: 10_000,
+					...(agent !== undefined && { agent }),
 				});
 				return true;
 			} catch (err: unknown) {
@@ -550,6 +753,8 @@ export class PushNotificationManager {
 					`Push gateway rejected ${payload.type ?? "notification"} (${status ?? "transport error"})`,
 				);
 				return false;
+			} finally {
+				agent?.destroy();
 			}
 		}
 		return false;
@@ -594,14 +799,21 @@ export class PushNotificationManager {
 			}
 			const subs = saved.subs;
 			if (Array.isArray(subs)) {
-				for (const entry of subs) {
-					if (entry?.clientId && entry?.endpoint) {
-						this.subscriptions.set(entry.clientId, {
-							endpoint: entry.endpoint,
-							showDetails: entry.showDetails === true,
-							keys: entry.keys,
-						});
-					}
+				const validEntries = subs.filter(
+					(entry) =>
+						typeof entry?.clientId === "string" &&
+						entry.clientId.length > 0 &&
+						typeof entry?.endpoint === "string" &&
+						entry.endpoint.length > 0 &&
+						entry.endpoint.length <= MAX_PUSH_ENDPOINT_LENGTH,
+				);
+				const capped = validEntries.slice(-this.maxSubscriptions);
+				for (const entry of capped) {
+					this.subscriptions.set(entry.clientId, {
+						endpoint: entry.endpoint,
+						showDetails: entry.showDetails === true,
+						keys: entry.keys,
+					});
 				}
 			}
 		} catch {

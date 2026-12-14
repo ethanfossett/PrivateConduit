@@ -5,6 +5,9 @@
 
 import type { RelayMessage } from "./shared-types.js";
 
+/** Maximum retention age for persisted local notification history (14 days). */
+export const NOTIFICATION_HISTORY_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+
 export interface NotificationContent {
 	title: string;
 	body: string;

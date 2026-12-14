@@ -5,6 +5,18 @@ set -euo pipefail
 # Isolates PID/UTS/IPC namespaces, clears host environment, excludes host $HOME
 # and credential directories, and mounts only the selected workspace RW plus
 # minimal read-only system paths and opt-in toolchain binds.
+#
+# Network & Loopback Isolation Guidance:
+#   - By default (CONDUIT_SANDBOX_NO_NET=0), the sandbox shares the host network
+#     namespace so package managers, git remotes, and hosted LLM APIs work. In
+#     this mode, processes inside the sandbox can reach other 127.0.0.1 loopback
+#     listeners (e.g. relay daemon, Chat OpenCode, private search, or voice
+#     workers). Ensure all sibling loopback services enforce authentication
+#     (PIN/Basic/Bearer) and do not trust X-Forwarded-For from loopback.
+#   - For untrusted repositories or strictly local/offline work, set
+#     CONDUIT_SANDBOX_NO_NET=1 to enable --unshare-net; only the OpenCode server
+#     port is bridged out to 127.0.0.1 via a private mode-0600 socat Unix socket,
+#     preventing sandboxed code from reaching any other loopback or LAN service.
 
 dry_run="${CONDUIT_SANDBOX_DRY_RUN:-0}"
 positional_workspace=""
@@ -66,7 +78,10 @@ is_sensitive_home_subpath() {
     .gnupg \
     .kube \
     .config/privateconduit \
+    .config/gh \
+    .config/gcloud \
     .local/share/opencode \
+    .local/state/privateconduit \
     .conduit
   do
     if is_same_or_subpath "$candidate" "$base/$rel"; then
@@ -212,6 +227,10 @@ if [[ -n "${OPENCODE_SERVER_PASSWORD:-}" ]]; then
 fi
 
 # 5. Validate network isolation setting
+# When CONDUIT_SANDBOX_NO_NET=0 (default), the host network namespace (including
+# 127.0.0.1 loopback services) is shared with the sandbox. Set
+# CONDUIT_SANDBOX_NO_NET=1 to isolate the network namespace (--unshare-net) and
+# bridge only CONDUIT_CODE_PORT via a private Unix socket.
 no_net=0
 if [[ "${CONDUIT_SANDBOX_NO_NET:-0}" == "1" ]]; then
   no_net=1

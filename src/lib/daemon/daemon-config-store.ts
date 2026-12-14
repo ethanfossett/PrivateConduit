@@ -27,6 +27,10 @@ import type { ProjectRegistry } from "./project-registry.js";
 export class ConfigSaveQueue {
 	private pendingSave: Promise<void> | null = null;
 	private needsResave = false;
+	private latestArgs: {
+		buildConfig: () => DaemonConfig;
+		configDir: string;
+	} | null = null;
 
 	constructor(
 		private readonly saveFn: (
@@ -37,11 +41,12 @@ export class ConfigSaveQueue {
 
 	/**
 	 * Persist config asynchronously with coalescing: rapid calls are batched
-	 * into a single write. The latest config snapshot is always used.
+	 * into a single write. The latest config snapshot and configDir are always used.
 	 */
 	scheduleConfigSave(buildConfig: () => DaemonConfig, configDir: string): void {
 		if (this.pendingSave) {
 			this.needsResave = true;
+			this.latestArgs = { buildConfig, configDir };
 			return;
 		}
 		this.pendingSave = this.saveFn(buildConfig(), configDir)
@@ -51,8 +56,12 @@ export class ConfigSaveQueue {
 			.finally(() => {
 				this.pendingSave = null;
 				if (this.needsResave) {
+					const next = this.latestArgs;
 					this.needsResave = false;
-					this.scheduleConfigSave(buildConfig, configDir);
+					this.latestArgs = null;
+					if (next) {
+						this.scheduleConfigSave(next.buildConfig, next.configDir);
+					}
 				}
 			});
 	}
@@ -276,14 +285,12 @@ export function resolveAndValidateProjectPath(
 		if (isHardBlockedPath(directory)) {
 			throw new Error(`Project directory is blocked: ${directory}`);
 		}
-		if (process.env["CONDUIT_ALLOWED_ROOTS"]?.trim()) {
-			const check = validateWorkspaceDirectory(directory, {
-				registeredDirs,
-				mustExist: false,
-			});
-			if (!check.ok) {
-				throw new Error(check.reason);
-			}
+		const check = validateWorkspaceDirectory(directory, {
+			registeredDirs,
+			mustExist: false,
+		});
+		if (!check.ok) {
+			throw new Error(check.reason);
 		}
 	}
 

@@ -27,7 +27,7 @@ import {
 import http from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import fc from "fast-check";
 import {
 	afterAll,
@@ -252,7 +252,20 @@ function httpGetRaw(
 
 // ─── F1 Diagnostic ───────────────────────────────────────────────────────────
 
+// Allow synthetic workspace roots used throughout these daemon unit tests
+const _prevAllowedRoots = process.env["CONDUIT_ALLOWED_ROOTS"];
+beforeAll(() => {
+	process.env["CONDUIT_ALLOWED_ROOTS"] = ["/home", "/other", tmpdir()].join(
+		delimiter,
+	);
+});
+
 afterAll(() => {
+	if (_prevAllowedRoots === undefined) {
+		delete process.env["CONDUIT_ALLOWED_ROOTS"];
+	} else {
+		process.env["CONDUIT_ALLOWED_ROOTS"] = _prevAllowedRoots;
+	}
 	// F1 diagnostic: log active handles if any remain after all tests
 	// biome-ignore lint/suspicious/noExplicitAny: undocumented Node.js diagnostic API
 	const handles = (process as any)._getActiveHandles?.() ?? [];

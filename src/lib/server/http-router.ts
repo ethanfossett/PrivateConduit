@@ -9,12 +9,18 @@ import { handleChatApi } from "../chat/http.js";
 import type { ChatService } from "../chat/service.js";
 import { createLogger } from "../logger.js";
 import type { ApiError } from "../shared-types.js";
-import { firstHeaderValue, isSameOriginHeader } from "./origin.js";
+import {
+	expectedRequestOrigin,
+	firstHeaderValue,
+	isSameOriginHeader,
+	type OriginTrustOptions,
+} from "./origin.js";
 import type { PushNotificationManager } from "./push.js";
 import {
 	checkRequestAuth,
 	getSessionCookieName,
 	handleAuthLogin,
+	handleAuthLogout,
 	handleAuthStatus,
 } from "./routes/auth.js";
 import {
@@ -63,6 +69,10 @@ export interface RequestRouterDeps {
 	caRootPath?: string;
 	/** Pre-converted DER-encoded CA cert for iOS-friendly download. */
 	caCertDer?: Buffer;
+	/** Explicitly trust loopback X-Forwarded-* headers (overrides CONDUIT_TRUST_PROXY). */
+	trustProxy?: boolean;
+	/** Additional allowed Host / X-Forwarded-Host hostnames (extends CONDUIT_ALLOWED_HOSTS). */
+	allowedHosts?: string[];
 }
 
 function sendForbidden(res: ServerResponse, message: string): void {
@@ -96,6 +106,7 @@ export class RequestRouter {
 	private readonly onProjectApiRequest?: RequestRouterDeps["onProjectApiRequest"];
 	private readonly caRootPath?: string;
 	private readonly caCertDer?: Buffer;
+	private readonly originOptions: OriginTrustOptions;
 
 	constructor(deps: RequestRouterDeps) {
 		this.chat = deps.chat;
@@ -117,6 +128,12 @@ export class RequestRouter {
 		this.onProjectApiRequest = deps.onProjectApiRequest;
 		if (deps.caRootPath != null) this.caRootPath = deps.caRootPath;
 		if (deps.caCertDer != null) this.caCertDer = deps.caCertDer;
+		this.originOptions = {
+			...(deps.trustProxy !== undefined && { trustProxy: deps.trustProxy }),
+			...(deps.allowedHosts !== undefined && {
+				allowedHosts: deps.allowedHosts,
+			}),
+		};
 	}
 
 	async handleRequest(
@@ -139,7 +156,7 @@ export class RequestRouter {
 			if (req.method === "OPTIONS") {
 				if (
 					req.headers.origin !== undefined &&
-					!isSameOriginHeader(req, this.isTls)
+					!isSameOriginHeader(req, this.isTls, this.originOptions)
 				) {
 					sendForbidden(res, "Cross-origin request rejected");
 					return;
@@ -149,7 +166,15 @@ export class RequestRouter {
 				return;
 			}
 
-			// ─── Cross-origin / Fetch-Metadata / CSRF boundary ───────────
+			// ─── Cross-origin / DNS-rebinding / Fetch-Metadata / CSRF boundary ─
+			if (
+				req.headers.host !== undefined &&
+				expectedRequestOrigin(req, this.isTls, this.originOptions) === null
+			) {
+				sendForbidden(res, "Host header not allowed");
+				return;
+			}
+
 			const hasOrigin = req.headers.origin !== undefined;
 			const secFetchSite = firstHeaderValue(
 				req.headers["sec-fetch-site"],
@@ -159,8 +184,12 @@ export class RequestRouter {
 			)?.toLowerCase();
 			const isSafeMethod = req.method === "GET" || req.method === "HEAD";
 
-			// Rule A: Reject any request carrying a non-same-origin Origin header.
-			if (hasOrigin && !isSameOriginHeader(req, this.isTls)) {
+			// Rule A: Reject any request carrying a non-same-origin Origin header
+			// (also rejects non-allowlisted Host headers to block DNS rebinding).
+			if (
+				hasOrigin &&
+				!isSameOriginHeader(req, this.isTls, this.originOptions)
+			) {
 				sendForbidden(res, "Cross-origin request rejected");
 				return;
 			}
@@ -181,9 +210,19 @@ export class RequestRouter {
 				}
 			}
 
-			// Rule C: Require an explicit custom header on browser state-changing
-			// requests as CSRF defense-in-depth (works in both Tailnet-only and PIN
-			// modes without breaking non-browser CLI / smoke-check requests).
+			// Rule C (CSRF custom-header policy):
+			// - Browser requests (carrying `Origin` or `Sec-Fetch-Site`) MUST include
+			//   the surface-specific custom header on every state-changing method:
+			//     * `/api/chat*`                  -> `x-conduit-chat: 1`
+			//     * `/api/code/:slug/worktree`    -> `x-conduit-workstation: 1`
+			//     * `/api/stt`                    -> `x-conduit-local-dictation: 1` or `x-conduit-request: 1`
+			//     * `/api/auth/logout`            -> `x-conduit-request: 1` or `x-conduit-chat: 1`
+			//     * all other mutating routes     -> `x-conduit-request: 1`
+			// - Non-browser CLI / smoke-check callers (sending neither `Origin` nor
+			//   `Sec-Fetch-Site`) bypass Rule C at the router layer so direct curl/CLI
+			//   automation continues to work; individual high-risk handlers
+			//   (`POST /api/code/:slug/worktree`, `POST /api/chat/:id/files`) still
+			//   require their surface header unconditionally.
 			if (!isSafeMethod && (hasOrigin || secFetchSite !== undefined)) {
 				const hasRequiredHeader = isChatApi
 					? req.headers["x-conduit-chat"] === "1"
@@ -192,7 +231,10 @@ export class RequestRouter {
 						: pathname === "/api/stt"
 							? req.headers["x-conduit-local-dictation"] === "1" ||
 								req.headers["x-conduit-request"] === "1"
-							: req.headers["x-conduit-request"] === "1";
+							: pathname === "/api/auth/logout"
+								? req.headers["x-conduit-request"] === "1" ||
+									req.headers["x-conduit-chat"] === "1"
+								: req.headers["x-conduit-request"] === "1";
 				if (!hasRequiredHeader) {
 					sendForbidden(res, "Same-origin request header required");
 					return;
@@ -207,12 +249,19 @@ export class RequestRouter {
 					this.auth,
 					this.sessionCookieName,
 					this.isTls,
+					this.originOptions,
 				);
 				return;
 			}
 
 			if (pathname === "/api/auth/status" && req.method === "GET") {
-				handleAuthStatus(req, res, this.auth, this.sessionCookieName);
+				handleAuthStatus(
+					req,
+					res,
+					this.auth,
+					this.sessionCookieName,
+					this.originOptions,
+				);
 				return;
 			}
 
@@ -258,6 +307,19 @@ export class RequestRouter {
 					}
 					// Static files fall through so the login page can load assets
 				}
+			}
+
+			// ─── Authenticated auth endpoints ───────────────────────────
+			if (pathname === "/api/auth/logout" && req.method === "POST") {
+				handleAuthLogout(
+					req,
+					res,
+					this.auth,
+					this.sessionCookieName,
+					this.isTls,
+					this.originOptions,
+				);
+				return;
 			}
 
 			// ─── Route group dispatch ───────────────────────────────────
@@ -361,6 +423,11 @@ export class RequestRouter {
 	// ─── Auth (public — needed by WS upgrade handlers) ──────────────────
 
 	checkAuth(req: IncomingMessage): boolean {
-		return checkRequestAuth(req, this.auth, this.sessionCookieName);
+		return checkRequestAuth(
+			req,
+			this.auth,
+			this.sessionCookieName,
+			this.originOptions,
+		);
 	}
 }

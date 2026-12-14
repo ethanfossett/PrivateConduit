@@ -11,7 +11,7 @@ import {
 	parseCookies,
 	readBody,
 } from "../http-utils.js";
-import { isHttpsRequest } from "../origin.js";
+import { isHttpsRequest, type OriginTrustOptions } from "../origin.js";
 
 export function getSessionCookieName(): string {
 	return process.env["CONDUIT_DEPLOYMENT_CHANNEL"] === "testing"
@@ -23,6 +23,7 @@ export function checkRequestAuth(
 	req: IncomingMessage,
 	auth: AuthManager,
 	sessionCookieName: string,
+	originOptions?: OriginTrustOptions,
 ): boolean {
 	const cookies = parseCookies(req.headers.cookie ?? "");
 	const sessionCookie = cookies[sessionCookieName];
@@ -32,7 +33,7 @@ export function checkRequestAuth(
 
 	const pinHeader = req.headers["x-relay-pin"];
 	if (typeof pinHeader === "string") {
-		const ip = getClientIp(req);
+		const ip = getClientIp(req, originOptions);
 		const result = auth.authenticate(pinHeader, ip);
 		return result.ok;
 	}
@@ -46,6 +47,7 @@ export async function handleAuthLogin(
 	auth: AuthManager,
 	sessionCookieName: string,
 	isTls: boolean,
+	originOptions?: OriginTrustOptions,
 ): Promise<void> {
 	let body: string;
 	try {
@@ -83,14 +85,16 @@ export async function handleAuthLogin(
 		return;
 	}
 
-	const ip = getClientIp(req);
+	const ip = getClientIp(req, originOptions);
 	const result = auth.authenticate(pin, ip);
 
 	// TODO(B10): Auth error responses use { ok, locked, retryAfter } / { ok, attemptsLeft }
 	// shape, inconsistent with the standard { error: { code, message } } used elsewhere.
 	// Unifying requires a breaking API change. Track in a future API versioning pass.
 	if (result.ok) {
-		const secureAttr = isHttpsRequest(req, isTls) ? "; Secure" : "";
+		const secureAttr = isHttpsRequest(req, isTls, originOptions)
+			? "; Secure"
+			: "";
 		res.writeHead(200, {
 			"Content-Type": "application/json",
 			"Set-Cookie": `${sessionCookieName}=${result.cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400${secureAttr}`,
@@ -112,15 +116,40 @@ export async function handleAuthLogin(
 	}
 }
 
+export function handleAuthLogout(
+	req: IncomingMessage,
+	res: ServerResponse,
+	auth: AuthManager,
+	sessionCookieName: string,
+	isTls: boolean,
+	originOptions?: OriginTrustOptions,
+): void {
+	const cookies = parseCookies(req.headers.cookie ?? "");
+	const sessionCookie = cookies[sessionCookieName];
+	if (sessionCookie) {
+		auth.revokeCookie(sessionCookie);
+	}
+	const secureAttr = isHttpsRequest(req, isTls, originOptions)
+		? "; Secure"
+		: "";
+	res.writeHead(200, {
+		"Content-Type": "application/json",
+		"Cache-Control": "no-store",
+		"Set-Cookie": `${sessionCookieName}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secureAttr}`,
+	});
+	res.end(JSON.stringify({ ok: true } satisfies AuthResponse));
+}
+
 export function handleAuthStatus(
 	req: IncomingMessage,
 	res: ServerResponse,
 	auth: AuthManager,
 	sessionCookieName: string,
+	originOptions?: OriginTrustOptions,
 ): void {
 	const hasPin = auth.hasPin();
 	const authenticated = hasPin
-		? checkRequestAuth(req, auth, sessionCookieName)
+		? checkRequestAuth(req, auth, sessionCookieName, originOptions)
 		: true;
 	res.writeHead(200, { "Content-Type": "application/json" });
 	res.end(

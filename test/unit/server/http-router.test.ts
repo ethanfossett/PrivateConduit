@@ -83,6 +83,12 @@ function createTestServer(overrides: Partial<RequestRouterDeps> = {}): {
 		...(overrides.caRootPath != null && {
 			caRootPath: overrides.caRootPath,
 		}),
+		...(overrides.trustProxy !== undefined && {
+			trustProxy: overrides.trustProxy,
+		}),
+		...(overrides.allowedHosts !== undefined && {
+			allowedHosts: overrides.allowedHosts,
+		}),
 	};
 
 	const router = new RequestRouter(deps);
@@ -300,7 +306,12 @@ describe("RequestRouter", () => {
 				statePath: join(sharedStaticDir, "auth-tailnet-test.json"),
 			});
 			auth.setPin("123456");
-			testServer = createTestServer({ auth, isTls: false });
+			testServer = createTestServer({
+				auth,
+				isTls: false,
+				trustProxy: true,
+				allowedHosts: ["desktop.example.ts.net"],
+			});
 			await testServer.start();
 
 			// Plain HTTP does not set Secure flag

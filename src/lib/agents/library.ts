@@ -3,7 +3,14 @@
 // are trivially backupable/removable. Nothing here touches OpenCode configs;
 // applying to a project is a separate, explicit step (see apply.ts).
 
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import {
+	chmod,
+	mkdir,
+	readdir,
+	readFile,
+	rm,
+	writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import type { Logger } from "../logger.js";
 import {
@@ -101,8 +108,11 @@ export async function saveLibraryAgent(
 			`agent "${name}" exceeds the ${MAX_AGENT_FILE_BYTES} byte limit`,
 		);
 	}
-	await mkdir(agentsDir(configDir), { recursive: true });
-	await writeFile(agentPath(configDir, name), body);
+	const dir = agentsDir(configDir);
+	const file = agentPath(configDir, name);
+	await mkdir(dir, { recursive: true, mode: 0o700 });
+	await writeFile(file, body, { encoding: "utf-8", mode: 0o600 });
+	await chmod(file, 0o600).catch(() => undefined);
 	return true;
 }
 

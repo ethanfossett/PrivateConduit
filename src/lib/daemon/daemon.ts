@@ -15,7 +15,7 @@ import { DEFAULT_CONFIG_DIR, DEFAULT_PORT } from "../env.js";
 import { formatErrorDetail } from "../errors.js";
 import { InstanceManager } from "../instance/instance-manager.js";
 import {
-	detectSandboxPosture,
+	detectAllInstancesSandboxPosture,
 	type SandboxPosture,
 } from "../instance/sandbox-posture.js";
 import {
@@ -91,6 +91,7 @@ import {
 } from "./signal-handlers.js";
 import type { StorageMonitor } from "./storage-monitor.js";
 import type { VersionChecker } from "./version-check.js";
+import { removeManagedWorktree } from "./workstation-git.js";
 
 /**
  * Default frontend directory resolved relative to this file.
@@ -276,10 +277,8 @@ export class Daemon {
 		this.pinHash = options?.pinHash ?? null;
 		this.auth = new AuthManager({
 			statePath: join(configDir, "auth-cookies.json"),
+			pinHash: this.pinHash,
 		});
-		if (this.pinHash) {
-			this.auth.setPinHash(this.pinHash);
-		}
 		this.tlsEnabled = options?.tlsEnabled ?? false;
 		this.keepAwake = options?.keepAwake ?? false;
 		this.keepAwakeCommand = options?.keepAwakeCommand;
@@ -702,10 +701,21 @@ export class Daemon {
 			throw new Error(`Project "${slug}" not found`);
 		}
 
+		const directory = entry.project.directory;
 		// Remember the directory so auto-discovery won't re-add it
-		this.dismissedPaths.add(entry.project.directory);
+		this.dismissedPaths.add(directory);
 
 		await this.registry.remove(slug);
+
+		// Best-effort cleanup of daemon-managed git worktrees (<configDir>/worktrees/task-*)
+		try {
+			await removeManagedWorktree(directory, join(this.configDir, "worktrees"));
+		} catch (err) {
+			this.log.warn(
+				`Failed to clean up managed worktree for "${slug}":`,
+				formatErrorDetail(err),
+			);
+		}
 
 		// Sync recent projects
 		syncDaemonRecentProjects(this.getProjects(), this.configDir);
@@ -795,7 +805,19 @@ export class Daemon {
 			pinEnabled: this.pinHash !== null,
 			tlsEnabled: this.tlsEnabled,
 			keepAwake: this.keepAwake,
-			sandbox: detectSandboxPosture(),
+			sandbox: detectAllInstancesSandboxPosture(
+				this.instanceManager.getInstances().map((inst) => {
+					const extUrl = this.instanceManager.getExternalUrl(inst.id);
+					return {
+						id: inst.id,
+						port: inst.port,
+						managed: inst.managed,
+						status: inst.status,
+						...(inst.pid !== undefined && { pid: inst.pid }),
+						...(extUrl !== undefined && { url: extUrl }),
+					};
+				}),
+			),
 			projects: Array.from(this.registry.slugs()).map((slug) => {
 				// biome-ignore lint/style/noNonNullAssertion: slug comes from registry.slugs(), entry is guaranteed
 				const entry = this.registry.get(slug)!;

@@ -1,15 +1,18 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
 import {
 	lstat,
 	mkdir,
 	open,
 	readFile,
+	rm,
 	unlink,
 	writeFile,
 } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { KeyedLock } from "../async-locks.js";
 import {
 	isSensitiveFilePath,
 	resolveContainedPath,
@@ -28,6 +31,25 @@ const GIT_MAX_BUFFER_BYTES = 4 * 1024 * 1024;
 const UNTRACKED_PREVIEW_MAX_BYTES = 64 * 1024;
 const MAX_COMMIT_MESSAGE_LENGTH = 8_192;
 
+/** Per-repository mutex serializing mutating git operations (prevents index.lock races). */
+const gitRepoMutationLock = new KeyedLock<string>();
+
+function normalizeRepoLockKey(directory: string): string {
+	const abs = resolve(directory);
+	try {
+		return realpathSync(abs);
+	} catch {
+		return abs;
+	}
+}
+
+async function withRepoMutationLock<T>(
+	directory: string,
+	fn: () => Promise<T>,
+): Promise<T> {
+	return gitRepoMutationLock.withLock(normalizeRepoLockKey(directory), fn);
+}
+
 export class VcsGitError extends Error {
 	readonly code: string;
 	readonly statusCode: number;
@@ -40,24 +62,105 @@ export class VcsGitError extends Error {
 	}
 }
 
+interface GitExecOverrides {
+	timeoutMs?: number;
+	maxBuffer?: number;
+}
+
+function classifyGitLimitError(err: unknown): "maxBuffer" | "timeout" | null {
+	if (!err || typeof err !== "object") return null;
+	const e = err as {
+		code?: unknown;
+		killed?: unknown;
+		signal?: unknown;
+		message?: unknown;
+	};
+	if (
+		e.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ||
+		(typeof e.message === "string" && /maxBuffer/i.test(e.message))
+	) {
+		return "maxBuffer";
+	}
+	if (
+		e.code === "ETIMEDOUT" ||
+		(e.killed === true && (e.signal === "SIGTERM" || e.signal === "SIGKILL"))
+	) {
+		return "timeout";
+	}
+	return null;
+}
+
+function rethrowGitLimitError(err: unknown): "" {
+	if (err instanceof VcsGitError) {
+		throw err;
+	}
+	return "";
+}
+
+async function gitRawWithOptions(
+	directory: string,
+	overrides: GitExecOverrides,
+	...args: string[]
+): Promise<string> {
+	const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+	delete env["GIT_EXTERNAL_DIFF"];
+	delete env["GIT_SSH_COMMAND"];
+	delete env["GIT_SSH"];
+	delete env["GIT_CONFIG_PARAMETERS"];
+	delete env["GIT_CONFIG_COUNT"];
+
+	try {
+		const { stdout } = await exec(
+			"git",
+			[
+				"--no-optional-locks",
+				"-c",
+				"core.hooksPath=/dev/null",
+				"-c",
+				"core.fsmonitor=false",
+				"-c",
+				"diff.external=",
+				"-c",
+				"core.sshCommand=/bin/false",
+				"-c",
+				"core.pager=cat",
+				"-c",
+				"protocol.file.allow=never",
+				"-c",
+				"core.quotePath=false",
+				"-C",
+				directory,
+				...args,
+			],
+			{
+				timeout: overrides.timeoutMs ?? GIT_TIMEOUT_MS,
+				maxBuffer: overrides.maxBuffer ?? GIT_MAX_BUFFER_BYTES,
+				env,
+			},
+		);
+		return stdout;
+	} catch (err) {
+		const limitKind = classifyGitLimitError(err);
+		if (limitKind === "maxBuffer") {
+			throw new VcsGitError(
+				"Git output exceeded maximum buffer size and was truncated. Narrow the diff to a specific file.",
+				"VCS_DIFF_TRUNCATED",
+				413,
+			);
+		}
+		if (limitKind === "timeout") {
+			throw new VcsGitError(
+				"Git command timed out while computing output.",
+				"VCS_TIMEOUT",
+				504,
+			);
+		}
+		throw err;
+	}
+}
+
 async function gitRaw(directory: string, ...args: string[]): Promise<string> {
-	const { stdout } = await exec(
-		"git",
-		[
-			"--no-optional-locks",
-			"-c",
-			"core.hooksPath=/dev/null",
-			"-C",
-			directory,
-			...args,
-		],
-		{
-			timeout: GIT_TIMEOUT_MS,
-			maxBuffer: GIT_MAX_BUFFER_BYTES,
-			env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-		},
-	);
-	return stdout;
+	return gitRawWithOptions(directory, {}, ...args);
 }
 
 async function git(directory: string, ...args: string[]): Promise<string> {
@@ -232,7 +335,7 @@ function parseTrackCounts(track: string): { ahead?: number; behind?: number } {
 	};
 }
 
-function parseMultiFileDiff(rawDiff: string): VcsDiffEntry[] {
+export function parseMultiFileDiff(rawDiff: string): VcsDiffEntry[] {
 	if (!rawDiff || !rawDiff.trim()) return [];
 	const chunks = rawDiff.split(/(?=^diff --git )/m).filter((c) => c.trim());
 	const diffs: VcsDiffEntry[] = [];
@@ -250,21 +353,31 @@ function parseMultiFileDiff(rawDiff: string): VcsDiffEntry[] {
 			path = headerMatch[2];
 		}
 
-		for (const line of lines) {
-			if (line.startsWith("+++ b/")) {
-				path = line.slice(6);
-			} else if (line.startsWith("new file mode")) {
-				status = "added";
-			} else if (line.startsWith("deleted file mode")) {
-				status = "deleted";
-			} else if (line.startsWith("rename from ")) {
-				status = "renamed";
-			} else if (line.startsWith("rename to ")) {
-				path = line.slice(10);
-			} else if (line.startsWith("+") && !line.startsWith("+++ ")) {
-				additions++;
-			} else if (line.startsWith("-") && !line.startsWith("--- ")) {
-				deletions++;
+		let inHunk = false;
+		for (let i = 1; i < lines.length; i++) {
+			const line = lines[i] ?? "";
+			if (line.startsWith("@@ ")) {
+				inHunk = true;
+				continue;
+			}
+			if (!inHunk) {
+				if (line.startsWith("+++ b/")) {
+					path = line.slice(6);
+				} else if (line.startsWith("new file mode")) {
+					status = "added";
+				} else if (line.startsWith("deleted file mode")) {
+					status = "deleted";
+				} else if (line.startsWith("rename from ")) {
+					status = "renamed";
+				} else if (line.startsWith("rename to ")) {
+					path = line.slice(10);
+				}
+			} else {
+				if (line.startsWith("+")) {
+					additions++;
+				} else if (line.startsWith("-")) {
+					deletions++;
+				}
 			}
 		}
 
@@ -280,6 +393,28 @@ function parseMultiFileDiff(rawDiff: string): VcsDiffEntry[] {
 	}
 
 	return diffs;
+}
+
+function redactSensitiveDiffEntries(
+	entries: VcsDiffEntry[],
+	allowSensitive: boolean,
+): VcsDiffEntry[] {
+	if (allowSensitive) return entries;
+	return entries.map((entry) => {
+		if (!isSensitiveFilePath(entry.path)) return entry;
+		return {
+			path: entry.path,
+			diff: [
+				`diff --git a/${entry.path} b/${entry.path}`,
+				`--- a/${entry.path}`,
+				`+++ b/${entry.path}`,
+				"# Sensitive file diff suppressed",
+			].join("\n"),
+			additions: 0,
+			deletions: 0,
+			status: entry.status,
+		};
+	});
 }
 
 function isBinarySlice(buf: Buffer, length: number): boolean {
@@ -383,19 +518,84 @@ async function synthesizeUntrackedDiff(
 // ─── Worktree & Code Review (existing exports) ──────────────────────────────
 
 export async function createCodeWorktree(source: string, root: string) {
-	const name = `task-${randomUUID().slice(0, 12)}`;
-	const directory = join(root, name);
-	const branch = `conduit/${name}`;
-	const base = await git(source, "rev-parse", "HEAD");
-	await mkdir(root, { recursive: true, mode: 0o700 });
-	// Use the committed base and leave all changes in the source checkout alone.
-	await git(source, "worktree", "add", "-b", branch, directory, base);
-	await writeFile(
-		join(root, `${name}.json`),
-		JSON.stringify({ base, source }),
-		{ mode: 0o600, flag: "wx" },
-	);
-	return { directory, branch, base };
+	return withRepoMutationLock(source, async () => {
+		const name = `task-${randomUUID().slice(0, 12)}`;
+		const directory = join(root, name);
+		const branch = `conduit/${name}`;
+		const base = await git(source, "rev-parse", "HEAD");
+		await mkdir(root, { recursive: true, mode: 0o700 });
+		// Use the committed base and leave all changes in the source checkout alone.
+		await git(source, "worktree", "add", "-b", branch, directory, base);
+		await writeFile(
+			join(root, `${name}.json`),
+			JSON.stringify({ base, source }),
+			{ mode: 0o600, flag: "wx" },
+		);
+		return { directory, branch, base };
+	});
+}
+
+/**
+ * Clean up a daemon-managed worktree created by `createCodeWorktree`.
+ * Only operates on `task-*` directories inside `worktreesRoot` (or directories
+ * accompanied by a sibling `task-*.json` metadata file with a `source` repo).
+ * Returns `true` if the path was recognized as a managed worktree and cleaned up.
+ */
+export async function removeManagedWorktree(
+	directory: string,
+	worktreesRoot?: string,
+): Promise<boolean> {
+	const dir = normalizeRepoLockKey(directory);
+	const name = basename(dir);
+	if (!/^task-[0-9a-f-]+$/.test(name)) {
+		return false;
+	}
+
+	const parentDir = dirname(dir);
+	if (worktreesRoot !== undefined) {
+		const normalizedRoot = normalizeRepoLockKey(worktreesRoot);
+		if (parentDir !== normalizedRoot) {
+			return false;
+		}
+	}
+
+	const metaPath = join(parentDir, `${name}.json`);
+	const metadata: unknown = await readFile(metaPath, "utf8")
+		.then(JSON.parse)
+		.catch(() => null);
+
+	const source =
+		metadata &&
+		typeof metadata === "object" &&
+		"source" in metadata &&
+		typeof metadata.source === "string" &&
+		metadata.source.length > 0
+			? metadata.source
+			: undefined;
+
+	// Without an explicit worktreesRoot, require valid metadata to confirm ownership
+	if (worktreesRoot === undefined && !source) {
+		return false;
+	}
+
+	const lockTarget = source ?? dir;
+	await withRepoMutationLock(lockTarget, async () => {
+		if (source) {
+			await git(source, "worktree", "remove", "--force", dir).catch(
+				() => undefined,
+			);
+		}
+		await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+		if (source) {
+			await git(source, "worktree", "prune").catch(() => undefined);
+			await git(source, "branch", "-D", `conduit/${name}`).catch(
+				() => undefined,
+			);
+		}
+		await unlink(metaPath).catch(() => undefined);
+	});
+
+	return true;
 }
 
 export async function readCodeReview(directory: string, root: string) {
@@ -436,7 +636,15 @@ export async function readCodeReview(directory: string, root: string) {
 				).catch(() => "")
 			: "",
 		base
-			? git(directory, "diff", "--name-status", base, "--").catch(() => "")
+			? git(
+					directory,
+					"diff",
+					"--no-ext-diff",
+					"--no-textconv",
+					"--name-status",
+					base,
+					"--",
+				).catch(() => "")
 			: "",
 	]);
 	const [ahead, behind] = divergence ? divergence.split(/\s+/).map(Number) : [];
@@ -489,8 +697,23 @@ export async function getGitStatus(
 	] = await Promise.all([
 		git(directory, "branch", "--show-current").catch(() => ""),
 		gitRaw(directory, "status", "--porcelain=v1", "-z", "-uall"),
-		gitRaw(directory, "diff", "--cached", "--numstat", "-z").catch(() => ""),
-		gitRaw(directory, "diff", "--numstat", "-z").catch(() => ""),
+		gitRaw(
+			directory,
+			"diff",
+			"--no-ext-diff",
+			"--no-textconv",
+			"--cached",
+			"--numstat",
+			"-z",
+		).catch(() => ""),
+		gitRaw(
+			directory,
+			"diff",
+			"--no-ext-diff",
+			"--no-textconv",
+			"--numstat",
+			"-z",
+		).catch(() => ""),
 		gitRaw(
 			directory,
 			"for-each-ref",
@@ -623,6 +846,8 @@ export interface GitDiffOptions {
 	context?: number;
 	path?: string;
 	allowSensitive?: boolean;
+	maxBuffer?: number;
+	timeoutMs?: number;
 }
 
 export async function getGitDiff(
@@ -637,6 +862,10 @@ export async function getGitDiff(
 	const allowSensitive =
 		options.allowSensitive ??
 		process.env["CONDUIT_ALLOW_SENSITIVE_FILES"] === "1";
+	const execOverrides: GitExecOverrides = {
+		...(options.maxBuffer !== undefined && { maxBuffer: options.maxBuffer }),
+		...(options.timeoutMs !== undefined && { timeoutMs: options.timeoutMs }),
+	};
 
 	let pathFilter: string | undefined;
 	if (options.path !== undefined) {
@@ -646,15 +875,18 @@ export async function getGitDiff(
 	const pathArgs = pathFilter ? ["--", pathFilter] : [];
 
 	if (mode === "staged") {
-		const raw = await gitRaw(
+		const raw = await gitRawWithOptions(
 			directory,
+			execOverrides,
 			"diff",
+			"--no-ext-diff",
+			"--no-textconv",
 			"--cached",
 			`-U${context}`,
 			"--no-color",
 			...pathArgs,
 		);
-		return parseMultiFileDiff(raw);
+		return redactSensitiveDiffEntries(parseMultiFileDiff(raw), allowSensitive);
 	}
 
 	if (mode === "branch") {
@@ -675,70 +907,88 @@ export async function getGitDiff(
 		} else {
 			baseRef = "HEAD";
 		}
-		const raw = await gitRaw(
+		const raw = await gitRawWithOptions(
 			directory,
+			execOverrides,
 			"diff",
+			"--no-ext-diff",
+			"--no-textconv",
 			`-U${context}`,
 			"--no-color",
 			`${baseRef}...HEAD`,
 			...pathArgs,
-		).catch(() => "");
-		return parseMultiFileDiff(raw);
+		).catch(rethrowGitLimitError);
+		return redactSensitiveDiffEntries(parseMultiFileDiff(raw), allowSensitive);
 	}
 
 	if (mode === "committed") {
-		const raw = await gitRaw(
+		const raw = await gitRawWithOptions(
 			directory,
+			execOverrides,
 			"show",
+			"--no-ext-diff",
+			"--no-textconv",
 			`-U${context}`,
 			"--no-color",
 			"--format=",
 			"HEAD",
 			...pathArgs,
-		).catch(() => "");
-		return parseMultiFileDiff(raw);
+		).catch(rethrowGitLimitError);
+		return redactSensitiveDiffEntries(parseMultiFileDiff(raw), allowSensitive);
 	}
 
 	// "unstaged" or "working"
 	let trackedDiffs: VcsDiffEntry[] = [];
 	if (mode === "unstaged") {
-		const raw = await gitRaw(
+		const raw = await gitRawWithOptions(
 			directory,
+			execOverrides,
 			"diff",
+			"--no-ext-diff",
+			"--no-textconv",
 			`-U${context}`,
 			"--no-color",
 			...pathArgs,
-		).catch(() => "");
+		).catch(rethrowGitLimitError);
 		trackedDiffs = parseMultiFileDiff(raw);
 	} else {
 		// "working": diff against HEAD (or combine staged + unstaged on unborn HEAD)
 		if (await hasHeadCommit(directory)) {
-			const raw = await gitRaw(
+			const raw = await gitRawWithOptions(
 				directory,
+				execOverrides,
 				"diff",
+				"--no-ext-diff",
+				"--no-textconv",
 				"HEAD",
 				`-U${context}`,
 				"--no-color",
 				...pathArgs,
-			).catch(() => "");
+			).catch(rethrowGitLimitError);
 			trackedDiffs = parseMultiFileDiff(raw);
 		} else {
 			const [stagedRaw, unstagedRaw] = await Promise.all([
-				gitRaw(
+				gitRawWithOptions(
 					directory,
+					execOverrides,
 					"diff",
+					"--no-ext-diff",
+					"--no-textconv",
 					"--cached",
 					`-U${context}`,
 					"--no-color",
 					...pathArgs,
-				).catch(() => ""),
-				gitRaw(
+				).catch(rethrowGitLimitError),
+				gitRawWithOptions(
 					directory,
+					execOverrides,
 					"diff",
+					"--no-ext-diff",
+					"--no-textconv",
 					`-U${context}`,
 					"--no-color",
 					...pathArgs,
-				).catch(() => ""),
+				).catch(rethrowGitLimitError),
 			]);
 			const byPath = new Map<string, VcsDiffEntry>();
 			for (const entry of [
@@ -751,15 +1001,18 @@ export async function getGitDiff(
 		}
 	}
 
+	trackedDiffs = redactSensitiveDiffEntries(trackedDiffs, allowSensitive);
+
 	// Synthesize unified diffs for untracked files
-	const statusRaw = await gitRaw(
+	const statusRaw = await gitRawWithOptions(
 		directory,
+		execOverrides,
 		"status",
 		"--porcelain=v1",
 		"-z",
 		"-uall",
 		...pathArgs,
-	).catch(() => "");
+	).catch(rethrowGitLimitError);
 	const untrackedPaths = parsePorcelainZ(statusRaw)
 		.filter((e) => e.x === "?" && e.y === "?")
 		.map((e) => e.path);
@@ -777,223 +1030,250 @@ export async function stageFiles(
 	directory: string,
 	options: { path?: string; all?: boolean },
 ): Promise<void> {
-	if (options.all) {
-		await git(directory, "add", "-A");
-		return;
-	}
-	if (!options.path) {
-		throw new VcsGitError(
-			"Specify a file path or set all: true to stage.",
-			"INVALID_REQUEST",
-			400,
-		);
-	}
-	const { relativePath } = validateRepoPath(directory, options.path);
-	await git(directory, "add", "--", relativePath);
+	return withRepoMutationLock(directory, async () => {
+		if (options.all) {
+			await git(directory, "add", "-A");
+			return;
+		}
+		if (!options.path) {
+			throw new VcsGitError(
+				"Specify a file path or set all: true to stage.",
+				"INVALID_REQUEST",
+				400,
+			);
+		}
+		const { relativePath } = validateRepoPath(directory, options.path);
+		await git(directory, "add", "--", relativePath);
+	});
 }
 
 export async function unstageFiles(
 	directory: string,
 	options: { path?: string; all?: boolean },
 ): Promise<void> {
-	if (options.all) {
+	return withRepoMutationLock(directory, async () => {
+		if (options.all) {
+			try {
+				await git(directory, "restore", "--staged", ".");
+				return;
+			} catch {
+				// Fallback for unborn HEAD or older git
+			}
+			if (await hasHeadCommit(directory)) {
+				await git(directory, "reset", "-q", "HEAD", "--", ".");
+			} else {
+				await git(
+					directory,
+					"rm",
+					"--cached",
+					"-r",
+					"--ignore-unmatch",
+					"-q",
+					"--",
+					".",
+				);
+			}
+			return;
+		}
+
+		if (!options.path) {
+			throw new VcsGitError(
+				"Specify a file path or set all: true to unstage.",
+				"INVALID_REQUEST",
+				400,
+			);
+		}
+		const { relativePath } = validateRepoPath(directory, options.path);
 		try {
-			await git(directory, "restore", "--staged", ".");
+			await git(directory, "restore", "--staged", "--", relativePath);
 			return;
 		} catch {
 			// Fallback for unborn HEAD or older git
 		}
 		if (await hasHeadCommit(directory)) {
-			await git(directory, "reset", "-q", "HEAD", "--", ".");
+			await git(directory, "reset", "-q", "HEAD", "--", relativePath);
 		} else {
 			await git(
 				directory,
 				"rm",
 				"--cached",
-				"-r",
 				"--ignore-unmatch",
 				"-q",
 				"--",
-				".",
+				relativePath,
 			);
 		}
-		return;
-	}
-
-	if (!options.path) {
-		throw new VcsGitError(
-			"Specify a file path or set all: true to unstage.",
-			"INVALID_REQUEST",
-			400,
-		);
-	}
-	const { relativePath } = validateRepoPath(directory, options.path);
-	try {
-		await git(directory, "restore", "--staged", "--", relativePath);
-		return;
-	} catch {
-		// Fallback for unborn HEAD or older git
-	}
-	if (await hasHeadCommit(directory)) {
-		await git(directory, "reset", "-q", "HEAD", "--", relativePath);
-	} else {
-		await git(
-			directory,
-			"rm",
-			"--cached",
-			"--ignore-unmatch",
-			"-q",
-			"--",
-			relativePath,
-		);
-	}
+	});
 }
 
 export async function discardFile(
 	directory: string,
 	filePath: string,
 ): Promise<{ discarded: "tracked" | "untracked"; path: string }> {
-	const { relativePath } = validateRepoPath(directory, filePath);
+	return withRepoMutationLock(directory, async () => {
+		const { relativePath } = validateRepoPath(directory, filePath);
 
-	const statusRaw = await gitRaw(
-		directory,
-		"status",
-		"--porcelain=v1",
-		"-z",
-		"-uall",
-		"--",
-		relativePath,
-	);
-	const entries = parsePorcelainZ(statusRaw);
-	const exactEntry = entries.find((e) => e.path === relativePath);
+		const statusRaw = await gitRaw(
+			directory,
+			"status",
+			"--porcelain=v1",
+			"-z",
+			"-uall",
+			"--",
+			relativePath,
+		);
+		const entries = parsePorcelainZ(statusRaw);
+		const exactEntry = entries.find((e) => e.path === relativePath);
 
-	if (exactEntry && exactEntry.x === "?" && exactEntry.y === "?") {
-		const contained = resolveContainedPath(directory, filePath);
-		if (!contained.ok) {
-			throw new VcsGitError(contained.reason, "FORBIDDEN_PATH", 403);
-		}
-		const st = await lstat(contained.resolvedPath);
-		if (!st.isFile() && !st.isSymbolicLink()) {
-			throw new VcsGitError(
-				"Refusing to discard directory or special file.",
-				"VCS_DISCARD_BLOCKED",
-				400,
-			);
-		}
-		await unlink(contained.resolvedPath);
-		return { discarded: "untracked", path: relativePath };
-	}
-
-	// Fail-closed check: if the path on disk is a directory and not a tracked file, refuse
-	const existingCheck = resolveContainedPath(directory, filePath);
-	if (existingCheck.ok) {
-		try {
-			const st = await lstat(existingCheck.resolvedPath);
-			if (st.isDirectory()) {
+		if (exactEntry && exactEntry.x === "?" && exactEntry.y === "?") {
+			if (
+				process.env["CONDUIT_ALLOW_SENSITIVE_FILES"] !== "1" &&
+				isSensitiveFilePath(relativePath)
+			) {
 				throw new VcsGitError(
-					"Refusing to discard directory.",
+					`Refusing to unlink untracked sensitive file "${relativePath}".`,
+					"SENSITIVE_FILE_BLOCKED",
+					403,
+				);
+			}
+			const contained = resolveContainedPath(directory, filePath);
+			if (!contained.ok) {
+				throw new VcsGitError(contained.reason, "FORBIDDEN_PATH", 403);
+			}
+			const st = await lstat(contained.resolvedPath);
+			if (!st.isFile() && !st.isSymbolicLink()) {
+				throw new VcsGitError(
+					"Refusing to discard directory or special file.",
 					"VCS_DISCARD_BLOCKED",
 					400,
 				);
 			}
-		} catch (err) {
-			if (err instanceof VcsGitError) throw err;
+			await unlink(contained.resolvedPath);
+			return { discarded: "untracked", path: relativePath };
 		}
-	}
 
-	// Verify file is tracked before running git checkout --
-	try {
-		await git(directory, "ls-files", "--error-unmatch", "--", relativePath);
-	} catch {
-		throw new VcsGitError(
-			`File "${relativePath}" is not tracked or has no discardable changes.`,
-			"VCS_FILE_NOT_FOUND",
-			404,
-		);
-	}
+		// Fail-closed check: if the path on disk is a directory and not a tracked file, refuse
+		const existingCheck = resolveContainedPath(directory, filePath);
+		if (existingCheck.ok) {
+			try {
+				const st = await lstat(existingCheck.resolvedPath);
+				if (st.isDirectory()) {
+					throw new VcsGitError(
+						"Refusing to discard directory.",
+						"VCS_DISCARD_BLOCKED",
+						400,
+					);
+				}
+			} catch (err) {
+				if (err instanceof VcsGitError) throw err;
+			}
+		}
 
-	await git(directory, "checkout", "--", relativePath);
-	return { discarded: "tracked", path: relativePath };
+		// Verify file is tracked before running git checkout --
+		try {
+			await git(directory, "ls-files", "--error-unmatch", "--", relativePath);
+		} catch {
+			throw new VcsGitError(
+				`File "${relativePath}" is not tracked or has no discardable changes.`,
+				"VCS_FILE_NOT_FOUND",
+				404,
+			);
+		}
+
+		await git(directory, "checkout", "--", relativePath);
+		return { discarded: "tracked", path: relativePath };
+	});
 }
 
 export async function commitStaged(
 	directory: string,
 	message: string,
 ): Promise<{ commitSha: string; message: string }> {
-	if (typeof message !== "string" || message.includes("\0")) {
-		throw new VcsGitError(
-			"Commit message must be a valid string without NUL bytes.",
-			"VCS_INVALID_COMMIT_MESSAGE",
-			400,
-		);
-	}
-	const trimmed = message.trim();
-	if (trimmed.length === 0) {
-		throw new VcsGitError(
-			"Commit message cannot be empty.",
-			"VCS_INVALID_COMMIT_MESSAGE",
-			400,
-		);
-	}
-	if (trimmed.length > MAX_COMMIT_MESSAGE_LENGTH) {
-		throw new VcsGitError(
-			`Commit message exceeds maximum length of ${MAX_COMMIT_MESSAGE_LENGTH} characters.`,
-			"VCS_INVALID_COMMIT_MESSAGE",
-			400,
-		);
-	}
+	return withRepoMutationLock(directory, async () => {
+		if (typeof message !== "string" || message.includes("\0")) {
+			throw new VcsGitError(
+				"Commit message must be a valid string without NUL bytes.",
+				"VCS_INVALID_COMMIT_MESSAGE",
+				400,
+			);
+		}
+		const trimmed = message.trim();
+		if (trimmed.length === 0) {
+			throw new VcsGitError(
+				"Commit message cannot be empty.",
+				"VCS_INVALID_COMMIT_MESSAGE",
+				400,
+			);
+		}
+		if (trimmed.length > MAX_COMMIT_MESSAGE_LENGTH) {
+			throw new VcsGitError(
+				`Commit message exceeds maximum length of ${MAX_COMMIT_MESSAGE_LENGTH} characters.`,
+				"VCS_INVALID_COMMIT_MESSAGE",
+				400,
+			);
+		}
 
-	const stagedNames = await git(directory, "diff", "--cached", "--name-only");
-	if (!stagedNames) {
-		throw new VcsGitError(
-			"No staged changes to commit.",
-			"VCS_NOTHING_TO_COMMIT",
-			400,
+		const stagedNames = await git(
+			directory,
+			"diff",
+			"--no-ext-diff",
+			"--no-textconv",
+			"--cached",
+			"--name-only",
 		);
-	}
+		if (!stagedNames) {
+			throw new VcsGitError(
+				"No staged changes to commit.",
+				"VCS_NOTHING_TO_COMMIT",
+				400,
+			);
+		}
 
-	await git(directory, "commit", "-m", trimmed);
-	const commitSha = await git(directory, "rev-parse", "HEAD");
-	return { commitSha, message: trimmed };
+		await git(directory, "commit", "-m", trimmed);
+		const commitSha = await git(directory, "rev-parse", "HEAD");
+		return { commitSha, message: trimmed };
+	});
 }
 
 export async function switchBranch(
 	directory: string,
 	branch: string,
 ): Promise<{ branch: string }> {
-	if (typeof branch !== "string" || branch.includes("\0")) {
-		throw new VcsGitError("Invalid branch name.", "VCS_INVALID_BRANCH", 400);
-	}
-	const trimmed = branch.trim();
-	if (trimmed.length === 0 || trimmed.startsWith("-")) {
-		throw new VcsGitError("Invalid branch name.", "VCS_INVALID_BRANCH", 400);
-	}
+	return withRepoMutationLock(directory, async () => {
+		if (typeof branch !== "string" || branch.includes("\0")) {
+			throw new VcsGitError("Invalid branch name.", "VCS_INVALID_BRANCH", 400);
+		}
+		const trimmed = branch.trim();
+		if (trimmed.length === 0 || trimmed.startsWith("-")) {
+			throw new VcsGitError("Invalid branch name.", "VCS_INVALID_BRANCH", 400);
+		}
 
-	try {
-		await git(directory, "check-ref-format", "--branch", trimmed);
-	} catch {
-		throw new VcsGitError(
-			`Invalid branch name "${trimmed}".`,
-			"VCS_INVALID_BRANCH",
-			400,
+		try {
+			await git(directory, "check-ref-format", "--branch", trimmed);
+		} catch {
+			throw new VcsGitError(
+				`Invalid branch name "${trimmed}".`,
+				"VCS_INVALID_BRANCH",
+				400,
+			);
+		}
+
+		// Fail-closed on dirty working trees (never auto-stash)
+		const dirty = await gitRaw(
+			directory,
+			"status",
+			"--porcelain=v1",
+			"--untracked-files=no",
 		);
-	}
+		if (dirty.trim().length > 0) {
+			throw new VcsGitError(
+				"Commit or discard uncommitted changes before switching branches.",
+				"VCS_DIRTY_WORKTREE",
+				409,
+			);
+		}
 
-	// Fail-closed on dirty working trees (never auto-stash)
-	const dirty = await gitRaw(
-		directory,
-		"status",
-		"--porcelain=v1",
-		"--untracked-files=no",
-	);
-	if (dirty.trim().length > 0) {
-		throw new VcsGitError(
-			"Commit or discard uncommitted changes before switching branches.",
-			"VCS_DIRTY_WORKTREE",
-			409,
-		);
-	}
-
-	await git(directory, "checkout", trimmed);
-	return { branch: trimmed };
+		await git(directory, "checkout", trimmed);
+		return { branch: trimmed };
+	});
 }

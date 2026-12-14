@@ -2,11 +2,16 @@
 // Pure helper functions used by both RelayServer (server.ts) and Daemon (daemon.ts).
 
 import type { IncomingMessage } from "node:http";
-import { firstHeaderValue, isLoopbackAddress } from "./origin.js";
+import {
+	firstHeaderValue,
+	isProxyTrusted,
+	type OriginTrustOptions,
+} from "./origin.js";
 
 /** Error thrown when an incoming HTTP request body exceeds the allowed byte limit. */
 export class BodyTooLargeError extends Error {
 	readonly code = "BODY_TOO_LARGE";
+	readonly statusCode = 413;
 	readonly maxBytes: number;
 
 	constructor(maxBytes: number) {
@@ -16,11 +21,11 @@ export class BodyTooLargeError extends Error {
 	}
 }
 
-/** Read the full body of an incoming HTTP request as a UTF-8 string, enforcing `maxBytes`. */
-export function readBody(
+/** Read a request body as a Buffer, enforcing `maxBytes` cleanly with `BodyTooLargeError`. */
+export function readRawBody(
 	req: IncomingMessage,
-	maxBytes = 64 * 1024,
-): Promise<string> {
+	maxBytes = 25 * 1024 * 1024,
+): Promise<Buffer> {
 	return new Promise((resolve, reject) => {
 		const chunks: Buffer[] = [];
 		let size = 0;
@@ -69,7 +74,7 @@ export function readBody(
 			if (settled) return;
 			settled = true;
 			cleanup();
-			resolve(Buffer.concat(chunks).toString("utf-8"));
+			resolve(Buffer.concat(chunks));
 		};
 
 		const onError = (err: Error) => {
@@ -97,32 +102,26 @@ export function readBody(
 	});
 }
 
-/** Read a request body as a Buffer, rejecting payloads above `maxBytes`. */
-export function readRawBody(
+/** Read the full body of an incoming HTTP request as a UTF-8 string, enforcing `maxBytes`. */
+export async function readBody(
 	req: IncomingMessage,
-	maxBytes = 25 * 1024 * 1024,
-): Promise<Buffer> {
-	return new Promise((resolve, reject) => {
-		const chunks: Buffer[] = [];
-		let size = 0;
-		req.on("data", (chunk: Buffer) => {
-			size += chunk.length;
-			if (size > maxBytes) {
-				reject(new Error("request body too large"));
-				req.destroy();
-				return;
-			}
-			chunks.push(chunk);
-		});
-		req.on("end", () => resolve(Buffer.concat(chunks)));
-		req.on("error", reject);
-	});
+	maxBytes = 64 * 1024,
+): Promise<string> {
+	const buf = await readRawBody(req, maxBytes);
+	return buf.toString("utf-8");
 }
 
-/** Extract client IP, trusting X-Forwarded-For only from a loopback reverse proxy. */
-export function getClientIp(req: IncomingMessage): string {
+/**
+ * Extract client IP, trusting `X-Forwarded-For` ONLY when the TCP peer is
+ * loopback AND explicit reverse-proxy trust is enabled (`CONDUIT_TRUST_PROXY=1`
+ * or `options.trustProxy === true`).
+ */
+export function getClientIp(
+	req: IncomingMessage,
+	options?: OriginTrustOptions,
+): string {
 	const remote = req.socket?.remoteAddress;
-	if (isLoopbackAddress(remote)) {
+	if (isProxyTrusted(req, options)) {
 		const forwarded = firstHeaderValue(req.headers["x-forwarded-for"]);
 		if (forwarded) return forwarded;
 	}

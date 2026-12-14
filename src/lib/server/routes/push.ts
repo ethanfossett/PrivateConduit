@@ -5,7 +5,11 @@ import type {
 	VapidKeyResponse,
 } from "../../shared-types.js";
 import { BodyTooLargeError, readBody } from "../http-utils.js";
-import { type PushNotificationManager, validatePushEndpoint } from "../push.js";
+import {
+	MAX_PUSH_ENDPOINT_LENGTH,
+	type PushNotificationManager,
+	validatePushEndpoint,
+} from "../push.js";
 
 function sendBodyTooLarge(res: ServerResponse): void {
 	res.writeHead(413, {
@@ -97,6 +101,38 @@ export async function handlePushRoutes(
 					error: {
 						code: "BAD_REQUEST",
 						message: "Missing subscription endpoint",
+					},
+				} satisfies ApiError),
+			);
+			return true;
+		}
+		if (subscription.endpoint.length > MAX_PUSH_ENDPOINT_LENGTH) {
+			res.writeHead(400, { "Content-Type": "application/json" });
+			res.end(
+				JSON.stringify({
+					error: {
+						code: "INVALID_ENDPOINT",
+						message: `Push endpoint exceeds maximum length of ${MAX_PUSH_ENDPOINT_LENGTH} characters`,
+					},
+				} satisfies ApiError),
+			);
+			return true;
+		}
+		if (
+			subscription.keys != null &&
+			((subscription.keys.p256dh !== undefined &&
+				(typeof subscription.keys.p256dh !== "string" ||
+					subscription.keys.p256dh.length > 512)) ||
+				(subscription.keys.auth !== undefined &&
+					(typeof subscription.keys.auth !== "string" ||
+						subscription.keys.auth.length > 512)))
+		) {
+			res.writeHead(400, { "Content-Type": "application/json" });
+			res.end(
+				JSON.stringify({
+					error: {
+						code: "BAD_REQUEST",
+						message: "Invalid subscription keys",
 					},
 				} satisfies ApiError),
 			);

@@ -28,7 +28,10 @@ const HARD_BLOCKED_HOME_SUBTREES: readonly string[] = [
 	".gnupg",
 	".kube",
 	".config/privateconduit",
+	".config/gh",
+	".config/gcloud",
 	".local/share/opencode",
+	".local/state/privateconduit",
 	".conduit",
 	".docker",
 	".netrc",
@@ -171,6 +174,16 @@ export function isHardBlockedPath(
 	// Block sensitive home subtrees (exact or descendant)
 	for (const sub of HARD_BLOCKED_HOME_SUBTREES) {
 		if (isSameOrDescendant(resolved, resolve(normalizedHome, sub))) {
+			return true;
+		}
+	}
+
+	// Block any ~/.local/state/privateconduit* (e.g. privateconduit-testing, privateconduit-prod)
+	const localStateDir = resolve(normalizedHome, ".local/state");
+	if (isStrictAncestor(localStateDir, resolved)) {
+		const rel = relative(localStateDir, resolved);
+		const firstSeg = rel.split(sep)[0] ?? "";
+		if (firstSeg.startsWith("privateconduit")) {
 			return true;
 		}
 	}
@@ -458,10 +471,23 @@ export function resolveContainedPath(
 }
 
 /**
+ * Returns true if `filePath` is `.git` or inside a `.git/` directory
+ * (at the repository root or any nested path segment).
+ */
+export function isGitInternalPath(filePath: string): boolean {
+	if (typeof filePath !== "string" || filePath.length === 0) {
+		return false;
+	}
+	const normalized = filePath.replace(/\\/g, "/");
+	return /(^|\/)\.git(\/|$)/i.test(normalized);
+}
+
+/**
  * Returns true if `relOrAbsPath` refers to a sensitive secret/credential file
- * (such as `.env`, private keys, SSH keys, `.git/config`, credential dotfiles,
- * or credential/secret config files) while avoiding false positives on source
- * code files (e.g. `secret-scanner.ts`, `credential-handler.ts`).
+ * (such as `.env`, private keys, SSH keys, `.git/config`, `.git/hooks/**`,
+ * `.git/credentials`, credential dotfiles, or credential/secret config files)
+ * while avoiding false positives on source code files (e.g. `secret-scanner.ts`,
+ * `credential-handler.ts`).
  */
 export function isSensitiveFilePath(relOrAbsPath: string): boolean {
 	if (typeof relOrAbsPath !== "string" || relOrAbsPath.length === 0) {
@@ -470,8 +496,11 @@ export function isSensitiveFilePath(relOrAbsPath: string): boolean {
 
 	const normalized = relOrAbsPath.replace(/\\/g, "/");
 
-	// .git/config anywhere in the path
-	if (/(^|\/)\.git\/config$/i.test(normalized)) {
+	// .git/config, .git/credentials, and .git/hooks/** anywhere in the path
+	if (
+		/(^|\/)\.git\/(config|credentials)$/i.test(normalized) ||
+		/(^|\/)\.git\/hooks(\/|$)/i.test(normalized)
+	) {
 		return true;
 	}
 
@@ -487,8 +516,11 @@ export function isSensitiveFilePath(relOrAbsPath: string): boolean {
 		return true;
 	}
 
-	// Key / certificate / keystore extensions
-	if (/\.(pem|key|p12|pfx|jks|keystore)$/i.test(base)) {
+	// Key / certificate / keystore / Terraform variable extensions
+	if (/\.(pem|key|p12|pfx|jks|keystore|tfvars|kubeconfig)$/i.test(base)) {
+		return true;
+	}
+	if (/\.tfvars\.json$/i.test(base)) {
 		return true;
 	}
 
@@ -497,14 +529,22 @@ export function isSensitiveFilePath(relOrAbsPath: string): boolean {
 		return true;
 	}
 
-	// Package/network auth dotfiles & htpasswd
+	// Package/network/git/env auth dotfiles, htpasswd, kubeconfig
 	if (
 		lowerBase === ".npmrc" ||
 		lowerBase === ".pypirc" ||
 		lowerBase === ".netrc" ||
+		lowerBase === ".git-credentials" ||
+		lowerBase === ".envrc" ||
 		lowerBase === "htpasswd" ||
-		lowerBase === ".htpasswd"
+		lowerBase === ".htpasswd" ||
+		/^kubeconfig(\.(ya?ml|json|conf|cfg|txt))?$/i.test(base)
 	) {
+		return true;
+	}
+
+	// Cloud service-account JSON key files
+	if (/^service[-_]?account.*\.json$/i.test(base)) {
 		return true;
 	}
 

@@ -1,10 +1,13 @@
 [Unit]
-Description=PrivateConduit testing Code runtime
+Description=PrivateConduit testing Code runtime (bwrap sandbox)
 
 [Service]
 WorkingDirectory=%h/Projects/PrivateConduit-Testing
+Environment=CONDUIT_CODE_PORT=4097
+Environment=CONDUIT_CODE_OPENCODE_BINARY=%h/.opencode/bin/opencode
+Environment=CONDUIT_CODE_WORKSPACE=%h/Projects/PrivateConduit-Testing
 EnvironmentFile=%h/.config/privateconduit/testing-code.env
-ExecStart=%h/.opencode/bin/opencode serve --hostname 127.0.0.1 --port 4097
+ExecStart=%h/Projects/PrivateConduit-Testing/deploy/code/run-opencode.sh
 Restart=on-failure
 RestartSec=3
 UMask=0077
