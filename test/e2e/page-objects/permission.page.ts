@@ -17,7 +17,7 @@ export class PermissionPage {
 
 	async clickAllow(): Promise<void> {
 		const card = this.cards.last();
-		await card.locator("button", { hasText: /^Allow$/ }).click();
+		await card.locator("button", { hasText: /^Allow(?:\s+once)?$/ }).click();
 	}
 
 	async clickDeny(): Promise<void> {

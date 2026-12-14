@@ -307,31 +307,18 @@ test.describe("Plan Mode UI", () => {
 		await expect(text).toBeAttached();
 	});
 
-	test("plan CSS file is loaded", async ({ page, relayUrl }) => {
+	test("Read-Only / Plan safety controls and privacy status pill are loaded", async ({
+		page,
+		relayUrl,
+	}) => {
 		const app = new AppPage(page);
 		await app.goto(relayUrl);
 
-		// Verify plan-mode CSS is loaded by checking computed styles
-		const hasStyles = await page.evaluate(() => {
-			const sheets = Array.from(document.styleSheets);
-			for (const sheet of sheets) {
-				try {
-					const rules = Array.from(sheet.cssRules);
-					for (const rule of rules) {
-						if (
-							rule instanceof CSSStyleRule &&
-							rule.selectorText?.includes(".plan-banner")
-						) {
-							return true;
-						}
-					}
-				} catch {
-					// Cross-origin stylesheets may throw
-				}
-			}
-			return false;
-		});
-
-		expect(hasStyles).toBe(true);
+		// Legacy PlanMode.svelte / plan-mode.css were replaced in Track 3+ with the
+		// Read-Only / Plan safety toggle and plain-English PrivacyStatusPill.
+		await expect(page.getByTestId("privacy-status-pill").first()).toBeVisible();
+		await expect(
+			page.getByRole("button", { name: /^Plan$|Read-Only/i }).first(),
+		).toBeVisible();
 	});
 });

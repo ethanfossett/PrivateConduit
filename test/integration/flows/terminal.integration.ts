@@ -120,6 +120,9 @@ describe("Integration: Terminal (PTY)", () => {
 		// Client 2 should also get pty_created (broadcast)
 		await client2.waitFor("pty_created", { timeout: 5_000 });
 
+		// Client 2 subscribes/attaches to the PTY (per H8 viewer-scoped pty_output)
+		client2.send({ type: "terminal_command", action: "attach", ptyId });
+
 		await delay(500);
 		client1.clearReceived();
 		client2.clearReceived();

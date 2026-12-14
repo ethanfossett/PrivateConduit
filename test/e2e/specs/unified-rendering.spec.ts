@@ -264,6 +264,55 @@ test.describe("Unified Rendering: Paginated History", () => {
 	test.describe.configure({ timeout: 90_000 });
 	test.use({ recording: "chat-paginated-history" });
 
+	function buildPaginatedMessages(sessionId: string, turns: number) {
+		const baseTime = 1_700_000_000_000;
+		const items: Array<Record<string, unknown>> = [];
+		for (let i = 1; i <= turns; i++) {
+			const idx = String(i).padStart(2, "0");
+			items.push(
+				{
+					info: {
+						id: `msg_pag_u_${idx}`,
+						sessionID: sessionId,
+						role: "user",
+						time: { created: baseTime + i * 2000 },
+					},
+					parts: [
+						{
+							id: `prt_pag_u_${idx}`,
+							sessionID: sessionId,
+							messageID: `msg_pag_u_${idx}`,
+							type: "text",
+							text: `Paginated prompt ${i}`,
+						},
+					],
+				},
+				{
+					info: {
+						id: `msg_pag_a_${idx}`,
+						sessionID: sessionId,
+						role: "assistant",
+						parentID: `msg_pag_u_${idx}`,
+						time: {
+							created: baseTime + i * 2000 + 500,
+							completed: baseTime + i * 2000 + 900,
+						},
+					},
+					parts: [
+						{
+							id: `prt_pag_a_${idx}`,
+							sessionID: sessionId,
+							messageID: `msg_pag_a_${idx}`,
+							type: "text",
+							text: `Paginated answer ${i}`,
+						},
+					],
+				},
+			);
+		}
+		return items;
+	}
+
 	test("session with >50 messages loads all pages via REST pagination", async ({
 		page,
 		relayUrl,
@@ -273,14 +322,19 @@ test.describe("Unified Rendering: Paginated History", () => {
 		const isDesktop = viewport ? viewport.width >= 1440 : false;
 		test.skip(!isDesktop, "Unified rendering tests run on desktop only");
 
-		// ── Force REST fallback with cursor-paginated mock responses ──
-		// The SSE consumer caches all events in memory. Stop it, then clear
-		// the events cache so client-init falls through to REST history.
+		// ── Force REST fallback with cursor-paginated 52-message mock response ──
 		await harness.stack.sseConsumer.disconnect();
 		const sessions = await harness.stack.client.listSessions();
 		const sessionId = sessions[0]?.id;
 		expect(sessionId).toBeDefined();
 		if (!sessionId) return; // TS narrowing (expect above catches test failures)
+
+		harness.mock.setExactResponse(
+			"GET",
+			`/session/${sessionId}/message`,
+			200,
+			buildPaginatedMessages(sessionId, 26),
+		);
 
 		// Clear cache so resolveSessionHistory falls back to REST pagination
 		for (const s of sessions) {
@@ -290,9 +344,18 @@ test.describe("Unified Rendering: Paginated History", () => {
 		const app = new AppPage(page);
 		await app.goto(relayUrl);
 
-		// Wait for messages to fully load via REST pagination.
-		// Page 1: 50 messages (hasMore=true) → observer fires page 2 automatically
-		// Page 2: remaining messages (hasMore=false)
+		// Wait for Page 1 (50 messages = 25 user messages), then scroll to top
+		// so the HistoryLoader IntersectionObserver loads Page 2 (remaining 2 msgs).
+		await page.locator(".msg-user").first().waitFor({
+			state: "visible",
+			timeout: 15_000,
+		});
+		const messagesEl = page.locator("#messages");
+		await messagesEl.evaluate((el) => {
+			el.scrollTop = 0;
+			el.dispatchEvent(new Event("scroll"));
+		});
+
 		await page.waitForFunction(
 			() => document.querySelectorAll(".msg-user").length >= 26,
 			{ timeout: 15_000 },
@@ -300,6 +363,14 @@ test.describe("Unified Rendering: Paginated History", () => {
 
 		const userCount = await page.locator(".msg-user").count();
 		expect(userCount).toBe(26);
+
+		// Chronological order verified (C7 fix: oldest message first, newest last)
+		await expect(page.locator(".msg-user").first()).toContainText(
+			"Paginated prompt 1",
+		);
+		await expect(page.locator(".msg-user").last()).toContainText(
+			"Paginated prompt 26",
+		);
 
 		// After all pages loaded, "Beginning of session" marker appears
 		await expect(page.locator(".history-beginning")).toBeVisible({
@@ -310,21 +381,39 @@ test.describe("Unified Rendering: Paginated History", () => {
 	test("scrolling up loads more history and 'Beginning of session' appears", async ({
 		page,
 		relayUrl,
+		harness,
 	}) => {
 		const viewport = page.viewportSize();
 		const isDesktop = viewport ? viewport.width >= 1440 : false;
 		test.skip(!isDesktop, "Unified rendering tests run on desktop only");
 
+		await harness.stack.sseConsumer.disconnect();
+		const sessions = await harness.stack.client.listSessions();
+		const sessionId = sessions[0]?.id;
+		expect(sessionId).toBeDefined();
+		if (!sessionId) return;
+
+		harness.mock.setExactResponse(
+			"GET",
+			`/session/${sessionId}/message`,
+			200,
+			buildPaginatedMessages(sessionId, 26),
+		);
+		for (const s of sessions) {
+			harness.stack.messageCache.remove(s.id);
+		}
+
 		const app = new AppPage(page);
 		await app.goto(relayUrl);
 
-		// Wait for first page
+		// Wait for first page (25 user messages out of 26)
 		await page.locator(".msg-user").first().waitFor({
 			state: "visible",
 			timeout: 15_000,
 		});
 
 		const msgsBefore = await page.locator(".msg-user").count();
+		expect(msgsBefore).toBe(25);
 
 		// Scroll to the very top to trigger the IntersectionObserver on
 		// #history-sentinel, which fires load_more_history
@@ -343,7 +432,7 @@ test.describe("Unified Rendering: Paginated History", () => {
 		);
 
 		const msgsAfter = await page.locator(".msg-user").count();
-		expect(msgsAfter).toBeGreaterThan(msgsBefore);
+		expect(msgsAfter).toBe(26);
 
 		// After the second page loads (only 2 messages remaining beyond the first
 		// 50), "Beginning of session" should appear since hasMore becomes false

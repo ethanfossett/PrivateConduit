@@ -274,7 +274,12 @@ const VALIDATORS: Partial<Record<keyof PayloadMap | "set_log_level", Guard>> = {
 			(q) => requireValidSessionId(q, "sessionId"),
 			(q) => requireString(q, "title"),
 		),
-	fork_session: (p) => requireValidSessionId(p, "sessionId"),
+	fork_session: (p) =>
+		first(
+			p,
+			(q) => optionalValidSessionId(q, "sessionId"),
+			(q) => optionalString(q, "messageId"),
+		),
 	move_session: (p) =>
 		first(
 			p,

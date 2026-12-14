@@ -139,11 +139,11 @@ describe("Regression: SSE ask_user events routed to session, not broadcast", () 
 		};
 		handleSSEEvent(deps, event);
 
-		// Must use sendToSession, NOT broadcast
-		expect(deps.wsHandler.sendToSession).toHaveBeenCalledWith(
-			"ses_target",
-			translated,
-		);
+		// Must use sendToSession (with owning sessionId attached per H10), NOT broadcast
+		expect(deps.wsHandler.sendToSession).toHaveBeenCalledWith("ses_target", {
+			...translated,
+			sessionId: "ses_target",
+		});
 		// broadcast must NOT have been called with the ask_user message
 		expect(deps.wsHandler.broadcast).not.toHaveBeenCalledWith(translated);
 	});

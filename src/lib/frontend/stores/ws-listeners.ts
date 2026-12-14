@@ -16,6 +16,28 @@ export const fileHistoryListeners = new Set<MessageListener>();
 export const projectListeners = new Set<MessageListener>();
 export const directoryListeners = new Set<MessageListener>();
 
+// Cache the latest `file_content` message so a lazy-loaded FileViewer chunk
+// never misses the response that arrived while the component was importing.
+let lastFileContentMsg: Extract<RelayMessage, { type: "file_content" }> | null =
+	null;
+
+export function setLastFileContent(
+	msg: Extract<RelayMessage, { type: "file_content" }>,
+): void {
+	lastFileContentMsg = msg;
+}
+
+export function getLastFileContent(): Extract<
+	RelayMessage,
+	{ type: "file_content" }
+> | null {
+	return lastFileContentMsg;
+}
+
+export function clearLastFileContent(): void {
+	lastFileContentMsg = null;
+}
+
 // ─── Subscription functions ─────────────────────────────────────────────────
 
 /** Subscribe to file browser messages. Returns unsubscribe function. */

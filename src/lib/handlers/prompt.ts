@@ -1,6 +1,11 @@
 // ─── Prompt Handlers ─────────────────────────────────────────────────────────
 
 import { formatErrorDetail, RelayError } from "../errors.js";
+import {
+	checkCodeOutboundSecrets,
+	classifySessionModelLocality,
+	type OutboundFileAttachment,
+} from "../privacy/code-outbound-guard.js";
 import { loadRelaySettings } from "../relay/relay-settings.js";
 import { isSessionReadOnly } from "../relay/sse-wiring.js";
 import { getSelectedSessionModel } from "../session/session-model.js";
@@ -100,6 +105,50 @@ async function sendPrompt(
 		`client=${clientId} session=${activeId} → prompt len=${text.length} images=${images?.length ?? 0} files=${files?.length ?? 0}`,
 	);
 
+	const sessionModel = getSelectedSessionModel(
+		deps.overrides,
+		activeId,
+		deps.config.configDir,
+	);
+	const systemPrompt = deps.overrides.getSystemPrompt?.(activeId);
+	const outboundFiles: OutboundFileAttachment[] = [
+		...(files ?? []).map((f) => ({
+			url: f.uri,
+			...(f.name !== undefined && { filename: f.name }),
+		})),
+		...(images ?? []).map((url, idx) => ({
+			url,
+			filename: `Image ${idx + 1}`,
+		})),
+	];
+	const secretCheck = await checkCodeOutboundSecrets({
+		text: systemPrompt ? `${text}\n${systemPrompt}` : text,
+		...(outboundFiles.length > 0 && { files: outboundFiles }),
+		projectDir: deps.config.projectDir,
+		providerLocality: classifySessionModelLocality(sessionModel),
+		allowSecretsOnce: payload.allowSecretsOnce === true,
+	});
+	if (secretCheck.blocked) {
+		deps.log.warn(
+			`client=${clientId} session=${activeId} Blocked prompt containing secrets on hosted model`,
+		);
+		deps.wsHandler.sendTo(clientId, {
+			type: "error",
+			code: "SECRET_DETECTED",
+			message: secretCheck.summary,
+			statusCode: 422,
+			details: {
+				matches: secretCheck.matches.map((m) => ({
+					source: m.source,
+					category: m.category,
+					label: m.label,
+					maskedPreview: m.maskedPreview,
+				})),
+			},
+		});
+		return false;
+	}
+
 	// Record user message to cache (identical to claude-relay pattern)
 	const userMessage = {
 		type: "user_message" as const,
@@ -138,18 +187,12 @@ async function sendPrompt(
 	};
 	const sessionAgent = deps.overrides.getAgent(activeId);
 	if (sessionAgent) prompt.agent = sessionAgent;
-	const sessionModel = getSelectedSessionModel(
-		deps.overrides,
-		activeId,
-		deps.config.configDir,
-	);
 	if (sessionModel) prompt.model = sessionModel;
 	const variant =
 		deps.overrides.getSessionVariant(activeId) ??
 		loadRelaySettings(deps.config.configDir).sessionVariants?.[activeId] ??
 		deps.overrides.getVariant(activeId);
 	if (variant) prompt.variant = variant;
-	const systemPrompt = deps.overrides.getSystemPrompt?.(activeId);
 	const readOnly = isSessionReadOnly(activeId, deps.overrides, () =>
 		deps.sessionMgr?.getSessionParentMap?.(),
 	);
@@ -332,6 +375,40 @@ async function runCommand(
 			statusCode: 403,
 		});
 		return false;
+	}
+
+	if (text) {
+		const cmdModel = getSelectedSessionModel(
+			deps.overrides,
+			activeId,
+			deps.config.configDir,
+		);
+		const cmdSecretCheck = await checkCodeOutboundSecrets({
+			text,
+			projectDir: deps.config.projectDir,
+			providerLocality: classifySessionModelLocality(cmdModel),
+			allowSecretsOnce: payload.allowSecretsOnce === true,
+		});
+		if (cmdSecretCheck.blocked) {
+			deps.log.warn(
+				`client=${clientId} session=${activeId} Blocked command /${name} containing secrets on hosted model`,
+			);
+			deps.wsHandler.sendTo(clientId, {
+				type: "error",
+				code: "SECRET_DETECTED",
+				message: cmdSecretCheck.summary,
+				statusCode: 422,
+				details: {
+					matches: cmdSecretCheck.matches.map((m) => ({
+						source: m.source,
+						category: m.category,
+						label: m.label,
+						maskedPreview: m.maskedPreview,
+					})),
+				},
+			});
+			return false;
+		}
 	}
 
 	const display = `/${name}${text ? ` ${text}` : ""}`;

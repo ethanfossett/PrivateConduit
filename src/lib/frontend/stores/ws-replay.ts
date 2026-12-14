@@ -116,13 +116,9 @@ export function handleHistoryPage(
 	msg: Extract<RelayMessage, { type: "history_page" }>,
 ): void {
 	const msgSessionId = (msg as { sessionId?: string }).sessionId;
-	const expectedSessionId = msgSessionId ?? sessionState.currentId;
+	const activeBefore = sessionState.currentId;
 	// Reject stale history pages targeting another session before conversion.
-	if (
-		msgSessionId &&
-		sessionState.currentId &&
-		msgSessionId !== sessionState.currentId
-	) {
+	if (msgSessionId && activeBefore && msgSessionId !== activeBefore) {
 		historyState.loading = false;
 		return;
 	}
@@ -131,8 +127,10 @@ export function handleHistoryPage(
 	const gen = replayGeneration; // snapshot before async
 	convertHistoryAsync(rawMessages, renderMarkdown)
 		.then((chatMsgs) => {
+			const currentAfter = sessionState.currentId;
 			const sameSession =
-				!expectedSessionId || sessionState.currentId === expectedSessionId;
+				currentAfter === activeBefore &&
+				(!msgSessionId || !currentAfter || currentAfter === msgSessionId);
 			if (chatMsgs && gen === replayGeneration && sameSession) {
 				prependMessages(chatMsgs);
 				seedRegistryFromMessages(chatMsgs);

@@ -410,12 +410,14 @@ export async function scanAndRedactHostedPrompt(options: {
 			messageText: string;
 			displayAttachments: PendingAttachment[];
 			resolvedAttachmentUris: Map<string, string>;
+			allowSecretsOnce: boolean;
 	  }
 	| { ok: false }
 > {
 	let messageText = options.messageText;
 	let displayAttachments = [...options.originalAttachments];
 	const resolvedAttachmentUris = new Map<string, string>();
+	let allowSecretsOnce = false;
 	const decodedById = new Map<
 		string,
 		{ text: string; encode: (redacted: string) => string }
@@ -450,7 +452,9 @@ export async function scanAndRedactHostedPrompt(options: {
 			options.localityLabel,
 		);
 		if (decision === "cancel") return { ok: false };
-		if (decision === "redact") {
+		if (decision === "send_anyway") {
+			allowSecretsOnce = true;
+		} else if (decision === "redact") {
 			const redacted = scan.redactAll();
 			messageText = redacted.promptText;
 			for (const [attId, redactedText] of redacted.redactedAttachments) {
@@ -467,7 +471,13 @@ export async function scanAndRedactHostedPrompt(options: {
 		}
 	}
 
-	return { ok: true, messageText, displayAttachments, resolvedAttachmentUris };
+	return {
+		ok: true,
+		messageText,
+		displayAttachments,
+		resolvedAttachmentUris,
+		allowSecretsOnce,
+	};
 }
 
 /** Full prompt submission pipeline (attachments, secret scan, receipt, draft clear). */
@@ -523,6 +533,7 @@ export async function executePromptSubmission(options: {
 
 	let displayAttachments = options.originalAttachments;
 	let resolvedAttachmentUris = new Map<string, string>();
+	let allowSecretsOnce = false;
 	if (options.isHostedModel) {
 		const scanned = await scanAndRedactHostedPrompt({
 			messageText,
@@ -536,6 +547,7 @@ export async function executePromptSubmission(options: {
 		messageText = scanned.messageText;
 		displayAttachments = scanned.displayAttachments;
 		resolvedAttachmentUris = scanned.resolvedAttachmentUris;
+		allowSecretsOnce = scanned.allowSecretsOnce;
 	}
 
 	for (const attachment of nonImageAttachments) {
@@ -563,6 +575,7 @@ export async function executePromptSubmission(options: {
 			...(images && { images }),
 			...(attachments.length > 0 && { files: attachments }),
 			...(options.delivery && { delivery: options.delivery }),
+			...(allowSecretsOnce && { allowSecretsOnce: true }),
 		},
 		options.targetProject ?? "standalone",
 		() =>
@@ -629,6 +642,7 @@ export async function executeSlashCommandSubmission(options: {
 	onAcceptedCurrent: (targetSession: string, recovered: boolean) => void;
 }): Promise<void> {
 	let outboundArgs = options.args;
+	let allowSecretsOnce = false;
 	if (options.isHostedModel && outboundArgs.trim().length > 0) {
 		const scan = scanOutboundPayload({ promptText: outboundArgs });
 		if (scan.hasSecrets) {
@@ -638,7 +652,9 @@ export async function executeSlashCommandSubmission(options: {
 				options.localityLabel,
 			);
 			if (decision === "cancel") return;
-			if (decision === "redact") {
+			if (decision === "send_anyway") {
+				allowSecretsOnce = true;
+			} else if (decision === "redact") {
 				outboundArgs = scan.redactAll().promptText;
 			}
 		}
@@ -652,6 +668,7 @@ export async function executeSlashCommandSubmission(options: {
 			text: outboundArgs,
 			sessionId: sessionState.currentId ?? undefined,
 			...(options.delivery && { delivery: options.delivery }),
+			...(allowSecretsOnce && { allowSecretsOnce: true }),
 		},
 		options.targetProject ?? "standalone",
 		() =>

@@ -262,16 +262,18 @@
 				{/if}
 			</div>
 		{/if}
-		<PrivacyStatusPill
-			surface="code"
-			locality={activeLocality}
-			providerName={activeProviderName}
-			modelLabel={activeModelLabel}
-			readOnly={isReadOnly}
-			sandboxed={sandboxPosture ? sandboxPosture.sandboxed : null}
-			networkIsolated={sandboxPosture?.networkIsolated}
-			onclick={() => (privacySheetOpen = true)}
-		/>
+		<div class="hidden md:inline-flex shrink-0">
+			<PrivacyStatusPill
+				surface="code"
+				locality={activeLocality}
+				providerName={activeProviderName}
+				modelLabel={activeModelLabel}
+				readOnly={isReadOnly}
+				sandboxed={sandboxPosture ? sandboxPosture.sandboxed : null}
+				networkIsolated={sandboxPosture?.networkIsolated}
+				onclick={() => (privacySheetOpen = true)}
+			/>
+		</div>
 	</div>
 
 	<!-- Right section: mode switcher, primary controls, desktop extras, mobile overflow -->

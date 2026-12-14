@@ -460,6 +460,7 @@
 				wsSend({ type: "terminal_command", action: "list" });
 			});
 
+			initFeatureFlags();
 			connect(slug);
 		});
 

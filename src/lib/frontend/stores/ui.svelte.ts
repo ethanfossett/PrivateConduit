@@ -3,6 +3,7 @@
 
 import type { BannerConfig, Toast, ToastVariant } from "../types.js";
 import { generateUuid } from "../utils/format.js";
+import { clearLastFileContent, getLastFileContent } from "./ws-listeners.js";
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 
@@ -221,11 +222,16 @@ export function closeLightbox(): void {
 // ─── File viewer actions ────────────────────────────────────────────────────
 
 export function openFileViewer(path: string): void {
+	const cached = getLastFileContent();
+	if (cached && cached.path !== path) {
+		clearLastFileContent();
+	}
 	uiState.fileViewerOpen = true;
 	uiState.fileViewerPath = path;
 }
 
 export function closeFileViewer(): void {
+	clearLastFileContent();
 	uiState.fileViewerOpen = false;
 	uiState.fileViewerPath = null;
 }
@@ -264,6 +270,7 @@ export function resetProjectUI(): void {
 	uiState.lightboxSrc = null;
 	uiState.contextPercent = 0;
 	uiState.sidebarPanel = "sessions";
+	clearLastFileContent();
 	uiState.fileViewerOpen = false;
 	uiState.fileViewerPath = null;
 	uiState.banners = [];

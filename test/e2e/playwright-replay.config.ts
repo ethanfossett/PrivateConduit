@@ -30,6 +30,7 @@ export default defineConfig({
 		"track3-ux-privacy.spec.ts",
 		"track4-workspace.spec.ts",
 		"coding-workflows.spec.ts",
+		"privacy-ux-and-audit.spec.ts",
 	],
 	fullyParallel: true,
 	forbidOnly: !!process.env["CI"],
@@ -74,6 +75,7 @@ export default defineConfig({
 				"terminal.spec.ts",
 				"track3-ux-privacy.spec.ts",
 				"track4-workspace.spec.ts",
+				"privacy-ux-and-audit.spec.ts",
 			],
 			use: {
 				viewport: { width: 390, height: 844 },

@@ -113,6 +113,7 @@ vi.mock("../../../src/lib/frontend/stores/ws.svelte.js", async () => {
 		onPlanMode: vi.fn(() => () => {}),
 		onRewind: vi.fn(() => () => {}),
 		wsSend: vi.fn(),
+		getIsConnected: vi.fn(() => true),
 		wsState: { status: "", statusText: "" },
 	};
 });

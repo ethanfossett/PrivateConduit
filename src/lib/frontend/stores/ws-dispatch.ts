@@ -44,6 +44,7 @@ import {
 	fileBrowserListeners,
 	fileHistoryListeners,
 	projectListeners,
+	setLastFileContent,
 } from "./ws-listeners.js";
 import { triggerNotifications } from "./ws-notifications.js";
 import {
@@ -201,8 +202,11 @@ export function handleMessage(msg: RelayMessage): void {
 				handleInputSyncReceived(msg);
 			}
 			break;
-		case "file_list":
 		case "file_content":
+			setLastFileContent(msg);
+			for (const fn of fileBrowserListeners) fn(msg);
+			break;
+		case "file_list":
 		case "file_saved":
 		case "vcs_info":
 		case "vcs_diff":

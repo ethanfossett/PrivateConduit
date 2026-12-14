@@ -14,6 +14,7 @@
 		uiState,
 	} from "../../stores/ui.svelte.js";
 	import { onFileBrowser, wsSend } from "../../stores/ws.svelte.js";
+	import { getLastFileContent } from "../../stores/ws-listeners.js";
 	import type { RelayMessage } from "../../types.js";
 	import { COPY_FEEDBACK_MS } from "../../ui-constants.js";
 	import { copyToClipboard } from "../../utils/clipboard.js";
@@ -320,6 +321,14 @@
 
 	$effect(() => {
 		if (!visible) return;
+		const cached = getLastFileContent();
+		if (
+			cached &&
+			(!uiState.fileViewerPath || cached.path === uiState.fileViewerPath) &&
+			filePath !== cached.path
+		) {
+			void applyIncomingFileContent(cached);
+		}
 		const unsub = onFileBrowser((msg: RelayMessage) => {
 			if (msg.type === "file_content") {
 				void applyIncomingFileContent(msg);

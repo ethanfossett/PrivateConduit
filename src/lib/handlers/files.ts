@@ -4,15 +4,13 @@ import ignore, { type Ignore } from "ignore";
 import { RelayError } from "../errors.js";
 import { isSessionReadOnly } from "../relay/sse-wiring.js";
 import {
+	isGitInternalPath,
 	isSensitiveFilePath,
 	resolveContainedPath,
 } from "../server/path-containment.js";
 import type { PayloadMap } from "./payloads.js";
 import { resolveSession } from "./resolve-session.js";
 import type { HandlerDeps } from "./types.js";
-
-/** Matches `.git` or any path nested inside `.git/` (e.g. `.git/hooks/*`, `.git/config`). */
-const GIT_INTERNAL_PATH_RE = /(?:^|\/)\.git(?:\/|$)/;
 
 // ─── Gitignore Helpers ──────────────────────────────────────────────────────
 
@@ -166,8 +164,7 @@ export async function handleSaveFile(
 		return;
 	}
 
-	const normalizedRelativePath = contained.relativePath.replace(/\\/g, "/");
-	if (GIT_INTERNAL_PATH_RE.test(normalizedRelativePath)) {
+	if (isGitInternalPath(contained.relativePath)) {
 		deps.wsHandler.sendTo(clientId, {
 			type: "error",
 			code: "FORBIDDEN_PATH",

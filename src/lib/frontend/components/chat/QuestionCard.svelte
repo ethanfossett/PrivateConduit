@@ -202,6 +202,7 @@
 		if (!canSubmit || resolved) return;
 		errorMessage = null; // Clear any previous error
 		let answers = buildAnswerPayload(selections, request.questions);
+		let allowSecretsOnce = false;
 
 		const locality = getCurrentProviderLocality();
 		if (isHostedLocality(locality)) {
@@ -244,7 +245,9 @@
 					formatLocalityLabel(locality),
 				);
 				if (decision === "cancel" || resolved) return;
-				if (decision === "redact") {
+				if (decision === "send_anyway") {
+					allowSecretsOnce = true;
+				} else if (decision === "redact") {
 					const { redactedAttachments } = scan.redactAll();
 					const nextAnswers: Record<string, string | string[]> = {};
 					for (const [key, val] of Object.entries(answers)) {
@@ -263,7 +266,14 @@
 			}
 		}
 
-		if (!wsSend({ type: "ask_user_response", toolId: request.toolId, answers })) {
+		if (
+			!wsSend({
+				type: "ask_user_response",
+				toolId: request.toolId,
+				answers,
+				...(allowSecretsOnce && { allowSecretsOnce: true }),
+			})
+		) {
 			errorMessage = "Reconnect to send your answer.";
 			return;
 		}

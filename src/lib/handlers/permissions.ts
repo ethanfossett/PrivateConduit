@@ -8,7 +8,12 @@
 import { getPermissionReplyLockSet } from "../bridges/permission-bridge.js";
 import { RelayError } from "../errors.js";
 import type { OpenCodeClient } from "../instance/opencode-client.js";
+import {
+	checkCodeOutboundSecrets,
+	classifySessionModelLocality,
+} from "../privacy/code-outbound-guard.js";
 import { isReadOnlySafeTool, isSessionReadOnly } from "../relay/sse-wiring.js";
+import { getSelectedSessionModel } from "../session/session-model.js";
 import type { PayloadMap } from "./payloads.js";
 import { mergeProjectOverlay } from "./project-overlay.js";
 import { resolveSession } from "./resolve-session.js";
@@ -260,6 +265,46 @@ export async function handleAskUserResponse(
 		"";
 
 	const formatted = formatAnswers(answers);
+	const answerText = formatted.flat().filter(Boolean).join("\n");
+	if (answerText) {
+		const activeModel = sessionId
+			? getSelectedSessionModel(
+					deps.overrides,
+					sessionId,
+					deps.config?.configDir,
+				)
+			: undefined;
+		const secretCheck = await checkCodeOutboundSecrets({
+			text: answerText,
+			providerLocality: classifySessionModelLocality(activeModel),
+			allowSecretsOnce: payload.allowSecretsOnce === true,
+		});
+		if (secretCheck.blocked) {
+			deps.log.warn(
+				`client=${clientId} session=${sessionId} Blocked question answer containing secrets on hosted model`,
+			);
+			deps.wsHandler.sendTo(clientId, {
+				type: "ask_user_error",
+				toolId,
+				message: secretCheck.summary,
+			});
+			deps.wsHandler.sendTo(clientId, {
+				type: "error",
+				code: "SECRET_DETECTED",
+				message: secretCheck.summary,
+				statusCode: 422,
+				details: {
+					matches: secretCheck.matches.map((m) => ({
+						source: m.source,
+						category: m.category,
+						label: m.label,
+						maskedPreview: m.maskedPreview,
+					})),
+				},
+			});
+			return;
+		}
+	}
 
 	// Route to the question's owning session recorded by QuestionBridge
 	// (falling back to the client's currently viewed session if unrecorded).

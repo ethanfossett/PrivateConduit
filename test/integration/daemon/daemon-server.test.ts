@@ -47,12 +47,20 @@ function daemonOpts(tmpDir: string, port = 0) {
 
 describe("Daemon WS upgrade — waitForRelay integration", () => {
 	let tmpDir: string;
+	let origAllowedRoots: string | undefined;
 
 	beforeEach(() => {
 		tmpDir = makeTmpDir("daemon-ws-upgrade-");
+		origAllowedRoots = process.env["CONDUIT_ALLOWED_ROOTS"];
+		process.env["CONDUIT_ALLOWED_ROOTS"] = tmpDir;
 	});
 
 	afterEach(() => {
+		if (origAllowedRoots === undefined) {
+			delete process.env["CONDUIT_ALLOWED_ROOTS"];
+		} else {
+			process.env["CONDUIT_ALLOWED_ROOTS"] = origAllowedRoots;
+		}
 		cleanTmpDir(tmpDir);
 	});
 

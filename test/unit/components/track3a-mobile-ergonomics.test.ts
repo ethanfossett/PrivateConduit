@@ -382,7 +382,9 @@ describe("Track 3A mobile ergonomics", () => {
 			expect(appEl.getAttribute("style") ?? "").toBe("");
 			expect(appEl.classList.contains("h-full")).toBe(true);
 
-			// Keyboard opens again, then viewport rotates/resizes to desktop width
+			// Keyboard opens again, then viewport rotates to iPhone landscape width (>=768px):
+			// H18 requires visualViewport height constraint to stay active at landscape widths too
+			// while vv.height < window.innerHeight, and reset once keyboard closes.
 			mockVv.height = 500;
 			mockVv.dispatch("resize");
 			flushSync();
@@ -395,6 +397,14 @@ describe("Track 3A mobile ergonomics", () => {
 				value: 1024,
 			});
 			window.dispatchEvent(new Event("orientationchange"));
+			flushSync();
+			await tick();
+
+			expect(appEl.style.height).toBe("500px");
+			expect(appEl.classList.contains("h-full")).toBe(false);
+
+			mockVv.height = 844;
+			mockVv.dispatch("resize");
 			flushSync();
 			await tick();
 

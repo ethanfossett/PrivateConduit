@@ -130,6 +130,7 @@
 	async function save() {
 		if (!hasSession) return;
 		let outboundText = draft;
+		let allowSecretsOnce = false;
 		const locality = getCurrentProviderLocality();
 		if (outboundText.trim().length > 0 && isHostedLocality(locality)) {
 			const scan = scanOutboundPayload({ promptText: outboundText });
@@ -146,7 +147,9 @@
 					formatLocalityLabel(locality),
 				);
 				if (decision === "cancel") return;
-				if (decision === "redact") {
+				if (decision === "send_anyway") {
+					allowSecretsOnce = true;
+				} else if (decision === "redact") {
 					outboundText = scan.redactAll().promptText;
 					draft = outboundText;
 				}
@@ -156,6 +159,7 @@
 			type: "set_system_prompt",
 			text: outboundText,
 			sessionId: sessionState.currentId ?? undefined,
+			...(allowSecretsOnce && { allowSecretsOnce: true }),
 		});
 		close();
 	}

@@ -280,12 +280,13 @@ test.describe("Debug Panel — Console API", () => {
 		expect(Array.isArray(snapshot.events)).toBe(true);
 	});
 
-	test("snapshot contains connection events after connect", async ({
+	test("snapshot contains connection events after connect when debug flag enabled", async ({
 		page,
 		relayUrl,
 	}) => {
 		const app = new AppPage(page);
-		await app.goto(relayUrl);
+		// WS debug ring-buffer capture is opt-in (zero-leak default without ?feats=debug).
+		await app.goto(`${relayUrl}?feats=debug`);
 
 		// Wait for connection to establish
 		await app.waitForConnected();
