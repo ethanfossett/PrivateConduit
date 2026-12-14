@@ -13,7 +13,15 @@ import { getAllIPs, getTailscaleIP, type TlsCerts } from "../cli/tls.js";
 import { DEFAULT_OPENCODE_PORT } from "../constants.js";
 import { DEFAULT_CONFIG_DIR, DEFAULT_PORT } from "../env.js";
 import { formatErrorDetail } from "../errors.js";
-import { InstanceManager } from "../instance/instance-manager.js";
+import {
+	InstanceManager,
+	isLoopbackUrl,
+} from "../instance/instance-manager.js";
+import { OpenCodeClient } from "../instance/opencode-client.js";
+import {
+	DEFAULT_MULLVAD_MCP_PORT,
+	registerPrivateMullvadMcp,
+} from "../instance/opencode-integrations.js";
 import {
 	detectAllInstancesSandboxPosture,
 	type SandboxPosture,
@@ -26,6 +34,10 @@ import {
 	setLogFormat,
 	setLogLevel,
 } from "../logger.js";
+import {
+	createMullvadMcpServer,
+	type MullvadMcpServer,
+} from "../privacy/mullvad-mcp-server.js";
 import {
 	createConfiguredMullvadSearch,
 	type MullvadHealthPosture,
@@ -149,6 +161,12 @@ export interface DaemonOptions {
 	logLevel?: LogLevel;
 	/** Log format override (default: json for daemon, pretty for foreground). */
 	logFormat?: LogFormat;
+	/** Optional host-side Mullvad MCP UDS path (overrides CONDUIT_MULLVAD_MCP_SOCK). */
+	mullvadMcpSocketPath?: string;
+	/** Optional in-sandbox Mullvad MCP loopback port (overrides CONDUIT_MULLVAD_MCP_PORT, default 8755). */
+	mullvadMcpPort?: number;
+	/** Optional pre-configured MullvadSearchService (for testing). */
+	mullvadSearch?: MullvadSearchService;
 }
 
 export interface DaemonStatus {
@@ -251,6 +269,12 @@ export class Daemon {
 	private chat: ChatService | undefined;
 	/** Single shared daemon-owned Mullvad private research service. */
 	mullvadSearch: MullvadSearchService;
+	/** Optional host-side Mullvad MCP UDS server (active when CONDUIT_MULLVAD_MCP_SOCK + mullvadSearch are configured). */
+	private mullvadMcpServer: MullvadMcpServer | null = null;
+	private readonly mullvadMcpSocketPathOption: string | undefined;
+	private readonly mullvadMcpPortOption: number | undefined;
+	/** OpenCode instance IDs that have actively registered `private_mullvad` MCP. */
+	private readonly mullvadMcpRegisteredInstances = new Set<string>();
 
 	// Crash counter & config save queue
 	private readonly crashCounter = new CrashCounter();
@@ -293,8 +317,14 @@ export class Daemon {
 		this.keepAwakeCommand = options?.keepAwakeCommand;
 		this.keepAwakeArgs = options?.keepAwakeArgs;
 		this.smartDefault = options?.smartDefault ?? true;
+		this.mullvadMcpSocketPathOption = options?.mullvadMcpSocketPath?.trim()
+			? options.mullvadMcpSocketPath.trim()
+			: undefined;
+		this.mullvadMcpPortOption = options?.mullvadMcpPort;
 		this.mullvadSearch =
-			createConfiguredMullvadSearch() ?? new MullvadSearchService();
+			options?.mullvadSearch ??
+			createConfiguredMullvadSearch() ??
+			new MullvadSearchService();
 		this.instanceManager = new InstanceManager(this.serviceRegistry);
 		this.registry = new ProjectRegistry(this.serviceRegistry);
 
@@ -439,6 +469,24 @@ export class Daemon {
 			}
 		}
 
+		// Warm up Mullvad health cache non-blockingly and start optional host MCP UDS server
+		if (this.mullvadSearch.configured) {
+			this.tracker.track(
+				this.mullvadSearch.getHealthStatus().catch((err) => {
+					this.log.debug(
+						{ error: formatErrorDetail(err) },
+						"Initial Mullvad health probe failed (fail-closed)",
+					);
+				}),
+			);
+			const mcpSocketPath =
+				this.mullvadMcpSocketPathOption ??
+				(process.env["CONDUIT_MULLVAD_MCP_SOCK"]?.trim() || undefined);
+			if (mcpSocketPath) {
+				await this.startMullvadMcpServer(mcpSocketPath);
+			}
+		}
+
 		// Create ChatService and HTTP RequestRouter wired to the single shared MullvadSearchService
 		this.chat = createDaemonChatService({
 			configDir: this.configDir,
@@ -514,14 +562,34 @@ export class Daemon {
 		this.prefetchSessionCounts();
 
 		// When an instance becomes healthy, reset error-state relays for lazy retry
+		// and register the host-side Mullvad MCP bridge if active.
 		this.instanceManager.on("status_changed", (instance: OpenCodeInstance) => {
-			if (instance.status !== "healthy") return;
+			if (instance.status !== "healthy") {
+				this.mullvadMcpRegisteredInstances.delete(instance.id);
+				return;
+			}
 			for (const slug of this.registry.slugs()) {
 				if (this.registry.resetError(slug)) {
 					this.log.info({ slug }, "Reset error-state project for lazy retry");
 				}
 			}
+			if (this.mullvadMcpServer) {
+				this.tracker.track(
+					this.registerMullvadMcpForInstance(instance).catch(() => {}),
+				);
+			}
 		});
+
+		// Register Mullvad MCP on any already-healthy loopback instances
+		if (this.mullvadMcpServer) {
+			for (const inst of this.instanceManager.getInstances()) {
+				if (inst.status === "healthy") {
+					this.tracker.track(
+						this.registerMullvadMcpForInstance(inst).catch(() => {}),
+					);
+				}
+			}
+		}
 
 		// Install signal handlers
 		installSignalHandlers(() => {
@@ -647,6 +715,13 @@ export class Daemon {
 		this.chat?.close();
 		this.chat = undefined;
 		this.mullvadSearch.clearAll();
+
+		// Close optional host-side Mullvad MCP UDS server and unlink its socket
+		if (this.mullvadMcpServer) {
+			await this.mullvadMcpServer.close();
+			this.mullvadMcpServer = null;
+		}
+		this.mullvadMcpRegisteredInstances.clear();
 
 		// Close HTTP server
 		await this.closeHttp();
@@ -814,6 +889,29 @@ export class Daemon {
 				0;
 		}
 
+		const mullvad = this.mullvadSearch.getCachedHealthStatus();
+		const sandbox = detectAllInstancesSandboxPosture(
+			this.instanceManager.getInstances().map((inst) => {
+				const extUrl = this.instanceManager.getExternalUrl(inst.id);
+				return {
+					id: inst.id,
+					port: inst.port,
+					managed: inst.managed,
+					status: inst.status,
+					...(inst.pid !== undefined && { pid: inst.pid }),
+					...(extUrl !== undefined && { url: extUrl }),
+					mullvadMcpRegistered: this.mullvadMcpRegisteredInstances.has(inst.id),
+				};
+			}),
+			{
+				mullvad: {
+					status: mullvad.status,
+					checkedAt: mullvad.checkedAt,
+					...(mullvad.errorCode !== undefined && { error: mullvad.errorCode }),
+				},
+			},
+		);
+
 		return {
 			ok: true,
 			uptime: (Date.now() - this.startTime) / 1000,
@@ -827,20 +925,8 @@ export class Daemon {
 			pinEnabled: this.pinHash !== null,
 			tlsEnabled: this.tlsEnabled,
 			keepAwake: this.keepAwake,
-			sandbox: detectAllInstancesSandboxPosture(
-				this.instanceManager.getInstances().map((inst) => {
-					const extUrl = this.instanceManager.getExternalUrl(inst.id);
-					return {
-						id: inst.id,
-						port: inst.port,
-						managed: inst.managed,
-						status: inst.status,
-						...(inst.pid !== undefined && { pid: inst.pid }),
-						...(extUrl !== undefined && { url: extUrl }),
-					};
-				}),
-			),
-			mullvad: this.mullvadSearch.getCachedHealthStatus(),
+			sandbox,
+			mullvad,
 			projects: Array.from(this.registry.slugs()).map((slug) => {
 				// biome-ignore lint/style/noNonNullAssertion: slug comes from registry.slugs(), entry is guaranteed
 				const entry = this.registry.get(slug)!;
@@ -858,6 +944,115 @@ export class Daemon {
 	}
 
 	// ─── Private: Helper methods ────────────────────────────────────────────
+
+	/** Get the running host-side Mullvad MCP server (if active). */
+	getMullvadMcpServer(): MullvadMcpServer | null {
+		return this.mullvadMcpServer;
+	}
+
+	/** Check whether `private_mullvad` MCP is actively registered on an instance. */
+	isMullvadMcpRegistered(instanceId: string): boolean {
+		return this.mullvadMcpRegisteredInstances.has(instanceId);
+	}
+
+	private resolveMullvadMcpPort(): number {
+		if (
+			this.mullvadMcpPortOption !== undefined &&
+			Number.isInteger(this.mullvadMcpPortOption) &&
+			this.mullvadMcpPortOption >= 1024 &&
+			this.mullvadMcpPortOption <= 65535
+		) {
+			return this.mullvadMcpPortOption;
+		}
+		const envPortRaw = process.env["CONDUIT_MULLVAD_MCP_PORT"]?.trim();
+		if (envPortRaw) {
+			const parsed = Number.parseInt(envPortRaw, 10);
+			if (Number.isInteger(parsed) && parsed >= 1024 && parsed <= 65535) {
+				return parsed;
+			}
+		}
+		return DEFAULT_MULLVAD_MCP_PORT;
+	}
+
+	private async startMullvadMcpServer(socketPath: string): Promise<void> {
+		try {
+			const sockDir = dirname(socketPath);
+			if (!existsSync(sockDir)) {
+				mkdirSync(sockDir, { recursive: true, mode: 0o700 });
+			}
+			const server = createMullvadMcpServer({
+				socketPath,
+				backend: {
+					searchDirect: (query, opts) =>
+						this.mullvadSearch.searchDirect(query, opts),
+					readDirect: (url, opts) => this.mullvadSearch.readDirect(url, opts),
+				},
+				onBackendError: () => {
+					this.mullvadSearch.invalidateHealth("exit_unverified");
+				},
+			});
+			await server.start();
+			this.mullvadMcpServer = server;
+			this.log.info(
+				{ socketPath },
+				"Host Mullvad MCP server listening (mode 0600)",
+			);
+		} catch (err) {
+			this.mullvadMcpServer = null;
+			this.log.warn(
+				{ socketPath, error: formatErrorDetail(err) },
+				"Failed to start host Mullvad MCP server (fail-closed)",
+			);
+		}
+	}
+
+	private async registerMullvadMcpForInstance(
+		instance: OpenCodeInstance,
+	): Promise<boolean> {
+		if (!this.mullvadMcpServer || this.shuttingDown) return false;
+		if (instance.status !== "healthy") {
+			this.mullvadMcpRegisteredInstances.delete(instance.id);
+			return false;
+		}
+		const url = this.resolveOpencodeUrl(instance.id);
+		if (!url || !isLoopbackUrl(url)) {
+			this.mullvadMcpRegisteredInstances.delete(instance.id);
+			return false;
+		}
+		const password =
+			instance.env?.["OPENCODE_SERVER_PASSWORD"] ??
+			process.env["OPENCODE_SERVER_PASSWORD"];
+		const username =
+			instance.env?.["OPENCODE_SERVER_USERNAME"] ??
+			process.env["OPENCODE_SERVER_USERNAME"] ??
+			"opencode";
+		const client = new OpenCodeClient({
+			baseUrl: url,
+			...(password ? { auth: { username, password } } : {}),
+			timeout: 5_000,
+			retries: 0,
+		});
+		const port = this.resolveMullvadMcpPort();
+		try {
+			await registerPrivateMullvadMcp(client, {
+				port,
+				token: this.mullvadMcpServer.token,
+			});
+			this.mullvadMcpRegisteredInstances.add(instance.id);
+			this.log.info(
+				{ instanceId: instance.id, port },
+				"Registered private_mullvad MCP on OpenCode instance",
+			);
+			return true;
+		} catch (err) {
+			this.mullvadMcpRegisteredInstances.delete(instance.id);
+			this.log.warn(
+				{ instanceId: instance.id, error: formatErrorDetail(err) },
+				"Failed to register private_mullvad MCP on OpenCode instance (fail-closed)",
+			);
+			return false;
+		}
+	}
 
 	private resolveOpencodeUrl(instanceId?: string): string | null {
 		if (!instanceId) {

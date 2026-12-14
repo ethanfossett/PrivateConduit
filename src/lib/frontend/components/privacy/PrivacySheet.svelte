@@ -6,13 +6,23 @@
 <!--   3. Browser & Session Hygiene (Clear drafts + Lock / Log out)            -->
 
 <script lang="ts">
-	import type { SandboxPosture } from "../../stores/discovery.svelte.js";
+	import {
+		discoveryState,
+		type MullvadHealthPosture,
+		refreshMullvadStatus,
+		type SandboxPosture,
+		type WebEgressMode,
+	} from "../../stores/discovery.svelte.js";
 	import { copyToClipboard } from "../../utils/clipboard.js";
 	import type { ProviderLocality } from "../../utils/provider-locality.js";
 	import Icon from "../shared/Icon.svelte";
 	import {
 		buildPrivacyViewModel,
 		clearBrowserPrivacyData,
+		deriveChatEgressMode,
+		deriveCodeEgressMode,
+		describeWebEgressMode,
+		formatMullvadCheckedAge,
 		lockAndLogout,
 	} from "./privacy-model.js";
 
@@ -23,13 +33,16 @@
 		providerName,
 		modelLabel,
 		readOnly = false,
-		sandboxPosture = null,
+		sandboxPosture,
+		mullvad,
+		egressMode,
 		temporary = false,
 		filesEnabled = false,
 		hasPdfs = false,
 		deleteFilesOnEnd = false,
 		onToggleReadOnly,
 		onToggleDeleteFilesOnEnd,
+		onReverifyMullvad,
 		onDraftsCleared,
 		onClose,
 	}: {
@@ -40,12 +53,15 @@
 		modelLabel?: string | undefined;
 		readOnly?: boolean | undefined;
 		sandboxPosture?: SandboxPosture | null | undefined;
+		mullvad?: MullvadHealthPosture | null | undefined;
+		egressMode?: WebEgressMode | null | undefined;
 		temporary?: boolean | undefined;
 		filesEnabled?: boolean | undefined;
 		hasPdfs?: boolean | undefined;
 		deleteFilesOnEnd?: boolean | undefined;
 		onToggleReadOnly?: (() => void) | undefined;
 		onToggleDeleteFilesOnEnd?: ((next: boolean) => void) | undefined;
+		onReverifyMullvad?: (() => Promise<void> | void) | undefined;
 		onDraftsCleared?: ((count: number) => void) | undefined;
 		onClose: () => void;
 	} = $props();
@@ -54,10 +70,30 @@
 	let previouslyFocused: HTMLElement | null = null;
 	let clearingDrafts = $state(false);
 	let loggingOut = $state(false);
+	let reverifyingMullvad = $state(false);
 	let hygieneStatus = $state("");
 	let copiedHint = $state(false);
+	let nowMs = $state(Date.now());
 
 	const SANDBOX_SETUP_CMD = "deploy/code/run-opencode.sh";
+
+	const effectiveSandboxPosture = $derived(
+		sandboxPosture !== undefined ? sandboxPosture : discoveryState.sandboxPosture,
+	);
+	const effectiveMullvad = $derived(
+		mullvad !== undefined ? mullvad : discoveryState.mullvadPosture,
+	);
+	const effectiveEgressMode = $derived(
+		egressMode !== undefined
+			? egressMode
+			: surface === "code"
+				? sandboxPosture !== undefined
+					? (sandboxPosture?.egressMode ?? null)
+					: (discoveryState.webEgressMode ??
+						effectiveSandboxPosture?.egressMode ??
+						null)
+				: undefined,
+	);
 
 	const vm = $derived(
 		buildPrivacyViewModel({
@@ -66,11 +102,61 @@
 			providerName,
 			modelLabel,
 			readOnly,
-			sandboxed: sandboxPosture ? sandboxPosture.sandboxed : null,
-			networkIsolated: sandboxPosture?.networkIsolated,
+			sandboxed: effectiveSandboxPosture
+				? effectiveSandboxPosture.sandboxed
+				: null,
+			networkIsolated: effectiveSandboxPosture?.networkIsolated,
+			webBridge: effectiveSandboxPosture?.webBridge,
+			egressMode: effectiveEgressMode,
+			mullvad: effectiveMullvad,
 			temporary,
 		}),
 	);
+
+	const sheetEgressMode = $derived<WebEgressMode>(
+		vm.egressMode ??
+			(surface === "chat"
+				? deriveChatEgressMode(effectiveMullvad)
+				: effectiveSandboxPosture
+					? deriveCodeEgressMode(
+							{
+								sandboxed: effectiveSandboxPosture.sandboxed,
+								networkIsolated: effectiveSandboxPosture.networkIsolated,
+								webBridge: effectiveSandboxPosture.webBridge,
+							},
+							effectiveMullvad,
+						)
+					: "direct_host"),
+	);
+
+	const egressDescriptor = $derived(describeWebEgressMode(sheetEgressMode));
+	const mullvadAgeLabel = $derived(
+		formatMullvadCheckedAge(effectiveMullvad, nowMs),
+	);
+
+	$effect(() => {
+		if (!open) return;
+		nowMs = Date.now();
+		const id = setInterval(() => {
+			nowMs = Date.now();
+		}, 5_000);
+		return () => clearInterval(id);
+	});
+
+	async function handleReverifyMullvad() {
+		if (reverifyingMullvad) return;
+		reverifyingMullvad = true;
+		try {
+			if (onReverifyMullvad) {
+				await onReverifyMullvad();
+			} else {
+				await refreshMullvadStatus(true);
+			}
+			nowMs = Date.now();
+		} finally {
+			reverifyingMullvad = false;
+		}
+	}
 
 	$effect(() => {
 		const el = dialogEl;
@@ -173,11 +259,11 @@
 		oncancel={handleCancel}
 		onkeydown={handleKeydown}
 		onclick={handleDialogClick}
-		class="fixed m-auto max-h-[90dvh] w-[calc(100%-1.5rem)] max-w-lg overflow-hidden rounded-2xl border border-border bg-bg-alt p-0 text-text shadow-[0_12px_40px_rgba(var(--shadow-rgb),0.5)] backdrop:bg-[rgba(var(--overlay-rgb),0.55)] backdrop:backdrop-blur-[2px]"
+		class="glass-dialog fixed m-auto max-h-[90dvh] w-[calc(100%-1.5rem)] max-w-lg overflow-hidden rounded-2xl p-0 text-text"
 	>
 		<div class="flex max-h-[90dvh] flex-col">
 			<!-- Header -->
-			<header class="flex items-center justify-between gap-3 border-b border-border px-5 py-3.5 shrink-0">
+			<header class="flex items-center justify-between gap-3 border-b border-border-subtle px-5 py-3.5 shrink-0">
 				<div class="flex items-center gap-2 min-w-0">
 					<Icon
 						name={vm.overallTone === "safe" ? "shield-check" : "shield"}
@@ -200,15 +286,84 @@
 
 			<!-- Body -->
 			<div class="flex-1 overflow-y-auto px-5 py-4 space-y-4 text-sm">
+				{#snippet egressCard()}
+					<div
+						data-testid="privacy-egress-card"
+						data-egress-mode={sheetEgressMode}
+						class="rounded-lg border px-3 py-2.5 text-xs space-y-2 {sheetEgressMode === 'mullvad_blocked'
+							? 'border-error/40 bg-error/10'
+							: egressDescriptor.tone === 'caution'
+								? 'border-warning/35 bg-warning-bg/70'
+								: 'border-border-subtle bg-bg-surface/75'}"
+					>
+						<div class="flex items-center justify-between gap-2 flex-wrap">
+							<span class="font-semibold text-text">Web &amp; Network Egress</span>
+							<span
+								data-testid="privacy-egress-badge"
+								class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium {sheetEgressMode === 'mullvad_blocked'
+									? 'border-error/40 bg-error/15 text-error'
+									: egressDescriptor.tone === 'safe'
+										? 'border-success/35 bg-success/12 text-success'
+										: 'border-warning/40 bg-warning-bg text-warning'}"
+							>
+								<Icon
+									name={sheetEgressMode === "mullvad_blocked"
+										? "shield-alert"
+										: egressDescriptor.tone === "safe"
+											? "shield-check"
+											: "triangle-alert"}
+									size={12}
+								/>
+								{egressDescriptor.label}
+							</span>
+						</div>
+
+						<div class="space-y-1">
+							<p class="font-medium text-text">{egressDescriptor.title}</p>
+							<p class="text-text-secondary leading-relaxed">
+								{egressDescriptor.explanation}
+							</p>
+							{#if surface === "code" && sheetEgressMode === "direct_host"}
+								<p class="text-text-muted">
+									Enable <code class="font-mono text-[11px] text-text">CONDUIT_SANDBOX_NO_NET=1</code> in Bubblewrap to isolate network egress.
+								</p>
+							{/if}
+						</div>
+
+						<div class="flex items-center justify-between gap-2 flex-wrap pt-0.5">
+							<span
+								data-testid="privacy-mullvad-age"
+								class="text-[11px] text-text-muted"
+							>
+								{mullvadAgeLabel}
+							</span>
+							<button
+								type="button"
+								data-testid="privacy-reverify-mullvad"
+								disabled={reverifyingMullvad}
+								class="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-border bg-bg-surface px-3 py-1.5 text-xs font-medium text-text hover:bg-bg-alt cursor-pointer disabled:opacity-50"
+								onclick={handleReverifyMullvad}
+							>
+								<Icon
+									name="refresh-cw"
+									size={13}
+									class={reverifyingMullvad ? "icon-spin-inline text-accent" : "text-text-muted"}
+								/>
+								<span>{reverifyingMullvad ? "Verifying…" : "Re-verify Mullvad"}</span>
+							</button>
+						</div>
+					</div>
+				{/snippet}
+
 				<!-- Section 1: Where prompts & files go -->
-				<section class="rounded-xl border border-border bg-bg p-3.5 space-y-2.5" aria-labelledby="privacy-sec-destination">
+				<section class="rounded-xl border border-border-subtle bg-bg-surface/65 p-3.5 space-y-2.5" aria-labelledby="privacy-sec-destination">
 					<div class="flex items-center justify-between gap-2 flex-wrap">
 						<h3 id="privacy-sec-destination" class="text-xs font-semibold uppercase tracking-wide text-text-muted">
 							1. Where prompts &amp; files go
 						</h3>
 						<span
 							class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium {vm.destinationTone === 'safe'
-								? 'border-success/35 bg-success/10 text-success'
+								? 'border-success/35 bg-success/12 text-success'
 								: 'border-warning/40 bg-warning-bg text-warning'}"
 						>
 							<Icon name={vm.destinationTone === "safe" ? "laptop" : "cloud"} size={12} />
@@ -224,7 +379,7 @@
 					</p>
 
 					<!-- Live Secret Protection status -->
-					<div class="flex items-start gap-2 rounded-lg border border-border-subtle bg-bg-surface/60 px-3 py-2 text-xs">
+					<div class="flex items-start gap-2 rounded-lg border border-border-subtle bg-bg/55 px-3 py-2 text-xs">
 						<Icon
 							name="shield-check"
 							size={15}
@@ -241,7 +396,9 @@
 					</div>
 
 					{#if surface === "chat"}
-						<div class="flex items-center justify-between gap-2 rounded-lg border border-border-subtle bg-bg-surface/40 px-3 py-2 text-xs">
+						{@render egressCard()}
+
+						<div class="flex items-center justify-between gap-2 rounded-lg border border-border-subtle bg-bg/45 px-3 py-2 text-xs">
 							<span class="text-text-muted">Conversation retention</span>
 							<span class="font-medium {temporary ? 'text-success' : 'text-text'}">
 								{vm.retentionLabel}
@@ -249,7 +406,7 @@
 						</div>
 
 						{#if filesEnabled || hasPdfs}
-							<div class="rounded-lg border border-border-subtle bg-bg-surface/40 px-3 py-2.5 space-y-2 text-xs">
+							<div class="rounded-lg border border-border-subtle bg-bg/45 px-3 py-2.5 space-y-2 text-xs">
 								<p class="text-text-secondary leading-relaxed">
 									Redactions apply to the model excerpt; original PDFs stay on your workstation until deleted.
 								</p>
@@ -272,7 +429,7 @@
 
 				<!-- Section 2: What the agent can change (Code only) -->
 				{#if surface === "code"}
-					<section class="rounded-xl border border-border bg-bg p-3.5 space-y-3" aria-labelledby="privacy-sec-access">
+					<section class="rounded-xl border border-border-subtle bg-bg-surface/65 p-3.5 space-y-3" aria-labelledby="privacy-sec-access">
 						<div class="flex items-center justify-between gap-2 flex-wrap">
 							<h3 id="privacy-sec-access" class="text-xs font-semibold uppercase tracking-wide text-text-muted">
 								2. What the agent can change
@@ -280,9 +437,9 @@
 							{#if vm.accessLabel}
 								<span
 									class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium {readOnly
-										? 'border-brand-b/35 bg-brand-b/10 text-brand-b'
-										: sandboxPosture?.sandboxed
-											? 'border-success/35 bg-success/10 text-success'
+										? 'border-brand-b/35 bg-brand-b/12 text-brand-b'
+										: effectiveSandboxPosture?.sandboxed
+											? 'border-success/35 bg-success/12 text-success'
 											: 'border-warning/40 bg-warning-bg text-warning'}"
 								>
 									{vm.accessLabel}
@@ -298,8 +455,8 @@
 								aria-checked={readOnly}
 								data-testid="privacy-readonly-toggle"
 								class="flex min-h-[48px] w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-colors cursor-pointer {readOnly
-									? 'border-brand-b/50 bg-brand-b/10'
-									: 'border-border bg-bg-surface/60 hover:bg-bg-surface'}"
+									? 'border-brand-b/50 bg-brand-b/12'
+									: 'border-border-subtle bg-bg/55 hover:bg-bg-alt/70'}"
 								onclick={onToggleReadOnly}
 							>
 								<div class="min-w-0">
@@ -322,14 +479,14 @@
 						{/if}
 
 						<!-- Honest sandbox posture explanation -->
-						<div class="rounded-lg border border-border-subtle bg-bg-surface/40 px-3 py-2.5 text-xs space-y-2">
-							{#if sandboxPosture?.sandboxed}
+						<div class="rounded-lg border border-border-subtle bg-bg/55 px-3 py-2.5 text-xs space-y-2">
+							{#if effectiveSandboxPosture?.sandboxed}
 								<div class="flex items-start gap-2">
 									<Icon name="shield-check" size={15} class="text-success shrink-0 mt-0.5" />
 									<div>
 										<p class="font-medium text-text">Isolated to this project via Bubblewrap</p>
 										<p class="text-text-muted mt-0.5">
-											{sandboxPosture.networkIsolated
+											{effectiveSandboxPosture.networkIsolated
 												? "Filesystem and network access are isolated inside the Bubblewrap sandbox."
 												: "Filesystem access is confined to this project folder inside Bubblewrap."}
 										</p>
@@ -343,13 +500,13 @@
 										<p class="text-text-muted leading-relaxed">
 											OpenCode is running with your host user permissions. Wrap it with Bubblewrap for folder isolation:
 										</p>
-										<div class="flex items-center gap-1.5 rounded-md border border-border bg-bg px-2.5 py-1.5">
+										<div class="flex items-center gap-1.5 rounded-md border border-border-subtle bg-bg-surface px-2.5 py-1.5">
 											<code class="font-mono text-[11px] text-text truncate flex-1 select-all">
 												{SANDBOX_SETUP_CMD}
 											</code>
 											<button
 												type="button"
-												class="min-h-[36px] sm:min-h-[28px] shrink-0 rounded border border-border bg-bg-surface px-2 py-0.5 text-[11px] font-medium text-text-muted hover:text-text cursor-pointer"
+												class="min-h-[36px] sm:min-h-[28px] shrink-0 rounded border border-border bg-bg px-2 py-0.5 text-[11px] font-medium text-text-muted hover:text-text cursor-pointer"
 												onclick={handleCopySandboxHint}
 											>
 												{copiedHint ? "Copied" : "Copy"}
@@ -359,11 +516,13 @@
 								</div>
 							{/if}
 						</div>
+
+						{@render egressCard()}
 					</section>
 				{/if}
 
 				<!-- Section 3: Browser & Session Hygiene -->
-				<section class="rounded-xl border border-border bg-bg p-3.5 space-y-2.5" aria-labelledby="privacy-sec-hygiene">
+				<section class="rounded-xl border border-border-subtle bg-bg-surface/65 p-3.5 space-y-2.5" aria-labelledby="privacy-sec-hygiene">
 					<h3 id="privacy-sec-hygiene" class="text-xs font-semibold uppercase tracking-wide text-text-muted">
 						{surface === "code" ? "3" : "2"}. Browser &amp; Session Hygiene
 					</h3>
@@ -387,7 +546,7 @@
 							type="button"
 							data-testid="privacy-logout-btn"
 							disabled={loggingOut}
-							class="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-error/35 bg-error/10 px-4 py-2 text-sm font-medium text-error hover:bg-error/15 cursor-pointer disabled:opacity-50"
+							class="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-error/35 bg-error/12 px-4 py-2 text-sm font-medium text-error hover:bg-error/18 cursor-pointer disabled:opacity-50"
 							onclick={handleLockAndLogout}
 						>
 							<Icon name="log-out" size={16} class="shrink-0" />
@@ -396,7 +555,7 @@
 					</div>
 
 					{#if hygieneStatus}
-						<p role="status" class="rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-xs text-success">
+						<p role="status" class="rounded-lg border border-success/30 bg-success/12 px-3 py-2 text-xs text-success">
 							{hygieneStatus}
 						</p>
 					{/if}

@@ -3192,3 +3192,153 @@ describe("instanceAdd handler — url threading", () => {
 		expect(capturedConfig!.url).toBeUndefined();
 	});
 });
+
+describe("Daemon Mullvad posture & optional MullvadMcpServer lifecycle", () => {
+	let tmpDir: string;
+
+	beforeEach(() => {
+		tmpDir = makeTmpDir("daemon-mullvad-mcp-");
+	});
+
+	afterEach(() => {
+		cleanTmpDir(tmpDir);
+	});
+
+	it("keeps MullvadMcpServer disabled when CONDUIT_MULLVAD_MCP_SOCK is unset and reports fail-closed egressMode in getStatus()", async () => {
+		const prevSock = process.env["CONDUIT_MULLVAD_MCP_SOCK"];
+		delete process.env["CONDUIT_MULLVAD_MCP_SOCK"];
+		try {
+			const d = new Daemon(daemonOpts(tmpDir));
+			await d.start();
+			expect(d.getMullvadMcpServer()).toBeNull();
+			const status = d.getStatus();
+			expect(status.sandbox?.egressMode).toBe("direct_host");
+			expect(status.sandbox?.webBridge).toBe("none");
+			expect(status.mullvad?.status).toBe("unconfigured");
+			await d.stop();
+		} finally {
+			if (prevSock !== undefined) {
+				process.env["CONDUIT_MULLVAD_MCP_SOCK"] = prevSock;
+			}
+		}
+	});
+
+	it("starts mode-0600 MullvadMcpServer, registers private_mullvad on loopback OpenCode, and cleans up on stop()", async () => {
+		const { createServer } = await import("node:http");
+		const { statSync } = await import("node:fs");
+		const { MullvadSearchService } = await import(
+			"../../../src/lib/privacy/mullvad-search.js"
+		);
+
+		const registeredCalls: Array<{
+			method: string;
+			url: string;
+			body: Record<string, unknown>;
+		}> = [];
+
+		// Minimal mock OpenCode server accepting health + PUT /api/experimental/mcp/private_mullvad
+		const mockOpenCode = createServer((req, res) => {
+			if (req.url === "/api/location" && req.method === "GET") {
+				res.writeHead(200, { "Content-Type": "application/json" });
+				res.end(JSON.stringify({ ok: true }));
+				return;
+			}
+			if (
+				req.url === "/api/experimental/mcp/private_mullvad" &&
+				req.method === "PUT"
+			) {
+				const chunks: Buffer[] = [];
+				req.on("data", (c: Buffer) => chunks.push(c));
+				req.on("end", () => {
+					registeredCalls.push({
+						method: req.method ?? "",
+						url: req.url ?? "",
+						body: JSON.parse(Buffer.concat(chunks).toString("utf8")),
+					});
+					res.writeHead(204);
+					res.end();
+				});
+				return;
+			}
+			res.writeHead(404);
+			res.end();
+		});
+		await new Promise<void>((resolve) =>
+			mockOpenCode.listen(0, "127.0.0.1", () => resolve()),
+		);
+		const ocPort = (mockOpenCode.address() as import("node:net").AddressInfo)
+			.port;
+
+		const mcpSockPath = join(tmpDir, "mullvad-mcp.sock");
+		const mullvadSearch = new MullvadSearchService({
+			backend: {
+				lookup: async () => [],
+				readPage: async () => "ok",
+				verifyMullvad: async () => true,
+			},
+		});
+
+		const d = new Daemon({
+			...daemonOpts(tmpDir),
+			opencodeUrl: `http://127.0.0.1:${ocPort}`,
+			mullvadMcpSocketPath: mcpSockPath,
+			mullvadMcpPort: 8755,
+			mullvadSearch,
+		});
+
+		try {
+			await d.start();
+			const mcpServer = d.getMullvadMcpServer();
+			expect(mcpServer).not.toBeNull();
+			expect(existsSync(mcpSockPath)).toBe(true);
+			expect(statSync(mcpSockPath).mode & 0o777).toBe(0o600);
+
+			// Trigger instance health transition -> registers private_mullvad
+			const mgr = (
+				d as unknown as {
+					instanceManager: import("../../../src/lib/instance/instance-manager.js").InstanceManager;
+				}
+			).instanceManager;
+			const inst = mgr.getInstances().find((i) => i.id === "default");
+			expect(inst).toBeDefined();
+			if (inst) {
+				(inst as { status: string }).status = "healthy";
+				mgr.emit("status_changed", inst);
+			}
+
+			// Wait for async MCP registration to complete
+			const deadline = Date.now() + 3_000;
+			while (!d.isMullvadMcpRegistered("default") && Date.now() < deadline) {
+				await new Promise((r) => setTimeout(r, 25));
+			}
+
+			expect(d.isMullvadMcpRegistered("default")).toBe(true);
+			expect(registeredCalls).toHaveLength(1);
+			expect(registeredCalls[0]?.body).toEqual({
+				config: {
+					type: "remote",
+					url: "http://127.0.0.1:8755/mcp",
+					headers: {
+						Authorization: `Bearer ${mcpServer?.token}`,
+					},
+					oauth: false,
+				},
+			});
+
+			// Verify Mullvad health warmed up & getStatus includes live posture
+			await mullvadSearch.getHealthStatus({ force: true });
+			const status = d.getStatus();
+			expect(status.mullvad?.status).toBe("verified");
+			expect(status.sandbox?.mullvad?.status).toBe("verified");
+			expect(status.sandbox?.instances?.["default"]).toBeDefined();
+
+			await d.stop();
+			expect(d.getMullvadMcpServer()).toBeNull();
+			expect(d.isMullvadMcpRegistered("default")).toBe(false);
+			expect(existsSync(mcpSockPath)).toBe(false);
+		} finally {
+			await d.stop();
+			await new Promise<void>((resolve) => mockOpenCode.close(() => resolve()));
+		}
+	});
+});

@@ -1,6 +1,14 @@
 <script lang="ts">
+	import { onMount } from "svelte";
 	import type { ChatConversation, ChatModel } from "../../../chat/types.js";
+	import {
+		discoveryState,
+		type MullvadHealthPosture,
+		refreshMullvadStatus,
+		type WebEgressMode,
+	} from "../../stores/discovery.svelte.js";
 	import { getLastCodeRoute, navigate } from "../../stores/router.svelte.js";
+	import { deriveChatEgressMode } from "../privacy/privacy-model.js";
 	import PrivacyStatusPill from "../privacy/PrivacyStatusPill.svelte";
 	import AlertsButton from "../shared/AlertsButton.svelte";
 	import Icon from "../shared/Icon.svelte";
@@ -15,6 +23,8 @@
 		contextEnabled,
 		showContext,
 		filesEnabled,
+		mullvadPosture: mullvadPostureOverride,
+		webEgressMode: webEgressModeOverride,
 		onOpenPrivacy,
 		onToggleDrawer,
 		onToggleContext,
@@ -32,6 +42,8 @@
 		contextEnabled: boolean;
 		showContext: boolean;
 		filesEnabled: boolean;
+		mullvadPosture?: MullvadHealthPosture | null | undefined;
+		webEgressMode?: WebEgressMode | null | undefined;
 		onOpenPrivacy?: (() => void) | undefined;
 		onToggleDrawer: () => void;
 		onToggleContext: () => void;
@@ -44,6 +56,28 @@
 		onExport: () => void;
 		onDelete: () => void;
 	} = $props();
+
+	onMount(() => {
+		if (
+			mullvadPostureOverride === undefined &&
+			!discoveryState.mullvadPosture
+		) {
+			void refreshMullvadStatus();
+		}
+	});
+
+	const mullvadPosture = $derived(
+		mullvadPostureOverride !== undefined
+			? mullvadPostureOverride
+			: discoveryState.mullvadPosture,
+	);
+	const chatEgressMode = $derived(
+		webEgressModeOverride !== undefined
+			? webEgressModeOverride
+			: mullvadPosture
+				? deriveChatEgressMode(mullvadPosture)
+				: null,
+	);
 
 	let menuOpen = $state(false);
 	let confirmDelete = $state(false);
@@ -102,7 +136,7 @@
 	}
 </script>
 
-<header class="flex min-h-[48px] shrink-0 items-center justify-between gap-2 border-b border-border bg-bg pt-[env(safe-area-inset-top,0px)] pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))] max-md:pl-[max(0.5rem,env(safe-area-inset-left,0px))] max-md:pr-[max(0.5rem,env(safe-area-inset-right,0px))]">
+<header class="glass-bar flex min-h-[48px] shrink-0 items-center justify-between gap-2 border-b pt-[calc(env(safe-area-inset-top,0px)+0.25rem)] pb-1 pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))] max-md:pl-[max(0.5rem,env(safe-area-inset-left,0px))] max-md:pr-[max(0.5rem,env(safe-area-inset-right,0px))]">
 	<div class="flex min-w-0 items-center gap-2">
 		{#if enabled}
 			<button
@@ -116,19 +150,19 @@
 			</button>
 		{/if}
 		<nav
-			aria-label="Conduit modes"
-			class="flex shrink-0 items-center gap-0.5 rounded-lg border border-border-subtle bg-bg-surface p-0.5 text-sm"
+			aria-label="Workspace modes"
+			class="glass-surface flex shrink-0 items-center gap-0.5 rounded-full p-0.5 text-xs md:text-sm"
 		>
 			<span
 				aria-current="page"
-				class="rounded-md bg-bg-alt px-2.5 py-1 font-semibold text-text"
+				class="inline-flex min-h-[44px] md:min-h-[30px] items-center rounded-full border border-accent/25 bg-accent/15 px-2.5 md:px-3 py-1 font-semibold text-text"
 			>
 				Chat
 			</span>
 			<a
 				href={lastCodeRoute}
 				onclick={handleCodeNav}
-				class="rounded-md px-2.5 py-1 text-text-muted no-underline transition-colors hover:text-text"
+				class="inline-flex min-h-[44px] md:min-h-[30px] items-center rounded-full px-2.5 md:px-3 py-1 text-text-muted no-underline transition-colors hover:text-text"
 			>
 				Code
 			</a>
@@ -152,6 +186,8 @@
 				locality={modelChoice?.local ? "local" : "hosted"}
 				providerName={modelChoice?.label ?? "Cloud"}
 				modelLabel={modelChoice?.label}
+				mullvad={mullvadPosture}
+				egressMode={chatEgressMode}
 				temporary={chat?.temporary ?? false}
 				onclick={onOpenPrivacy}
 			/>
@@ -196,7 +232,7 @@
 				</button>
 				{#if menuOpen}
 					<div
-						class="absolute right-0 top-full z-30 mt-1.5 w-72 max-w-[calc(100vw-1rem)] space-y-2.5 rounded-xl border border-border bg-bg-surface p-3 text-sm shadow-xl"
+						class="glass-modal absolute right-0 top-full z-30 mt-1.5 w-72 max-w-[calc(100vw-1rem)] space-y-2.5 rounded-2xl p-3 text-sm"
 					>
 						<div class="border-b border-border-subtle pb-2">
 							<p class="truncate text-xs font-medium text-text">
@@ -227,7 +263,7 @@
 								/>
 								<button
 									type="submit"
-									class="min-h-[40px] sm:min-h-[34px] rounded-lg border border-border px-2.5 text-xs font-medium text-text hover:bg-bg-alt disabled:opacity-50"
+									class="min-h-[44px] sm:min-h-[34px] rounded-lg border border-border px-2.5 text-xs font-medium text-text hover:bg-bg-alt disabled:opacity-50"
 									disabled={busy || sending || !titleDraft.trim()}
 								>
 									Rename
@@ -239,7 +275,7 @@
 							{#if contextEnabled}
 								<button
 									type="button"
-									class="flex min-h-[40px] items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-sm text-text hover:bg-bg-alt sm:hidden"
+									class="flex min-h-[44px] items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-sm text-text hover:bg-bg-alt sm:hidden"
 									aria-expanded={showContext}
 									onclick={() => {
 										menuOpen = false;
@@ -253,7 +289,7 @@
 							{#if filesEnabled && !chat.temporary}
 								<button
 									type="button"
-									class="flex min-h-[40px] sm:min-h-[34px] items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm text-text hover:bg-bg-alt disabled:opacity-50"
+									class="flex min-h-[44px] sm:min-h-[34px] items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm text-text hover:bg-bg-alt disabled:opacity-50"
 									disabled={busy || sending}
 									onclick={() => {
 										menuOpen = false;
@@ -267,7 +303,7 @@
 							{#if !chat.temporary}
 								<button
 									type="button"
-									class="flex min-h-[40px] sm:min-h-[34px] items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm text-text hover:bg-bg-alt disabled:opacity-50"
+									class="flex min-h-[44px] sm:min-h-[34px] items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm text-text hover:bg-bg-alt disabled:opacity-50"
 									disabled={busy || sending}
 									onclick={() => {
 										onUpdateMetadata({ pinned: !chat.pinned });
@@ -279,7 +315,7 @@
 								</button>
 								<button
 									type="button"
-									class="flex min-h-[40px] sm:min-h-[34px] items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm text-text hover:bg-bg-alt disabled:opacity-50"
+									class="flex min-h-[44px] sm:min-h-[34px] items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm text-text hover:bg-bg-alt disabled:opacity-50"
 									disabled={busy || sending}
 									onclick={() => {
 										onUpdateMetadata({ archived: !chat.archived });
@@ -291,7 +327,7 @@
 								</button>
 								<button
 									type="button"
-									class="flex min-h-[40px] sm:min-h-[34px] items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm text-text hover:bg-bg-alt"
+									class="flex min-h-[44px] sm:min-h-[34px] items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm text-text hover:bg-bg-alt"
 									onclick={() => {
 										onExport();
 										menuOpen = false;
@@ -308,7 +344,7 @@
 								<div class="flex items-center justify-between gap-2">
 									<button
 										type="button"
-										class="min-h-[40px] sm:min-h-[34px] flex-1 rounded-lg bg-error/15 px-2.5 text-xs font-medium text-error hover:bg-error/25 disabled:opacity-50"
+										class="min-h-[44px] sm:min-h-[34px] flex-1 rounded-lg bg-error/15 px-2.5 text-xs font-medium text-error hover:bg-error/25 disabled:opacity-50"
 										disabled={busy}
 										onclick={() => {
 											menuOpen = false;
@@ -320,7 +356,7 @@
 									</button>
 									<button
 										type="button"
-										class="min-h-[40px] sm:min-h-[34px] rounded-lg border border-border px-2.5 text-xs text-text-muted hover:bg-bg-alt hover:text-text"
+										class="min-h-[44px] sm:min-h-[34px] rounded-lg border border-border px-2.5 text-xs text-text-muted hover:bg-bg-alt hover:text-text"
 										onclick={() => (confirmDelete = false)}
 									>
 										Cancel
@@ -329,7 +365,7 @@
 							{:else}
 								<button
 									type="button"
-									class="flex min-h-[40px] sm:min-h-[34px] w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm text-error hover:bg-bg-alt disabled:opacity-50"
+									class="flex min-h-[44px] sm:min-h-[34px] w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm text-error hover:bg-bg-alt disabled:opacity-50"
 									disabled={busy || sending}
 									onclick={() => (confirmDelete = true)}
 								>

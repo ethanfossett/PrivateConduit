@@ -18,6 +18,7 @@ vi.stubGlobal("window", {
 
 import {
 	clearTransitionLog,
+	formatDocumentTitle,
 	getCurrentRoute,
 	getCurrentSessionId,
 	getCurrentSlug,
@@ -27,6 +28,7 @@ import {
 	replaceRoute,
 	routerState,
 	slugState,
+	syncDocumentTitle,
 	syncSlugState,
 } from "../../../src/lib/frontend/stores/router.svelte.js";
 
@@ -296,5 +298,46 @@ describe("transition log", () => {
 		const log2 = getTransitionLog();
 		expect(log1).not.toBe(log2);
 		expect(log1).toEqual(log2);
+	});
+});
+
+// ─── Dynamic document <title> (Section 1.3) ─────────────────────────────────
+
+describe("formatDocumentTitle & syncDocumentTitle", () => {
+	it("formats titles across all 5 routes per Private Conduit v2 Section 1.3", () => {
+		expect(formatDocumentTitle({ page: "dashboard" })).toBe("Private Conduit");
+		expect(formatDocumentTitle({ page: "auth" })).toBe("Private Conduit");
+		expect(formatDocumentTitle({ page: "setup" })).toBe("Private Conduit");
+		expect(formatDocumentTitle({ page: "conversation" })).toBe(
+			"Private Conduit · Chat",
+		);
+		expect(formatDocumentTitle({ page: "chat", slug: "private-conduit" })).toBe(
+			"private-conduit · Private Conduit",
+		);
+		expect(formatDocumentTitle({ page: "chat", slug: "" })).toBe(
+			"Private Conduit · Code",
+		);
+		expect(formatDocumentTitle({ page: "chat", slug: "repo" }, "My Repo")).toBe(
+			"My Repo · Private Conduit",
+		);
+	});
+
+	it("syncs document.title on navigation when document is available", () => {
+		const fakeDoc = { title: "" };
+		vi.stubGlobal("document", fakeDoc);
+		try {
+			navigate("/chat");
+			expect(fakeDoc.title).toBe("Private Conduit · Chat");
+			navigate("/p/alpha/s/ses_1");
+			expect(fakeDoc.title).toBe("alpha · Private Conduit");
+			navigate("/auth");
+			expect(fakeDoc.title).toBe("Private Conduit");
+			expect(syncDocumentTitle({ page: "chat", slug: "" })).toBe(
+				"Private Conduit · Code",
+			);
+			expect(fakeDoc.title).toBe("Private Conduit · Code");
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 });

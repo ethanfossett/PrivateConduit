@@ -85,7 +85,8 @@ function extractSlug(path: string): string | null {
 }
 
 /**
- * Update slugState.current if the slug extracted from the path differs.
+ * Update slugState.current if the slug extracted from the path differs,
+ * and synchronize the dynamic document `<title>`.
  * Call this whenever routerState.path is written.
  * Exported for test use when setting routerState.path directly.
  */
@@ -94,6 +95,51 @@ export function syncSlugState(path: string): void {
 	if (slug !== slugState.current) {
 		slugState.current = slug;
 	}
+	syncDocumentTitle(parseRoutePath(path));
+}
+
+/**
+ * Format the dynamic document `<title>` per Private Conduit v2 Section 1.3:
+ * - Dashboard / Auth / Setup: `Private Conduit`
+ * - Chat: `Private Conduit · Chat`
+ * - Code: `<project> · Private Conduit` (fallback `Private Conduit · Code`)
+ */
+export function formatDocumentTitle(
+	route: Route,
+	projectTitle?: string | null,
+): string {
+	switch (route.page) {
+		case "conversation":
+			return "Private Conduit · Chat";
+		case "chat": {
+			const rawLabel = (projectTitle ?? route.slug ?? "").trim();
+			let label = rawLabel;
+			if (rawLabel && projectTitle === undefined) {
+				try {
+					label = decodeURIComponent(rawLabel).trim();
+				} catch {
+					label = rawLabel;
+				}
+			}
+			return label ? `${label} · Private Conduit` : "Private Conduit · Code";
+		}
+		case "dashboard":
+		case "auth":
+		case "setup":
+			return "Private Conduit";
+	}
+}
+
+/** Sync `document.title` to the given (or current) route. Safe in SSR/Node. */
+export function syncDocumentTitle(
+	route?: Route,
+	projectTitle?: string | null,
+): string {
+	const title = formatDocumentTitle(route ?? getCurrentRoute(), projectTitle);
+	if (typeof document !== "undefined") {
+		document.title = title;
+	}
+	return title;
 }
 
 // ─── Transition log (dev-mode route debugging) ─────────────────────────────
@@ -148,10 +194,7 @@ export const slugState = $state({
 // Components should wrap in $derived() for reactive caching:
 //   const route = $derived(getCurrentRoute());
 
-/** Parse current pathname into a typed Route. */
-export function getCurrentRoute(): Route {
-	const path = routerState.path;
-
+function parseRoutePath(path: string): Route {
 	if (path === "/auth" || path === "/auth/") {
 		return { page: "auth" };
 	}
@@ -181,6 +224,11 @@ export function getCurrentRoute(): Route {
 
 	// Root or fallback = dashboard
 	return { page: "dashboard" };
+}
+
+/** Parse current pathname into a typed Route. */
+export function getCurrentRoute(): Route {
+	return parseRoutePath(routerState.path);
 }
 
 /** Get the current project slug (null if not on a chat page). */
@@ -238,6 +286,7 @@ export function replaceRoute(path: string): void {
 
 if (typeof window !== "undefined") {
 	setLastCodeRoute(window.location.pathname);
+	syncDocumentTitle(parseRoutePath(window.location.pathname));
 	window.addEventListener("popstate", () => {
 		routerState.path = window.location.pathname;
 		routerState.search = window.location.search;

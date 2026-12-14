@@ -18,10 +18,35 @@ import { sessionState } from "./session.svelte.js";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
+export type WebEgressMode =
+	| "mullvad_verified"
+	| "offline"
+	| "mullvad_blocked"
+	| "direct_host";
+
+export type WebBridgeKind = "mullvad-mcp" | "none";
+
+export type MullvadHealthStatus = "verified" | "blocked" | "unconfigured";
+
+export interface MullvadHealthPosture {
+	configured?: boolean;
+	status: MullvadHealthStatus;
+	checkedAt?: number;
+	ttlMs?: number;
+	errorCode?: string;
+	error?: string;
+	exitCountry?: string;
+	exitCity?: string;
+}
+
 export interface SandboxPosture {
 	sandboxed: boolean;
 	sandboxMode: "bwrap" | "host";
 	networkIsolated: boolean;
+	source?: "process" | "env" | "unknown";
+	webBridge?: WebBridgeKind;
+	egressMode?: WebEgressMode;
+	mullvad?: MullvadHealthPosture;
 }
 
 // ─── State ──────────────────────────────────────────────────────────────────
@@ -32,6 +57,96 @@ const sessionModels = $state<
 const unscopedModel = $state({ modelId: "", providerId: "" });
 let unscopedReadOnly = $state(false);
 let sandboxPostureInFlight: Promise<SandboxPosture | null> | null = null;
+let mullvadStatusInFlight: Promise<MullvadHealthPosture | null> | null = null;
+
+/**
+ * Derive fail-closed Code `WebEgressMode` from server-reported `SandboxPosture`
+ * and the freshest `MullvadHealthPosture`.
+ */
+export function resolveCodeWebEgressMode(
+	sandbox: SandboxPosture | null | undefined,
+	mullvad: MullvadHealthPosture | null | undefined,
+): WebEgressMode | null {
+	if (!sandbox) return null;
+	if (!sandbox.sandboxed || !sandbox.networkIsolated) {
+		return "direct_host";
+	}
+	if (sandbox.webBridge === "mullvad-mcp") {
+		return mullvad?.status === "verified"
+			? "mullvad_verified"
+			: "mullvad_blocked";
+	}
+	if (sandbox.webBridge === "none") {
+		return "offline";
+	}
+	if (sandbox.egressMode) {
+		if (
+			sandbox.egressMode === "mullvad_verified" &&
+			mullvad &&
+			mullvad.status !== "verified"
+		) {
+			return "mullvad_blocked";
+		}
+		if (
+			sandbox.egressMode === "mullvad_blocked" &&
+			mullvad?.status === "verified"
+		) {
+			return "mullvad_verified";
+		}
+		return sandbox.egressMode;
+	}
+	return "offline";
+}
+
+function normalizeMullvadPosture(raw: unknown): MullvadHealthPosture | null {
+	if (!raw || typeof raw !== "object") return null;
+	const obj = raw as Record<string, unknown>;
+	const rawStatus = obj["status"];
+	const configured =
+		typeof obj["configured"] === "boolean"
+			? obj["configured"]
+			: rawStatus === "verified" || rawStatus === "blocked";
+	let status: MullvadHealthStatus;
+	if (
+		rawStatus === "verified" ||
+		rawStatus === "blocked" ||
+		rawStatus === "unconfigured"
+	) {
+		status = rawStatus;
+	} else if (obj["mullvad"] === true) {
+		status = "verified";
+	} else if (configured) {
+		status = "blocked";
+	} else {
+		status = "unconfigured";
+	}
+	const posture: MullvadHealthPosture = {
+		configured,
+		status,
+	};
+	if (
+		typeof obj["checkedAt"] === "number" &&
+		Number.isFinite(obj["checkedAt"])
+	) {
+		posture.checkedAt = obj["checkedAt"];
+	}
+	if (typeof obj["ttlMs"] === "number" && Number.isFinite(obj["ttlMs"])) {
+		posture.ttlMs = obj["ttlMs"];
+	}
+	if (typeof obj["errorCode"] === "string") {
+		posture.errorCode = obj["errorCode"];
+	}
+	if (typeof obj["error"] === "string") {
+		posture.error = obj["error"];
+	}
+	if (typeof obj["exitCountry"] === "string") {
+		posture.exitCountry = obj["exitCountry"];
+	}
+	if (typeof obj["exitCity"] === "string") {
+		posture.exitCity = obj["exitCity"];
+	}
+	return posture;
+}
 
 function currentModelSelection() {
 	return (
@@ -73,6 +188,10 @@ export const discoveryState = $state({
 	previousPrimaryAgents: {} as Record<string, string>,
 	/** Runtime sandbox posture reported by GET /api/status. */
 	sandboxPosture: null as SandboxPosture | null,
+	/** Live Mullvad VPN health posture reported by /api/status or /api/privacy/research/status. */
+	mullvadPosture: null as MullvadHealthPosture | null,
+	/** Server-derived Code web egress mode hydrated from /api/status and Mullvad refreshes. */
+	webEgressMode: null as WebEgressMode | null,
 	get readOnly(): boolean {
 		const sid = sessionState.currentId;
 		return sid ? Boolean(this.sessionReadOnly[sid]) : unscopedReadOnly;
@@ -443,8 +562,9 @@ export function getCurrentProviderLocality(): ProviderLocality {
 }
 
 /**
- * Fetch runtime sandbox posture from `GET /api/status` and update
- * `discoveryState.sandboxPosture`. Guarded against duplicate concurrent calls.
+ * Fetch runtime sandbox posture and Mullvad health from `GET /api/status` and
+ * update `discoveryState.{sandboxPosture, mullvadPosture, webEgressMode}`.
+ * Guarded against duplicate concurrent calls.
  */
 export async function refreshSandboxPosture(): Promise<SandboxPosture | null> {
 	if (sandboxPostureInFlight) return sandboxPostureInFlight;
@@ -456,8 +576,19 @@ export async function refreshSandboxPosture(): Promise<SandboxPosture | null> {
 			if (!res.ok) return discoveryState.sandboxPosture;
 			const data = (await res.json()) as {
 				sandbox?: SandboxPosture | null;
+				mullvad?: unknown;
 			};
 			discoveryState.sandboxPosture = data.sandbox ?? null;
+			const parsedMullvad = normalizeMullvadPosture(
+				data.mullvad ?? data.sandbox?.mullvad ?? null,
+			);
+			if (parsedMullvad !== null || "mullvad" in data) {
+				discoveryState.mullvadPosture = parsedMullvad;
+			}
+			discoveryState.webEgressMode = resolveCodeWebEgressMode(
+				discoveryState.sandboxPosture,
+				discoveryState.mullvadPosture,
+			);
 			return discoveryState.sandboxPosture;
 		} catch {
 			return discoveryState.sandboxPosture;
@@ -466,6 +597,53 @@ export async function refreshSandboxPosture(): Promise<SandboxPosture | null> {
 		}
 	})();
 	return sandboxPostureInFlight;
+}
+
+/**
+ * Probe live Mullvad VPN tunnel posture from `GET /api/privacy/research/status`
+ * (passing `?fresh=1` when `force` is true to bypass the 15s TTL cache) and
+ * update `discoveryState.mullvadPosture` and `discoveryState.webEgressMode`.
+ */
+export async function refreshMullvadStatus(
+	force = false,
+): Promise<MullvadHealthPosture | null> {
+	if (!force && mullvadStatusInFlight) return mullvadStatusInFlight;
+	const url = `/api/privacy/research/status${force ? "?fresh=1" : ""}`;
+	let request: Promise<MullvadHealthPosture | null> | null = null;
+	request = (async () => {
+		try {
+			const res = await fetch(url, {
+				credentials: "same-origin",
+			});
+			if (!res.ok) return discoveryState.mullvadPosture;
+			const data: unknown = await res.json();
+			const posture = normalizeMullvadPosture(data);
+			if (posture) {
+				discoveryState.mullvadPosture = posture;
+				const nextEgress = resolveCodeWebEgressMode(
+					discoveryState.sandboxPosture,
+					posture,
+				);
+				discoveryState.webEgressMode = nextEgress;
+				if (discoveryState.sandboxPosture) {
+					discoveryState.sandboxPosture = {
+						...discoveryState.sandboxPosture,
+						...(nextEgress !== null && { egressMode: nextEgress }),
+						mullvad: posture,
+					};
+				}
+			}
+			return discoveryState.mullvadPosture;
+		} catch {
+			return discoveryState.mullvadPosture;
+		} finally {
+			if (mullvadStatusInFlight === request) {
+				mullvadStatusInFlight = null;
+			}
+		}
+	})();
+	mullvadStatusInFlight = request;
+	return request;
 }
 
 /** Per-chat custom system prompt, sent on session view/switch and on change. */
@@ -500,4 +678,6 @@ export function clearDiscoveryState(): void {
 		delete discoveryState.previousPrimaryAgents[sessionId];
 	unscopedReadOnly = false;
 	discoveryState.sandboxPosture = null;
+	discoveryState.mullvadPosture = null;
+	discoveryState.webEgressMode = null;
 }

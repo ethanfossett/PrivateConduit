@@ -1,5 +1,5 @@
 // ─── Discovery Store Tests ───────────────────────────────────────────────────
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	clearDiscoveryState,
 	discoveryState,
@@ -13,6 +13,9 @@ import {
 	handleModelInfo,
 	handleModelList,
 	handleSkillList,
+	refreshMullvadStatus,
+	refreshSandboxPosture,
+	resolveCodeWebEgressMode,
 	setActiveAgent,
 	setActiveModel,
 } from "../../../src/lib/frontend/stores/discovery.svelte.js";
@@ -335,5 +338,124 @@ describe("handleDefaultModelInfo", () => {
 		});
 		expect(discoveryState.defaultModelId).toBe("model-b");
 		expect(discoveryState.defaultProviderId).toBe("provider-b");
+	});
+});
+
+// ─── Mullvad & Web Egress Posture ───────────────────────────────────────────
+
+describe("Mullvad posture & refreshMullvadStatus", () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
+	});
+
+	it("hydrates mullvadPosture and webEgressMode from GET /api/status", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn().mockResolvedValue({
+				ok: true,
+				json: async () => ({
+					sandbox: {
+						sandboxed: true,
+						sandboxMode: "bwrap",
+						networkIsolated: true,
+						webBridge: "mullvad-mcp",
+						egressMode: "mullvad_verified",
+					},
+					mullvad: {
+						configured: true,
+						status: "verified",
+						checkedAt: 123456,
+						ttlMs: 15_000,
+					},
+				}),
+			}),
+		);
+
+		await refreshSandboxPosture();
+		expect(discoveryState.mullvadPosture).toEqual({
+			configured: true,
+			status: "verified",
+			checkedAt: 123456,
+			ttlMs: 15_000,
+		});
+		expect(discoveryState.webEgressMode).toBe("mullvad_verified");
+	});
+
+	it("calls GET /api/privacy/research/status(?fresh=1) and updates webEgressMode live", async () => {
+		discoveryState.sandboxPosture = {
+			sandboxed: true,
+			sandboxMode: "bwrap",
+			networkIsolated: true,
+			webBridge: "mullvad-mcp",
+			egressMode: "mullvad_verified",
+		};
+		const fetchSpy = vi
+			.fn()
+			.mockResolvedValueOnce({
+				ok: true,
+				json: async () => ({
+					mullvad: false,
+					configured: true,
+					status: "blocked",
+					checkedAt: 2000,
+					ttlMs: 15_000,
+					errorCode: "exit_unverified",
+				}),
+			})
+			.mockResolvedValueOnce({
+				ok: true,
+				json: async () => ({
+					mullvad: true,
+					configured: true,
+					status: "verified",
+					checkedAt: 3000,
+					ttlMs: 15_000,
+				}),
+			});
+		vi.stubGlobal("fetch", fetchSpy);
+
+		const first = await refreshMullvadStatus();
+		expect(fetchSpy).toHaveBeenNthCalledWith(
+			1,
+			"/api/privacy/research/status",
+			{ credentials: "same-origin" },
+		);
+		expect(first?.status).toBe("blocked");
+		expect(discoveryState.webEgressMode).toBe("mullvad_blocked");
+
+		const second = await refreshMullvadStatus(true);
+		expect(fetchSpy).toHaveBeenNthCalledWith(
+			2,
+			"/api/privacy/research/status?fresh=1",
+			{ credentials: "same-origin" },
+		);
+		expect(second?.status).toBe("verified");
+		expect(discoveryState.webEgressMode).toBe("mullvad_verified");
+	});
+
+	it("fails closed when resolving Code WebEgressMode", () => {
+		expect(
+			resolveCodeWebEgressMode(
+				{
+					sandboxed: true,
+					sandboxMode: "bwrap",
+					networkIsolated: false,
+					webBridge: "mullvad-mcp",
+				},
+				{ configured: true, status: "verified" },
+			),
+		).toBe("direct_host");
+		expect(
+			resolveCodeWebEgressMode(
+				{
+					sandboxed: true,
+					sandboxMode: "bwrap",
+					networkIsolated: true,
+					webBridge: "none",
+				},
+				{ configured: true, status: "verified" },
+			),
+		).toBe("offline");
 	});
 });

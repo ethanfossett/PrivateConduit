@@ -11,8 +11,11 @@
 		getActiveModel,
 		getCurrentProviderLocality,
 		isCurrentSessionReadOnly,
+		type MullvadHealthPosture,
 		refreshSandboxPosture,
+		type SandboxPosture,
 		toggleReadOnlyMode,
+		type WebEgressMode,
 	} from "../../stores/discovery.svelte.js";
 	import { sessionState } from "../../stores/session.svelte.js";
 	import {
@@ -28,13 +31,39 @@
 	import PrivacySheet from "../privacy/PrivacySheet.svelte";
 	import PrivacyStatusPill from "../privacy/PrivacyStatusPill.svelte";
 
+	let {
+		sandboxPosture: sandboxPostureOverride,
+		mullvadPosture: mullvadPostureOverride,
+		webEgressMode: webEgressModeOverride,
+	}: {
+		sandboxPosture?: SandboxPosture | null | undefined;
+		mullvadPosture?: MullvadHealthPosture | null | undefined;
+		webEgressMode?: WebEgressMode | null | undefined;
+	} = $props();
+
 	onMount(() => {
 		void refreshSandboxPosture();
 	});
 
 	// ─── Derived state ─────────────────────────────────────────────────────────
 
-	const sandboxPosture = $derived(discoveryState.sandboxPosture);
+	const sandboxPosture = $derived(
+		sandboxPostureOverride !== undefined
+			? sandboxPostureOverride
+			: discoveryState.sandboxPosture,
+	);
+	const mullvadPosture = $derived(
+		mullvadPostureOverride !== undefined
+			? mullvadPostureOverride
+			: discoveryState.mullvadPosture,
+	);
+	const webEgressMode = $derived(
+		webEgressModeOverride !== undefined
+			? webEgressModeOverride
+			: sandboxPostureOverride !== undefined
+				? (sandboxPostureOverride?.egressMode ?? null)
+				: (discoveryState.webEgressMode ?? sandboxPosture?.egressMode ?? null),
+	);
 	const isReadOnly = $derived(isCurrentSessionReadOnly());
 	const activeLocality = $derived(getCurrentProviderLocality());
 	const activeProviderName = $derived.by(() => {
@@ -141,7 +170,7 @@
 
 <div
 	id="header"
-	class="flex items-center justify-between min-h-[48px] shrink-0 gap-1.5 md:gap-2 pt-[calc(env(safe-area-inset-top,0px)+0.5rem)] md:pt-[calc(env(safe-area-inset-top,0px)+0.75rem)] pl-[calc(env(safe-area-inset-left,0px)+0.5rem)] md:pl-[calc(env(safe-area-inset-left,0px)+1.25rem)] pr-[calc(env(safe-area-inset-right,0px)+0.5rem)] md:pr-[calc(env(safe-area-inset-right,0px)+1.25rem)] pb-2 md:pb-3"
+	class="glass-bar flex items-center justify-between min-h-[48px] shrink-0 gap-1.5 md:gap-2 border-b pt-[calc(env(safe-area-inset-top,0px)+0.5rem)] md:pt-[calc(env(safe-area-inset-top,0px)+0.75rem)] pl-[calc(env(safe-area-inset-left,0px)+0.5rem)] md:pl-[calc(env(safe-area-inset-left,0px)+1.25rem)] pr-[calc(env(safe-area-inset-right,0px)+0.5rem)] md:pr-[calc(env(safe-area-inset-right,0px)+1.25rem)] pb-2 md:pb-3"
 >
 	<!-- Left section: hamburger/expand + project name + status dot -->
 	<div id="header-left" class="flex items-center gap-1.5 md:gap-2 min-w-0 flex-1">
@@ -163,8 +192,8 @@
 			<Icon name="menu" size={15} />
 		</button>
 		<div id="header-project-scroll" class="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap max-md:flex max-md:items-center">
-			<h1 id="project-name" class="text-lg max-md:text-sm max-md:pr-0 font-semibold tracking-[0.08em] font-brand truncate">
-				<span class="header-project-inner inline-block md:pr-[3em] max-md:pr-0">{getCurrentSlug() ?? "conduit"}</span>
+			<h1 id="project-name" class="text-lg max-md:text-sm max-md:pr-0 font-semibold tracking-[-0.015em] font-brand truncate">
+				<span class="header-project-inner inline-block md:pr-[3em] max-md:pr-0">{getCurrentSlug() ?? "Private Conduit"}</span>
 			</h1>
 		</div>
 		<!-- Status dot -->
@@ -182,6 +211,9 @@
 				readOnly={isReadOnly}
 				sandboxed={sandboxPosture ? sandboxPosture.sandboxed : null}
 				networkIsolated={sandboxPosture?.networkIsolated}
+				webBridge={sandboxPosture?.webBridge}
+				egressMode={webEgressMode}
+				mullvad={mullvadPosture}
 				onclick={() => (privacySheetOpen = true)}
 			/>
 		</div>
@@ -192,21 +224,21 @@
 		id="header-right"
 		class="flex items-center gap-1 md:gap-1.5 shrink-0 text-xs text-text-muted"
 	>
-		<!-- Unified segmented Chat | Code SPA switcher -->
+		<!-- Unified pill-style frosted segmented Chat | Code SPA switcher -->
 		<nav
-			aria-label="Conduit modes"
-			class="flex shrink-0 items-center gap-0.5 rounded-lg border border-border-subtle bg-bg-surface p-0.5 text-xs md:text-sm"
+			aria-label="Workspace modes"
+			class="glass-surface flex shrink-0 items-center gap-0.5 rounded-full p-0.5 text-xs md:text-sm"
 		>
 			<a
 				href="/chat"
 				onclick={handleChatNav}
-				class="rounded-md px-2 md:px-2.5 py-1 text-text-muted no-underline transition-colors hover:text-text"
+				class="inline-flex min-h-[44px] md:min-h-[30px] items-center rounded-full px-2.5 md:px-3 py-1 text-text-muted no-underline transition-colors hover:text-text"
 			>
 				Chat
 			</a>
 			<span
 				aria-current="page"
-				class="rounded-md bg-bg-alt px-2 md:px-2.5 py-1 font-semibold text-text"
+				class="inline-flex min-h-[44px] md:min-h-[30px] items-center rounded-full border border-accent/25 bg-accent/15 px-2.5 md:px-3 py-1 font-semibold text-text"
 			>
 				Code
 			</span>
@@ -286,7 +318,7 @@
 
 			{#if moreMenuOpen}
 				<div
-					class="absolute right-0 top-full z-40 mt-1.5 w-60 max-w-[calc(100vw-1rem)] space-y-1 rounded-xl border border-border bg-bg-surface p-2 text-sm shadow-xl"
+					class="glass-modal absolute right-0 top-full z-40 mt-1.5 w-60 max-w-[calc(100vw-1rem)] space-y-1 rounded-2xl p-2 text-sm"
 					role="menu"
 					aria-label="Workspace actions"
 				>
@@ -332,11 +364,21 @@
 						}}
 					>
 						<span class="flex items-center gap-2.5">
-							<Icon name="shield-check" size={16} class={isReadOnly ? "text-brand-b shrink-0" : "text-text-muted shrink-0"} />
+							<Icon
+								name={webEgressMode === "mullvad_blocked" ? "shield-alert" : "shield-check"}
+								size={16}
+								class={webEgressMode === "mullvad_blocked"
+									? "text-error shrink-0"
+									: isReadOnly
+										? "text-brand-b shrink-0"
+										: "text-text-muted shrink-0"}
+							/>
 							<span>Privacy &amp; Safety</span>
 						</span>
-						{#if isReadOnly}
-							<span class="rounded bg-brand-b/15 px-1.5 py-0.5 text-xs font-medium text-brand-b">Read-Only</span>
+						{#if webEgressMode === "mullvad_blocked"}
+							<span class="rounded-full bg-error/15 px-1.5 py-0.5 text-xs font-medium text-error">VPN Blocked</span>
+						{:else if isReadOnly}
+							<span class="rounded-full bg-brand-b/15 px-1.5 py-0.5 text-xs font-medium text-brand-b">Read-Only</span>
 						{/if}
 					</button>
 					{#if showClientBadge}
@@ -358,6 +400,8 @@
 	modelLabel={activeModelLabel}
 	readOnly={isReadOnly}
 	{sandboxPosture}
+	mullvad={mullvadPosture}
+	egressMode={webEgressMode}
 	onToggleReadOnly={() =>
 		toggleReadOnlyMode(wsSend, sessionState.currentId ?? undefined)}
 	onDraftsCleared={() => {
