@@ -2,6 +2,9 @@ import type { Base16Key, Base16Theme } from "../../shared-types.js";
 import { BASE16_KEYS } from "../../shared-types.js";
 import { darken, hexToRgba, lighten, mixColors } from "../utils/color.js";
 
+export type ThemeSurface = "glass" | "solid";
+export type ThemeDefinition = Base16Theme & { surface?: ThemeSurface };
+
 export type { Base16Theme };
 
 type Base16Colors = { [K in Base16Key]: string };
@@ -29,7 +32,10 @@ export function computeVars(theme: Base16Theme): Record<string, string> {
 		"--color-accent-hover": isLight
 			? darken(b.base09, 0.12)
 			: lighten(b.base09, 0.12),
+		"--color-accent-fg": isLight ? "#FFFFFF" : "#08101E",
 		"--color-accent-bg": hexToRgba(b.base09, 0.12),
+		"--color-brand-a": isLight ? "#1D4ED8" : "#60A5FA",
+		"--color-brand-b": isLight ? "#0369A1" : "#38BDF8",
 		"--color-code-bg": isLight
 			? darken(b.base00, 0.03)
 			: darken(b.base00, 0.15),
@@ -58,6 +64,9 @@ export function computeVars(theme: Base16Theme): Record<string, string> {
 		"--color-warning-bg": hexToRgba(b.base0A, 0.12),
 		"--overlay-rgb": isLight ? "0,0,0" : "255,255,255",
 		"--shadow-rgb": "0,0,0",
+		"--glass-scrim": isLight
+			? "rgba(15, 23, 42, 0.36)"
+			: "rgba(4, 7, 14, 0.64)",
 		"--hl-comment": b.base03,
 		"--hl-keyword": b.base0E,
 		"--hl-string": b.base0B,
@@ -140,6 +149,6 @@ export function computeMermaidVars(theme: Base16Theme): {
 		lineColor: vars["--color-text-muted"] ?? "",
 		secondaryColor: vars["--color-bg-alt"] ?? "",
 		tertiaryColor: vars["--color-bg"] ?? "",
-		fontFamily: "'Berkeley Mono', 'IBM Plex Mono', ui-monospace, monospace",
+		fontFamily: 'ui-monospace, "SF Mono", Menlo, monospace',
 	};
 }

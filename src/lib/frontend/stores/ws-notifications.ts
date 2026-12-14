@@ -192,8 +192,8 @@ export function triggerNotifications(msg: RelayMessage): void {
 			detail && !showAlertDetails()
 				? {
 						...detail,
-						title: "Conduit",
-						body: "Open Conduit to view this alert.",
+						title: "Private Conduit",
+						body: "Open Private Conduit to view this alert.",
 					}
 				: detail;
 		if (

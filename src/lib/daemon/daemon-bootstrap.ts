@@ -234,8 +234,8 @@ export function createDaemonChatService(deps: {
 					?.sendToAll({
 						type: failed ? "error" : "done",
 						title: failed
-							? "Conduit Chat · Reply failed"
-							: "Conduit Chat · Reply ready",
+							? "Private Conduit · Chat reply failed"
+							: "Private Conduit · Chat reply ready",
 						body: failed
 							? "Tap to review this conversation."
 							: "Tap to read your reply.",

@@ -545,8 +545,8 @@ describe("Track 1 Security — Web Push SSRF & Privacy", () => {
 			);
 			expect(sent).toEqual({
 				type: "alert",
-				title: "Conduit",
-				body: "Open Conduit to view this alert.",
+				title: "Private Conduit",
+				body: "Open Private Conduit to view this alert.",
 				tag: "conduit-alert",
 			});
 			expect(sent.slug).toBeUndefined();

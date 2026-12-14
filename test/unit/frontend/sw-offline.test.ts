@@ -122,7 +122,7 @@ describe("fetch", () => {
 		await flush();
 		expect(cacheMatchMock).not.toHaveBeenCalled();
 		const html = await (response as Response).text();
-		expect(html).toContain("Conduit is offline");
+		expect(html).toContain("Private Conduit is offline");
 		expect(html).not.toMatch(/<script|<link|<img/);
 		expect((response as Response).status).toBe(503);
 	});

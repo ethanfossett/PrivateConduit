@@ -707,8 +707,8 @@ export class PushNotificationManager {
 				? payload
 				: {
 						type: "alert",
-						title: "Conduit",
-						body: "Open Conduit to view this alert.",
+						title: "Private Conduit",
+						body: "Open Private Conduit to view this alert.",
 						tag: "conduit-alert",
 					},
 		);

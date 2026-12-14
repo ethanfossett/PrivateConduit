@@ -1,56 +1,57 @@
 <script lang="ts">
-	import BlockGrid from './BlockGrid.svelte';
+	import BrandMark from "./BrandMark.svelte";
 
 	interface Props {
 		/** Size preset */
-		size?: 'standard' | 'loading' | 'sidebar' | 'inline';
-		/** Enable cascade animation. Default false (static). */
+		size?: "standard" | "loading" | "sidebar" | "inline";
+		/** Enable subtle pulse animation while connecting/loading. Default false. */
 		animated?: boolean;
-		/** Show "conduit" text above the grid. Default true. */
+		/** Show "Private Conduit" wordmark alongside the emblem. Default true. */
 		showText?: boolean;
 		/** Additional CSS classes */
 		class?: string;
 	}
 
 	let {
-		size = 'standard',
+		size = "standard",
 		animated = false,
 		showText = true,
-		class: className = '',
+		class: className = "",
 	}: Props = $props();
 
 	const CONFIGS = {
-		standard:  { textSize: 'text-2xl', blockSize: 3.5, gap: 1.5, cols: 10, gridGap: '4px', glow: true },
-		loading:   { textSize: 'text-[28px]', blockSize: 8,   gap: 3,   cols: 10, gridGap: '6px', glow: true },
-		sidebar:   { textSize: 'text-[14px]', blockSize: 2,   gap: 1,   cols: 10, gridGap: '3px', glow: false },
-		inline:    { textSize: 'text-base', blockSize: 2,   gap: 0.75,cols: 5,  gridGap: '2px', glow: false },
+		standard: {
+			iconSize: 32,
+			textSize: "text-xl",
+			layout: "flex-row items-center gap-2.5",
+		},
+		loading: {
+			iconSize: 52,
+			textSize: "text-2xl",
+			layout: "flex-col items-center gap-3",
+		},
+		sidebar: {
+			iconSize: 22,
+			textSize: "text-[15px]",
+			layout: "flex-row items-center gap-2",
+		},
+		inline: {
+			iconSize: 18,
+			textSize: "text-base",
+			layout: "flex-row items-center gap-1.5",
+		},
 	} as const;
 
 	const config = $derived(CONFIGS[size]);
-
-	const mode = $derived(
-		animated
-			? (size === 'inline' ? 'fast' : 'animated')
-			: 'static'
-	);
 </script>
 
-<div
-	class="flex flex-col items-center {className}"
-	style="gap: {config.gridGap};"
->
+<div class="inline-flex {config.layout} {className}">
+	<BrandMark size={config.iconSize} {animated} />
 	{#if showText}
 		<span
-			class="font-medium tracking-[0.14em] text-text font-brand {config.textSize}"
+			class="font-semibold tracking-[-0.015em] text-text font-brand {config.textSize}"
 		>
-			conduit
+			Private Conduit
 		</span>
 	{/if}
-	<BlockGrid
-		cols={config.cols}
-		{mode}
-		blockSize={config.blockSize}
-		gap={config.gap}
-		glow={config.glow}
-	/>
 </div>

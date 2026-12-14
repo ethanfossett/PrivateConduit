@@ -121,7 +121,7 @@ describe("--foreground handler", () => {
 		const joined = io.output.join("");
 
 		// Verify banner output
-		expect(joined).toContain("Conduit (foreground)");
+		expect(joined).toContain("Private Conduit (foreground)");
 		expect(joined).toContain("https://0.0.0.0:19876");
 		expect(joined).toContain("/test/project");
 		expect(joined).toContain("Ready.");

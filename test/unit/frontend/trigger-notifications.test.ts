@@ -114,9 +114,9 @@ describe("triggerNotifications", () => {
 			"../../../src/lib/frontend/stores/ws-notifications.js"
 		);
 		mod.triggerNotifications({ type: "done", code: 0 } as RelayMessage);
-		expect(notificationInstances[0]?.title).toBe("Conduit");
+		expect(notificationInstances[0]?.title).toBe("Private Conduit");
 		expect(notificationInstances[0]?.options.body).toBe(
-			"Open Conduit to view this alert.",
+			"Open Private Conduit to view this alert.",
 		);
 	});
 
@@ -128,7 +128,9 @@ describe("triggerNotifications", () => {
 		mod.triggerNotifications({ type: "done", code: 0 } as RelayMessage);
 
 		expect(notificationInstances).toHaveLength(1);
-		expect(notificationInstances[0]?.title).toBe("Conduit · Task complete");
+		expect(notificationInstances[0]?.title).toBe(
+			"Private Conduit · Task complete",
+		);
 		expect(notificationInstances[0]?.options.body).toBe(
 			"Your reply is ready. Tap to open the session.",
 		);
@@ -147,7 +149,9 @@ describe("triggerNotifications", () => {
 		} as RelayMessage);
 
 		expect(notificationInstances).toHaveLength(1);
-		expect(notificationInstances[0]?.title).toBe("Conduit · Task error");
+		expect(notificationInstances[0]?.title).toBe(
+			"Private Conduit · Task error",
+		);
 		expect(notificationInstances[0]?.options.body).toBe(
 			"OpenCode reported an error. Tap to see what happened.",
 		);
@@ -165,7 +169,9 @@ describe("triggerNotifications", () => {
 		} as RelayMessage);
 
 		expect(notificationInstances).toHaveLength(1);
-		expect(notificationInstances[0]?.title).toBe("Conduit · Approval needed");
+		expect(notificationInstances[0]?.title).toBe(
+			"Private Conduit · Approval needed",
+		);
 		expect(notificationInstances[0]?.options.body).toBe(
 			"bash is waiting for your approval.",
 		);
@@ -184,7 +190,9 @@ describe("triggerNotifications", () => {
 		} as RelayMessage);
 
 		expect(notificationInstances).toHaveLength(1);
-		expect(notificationInstances[0]?.title).toBe("Conduit · Input needed");
+		expect(notificationInstances[0]?.title).toBe(
+			"Private Conduit · Input needed",
+		);
 	});
 
 	// ─── Gating: non-notification types are ignored ─────────────────────

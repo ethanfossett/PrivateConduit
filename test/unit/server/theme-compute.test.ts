@@ -95,9 +95,15 @@ describe("computeVars", () => {
 		expect(vars["--color-warning-bg"]).toContain("rgba");
 	});
 
-	it("includes shadow-rgb variable", () => {
-		const vars = computeVars(claudeDark);
-		expect(vars["--shadow-rgb"]).toBe("0,0,0");
+	it("includes shadow-rgb and glass-scrim variables", () => {
+		const darkVars = computeVars(claudeDark);
+		expect(darkVars["--shadow-rgb"]).toBe("0,0,0");
+		expect(darkVars["--glass-scrim"]).toBe("rgba(4, 7, 14, 0.64)");
+		expect(darkVars["--color-accent-fg"]).toBe("#08101E");
+
+		const lightVars = computeVars(solarizedLight);
+		expect(lightVars["--glass-scrim"]).toBe("rgba(15, 23, 42, 0.36)");
+		expect(lightVars["--color-accent-fg"]).toBe("#FFFFFF");
 	});
 
 	it("applies overrides from theme JSON", () => {
@@ -250,7 +256,10 @@ describe("computeVars", () => {
 			"--color-text-dimmer",
 			"--color-accent",
 			"--color-accent-hover",
+			"--color-accent-fg",
 			"--color-accent-bg",
+			"--color-brand-a",
+			"--color-brand-b",
 			"--color-code-bg",
 			"--color-border",
 			"--color-border-subtle",
@@ -269,6 +278,7 @@ describe("computeVars", () => {
 			"--color-warning-bg",
 			"--overlay-rgb",
 			"--shadow-rgb",
+			"--glass-scrim",
 			"--hl-comment",
 			"--hl-keyword",
 			"--hl-string",
@@ -368,7 +378,8 @@ describe("computeMermaidVars", () => {
 		expect(vars.darkMode).toBe(true);
 		expect(vars.primaryColor).toBeDefined();
 		expect(vars.primaryTextColor).toBeDefined();
-		expect(vars.fontFamily).toContain("Berkeley Mono");
+		expect(vars.fontFamily).toContain("ui-monospace");
+		expect(vars.fontFamily).toContain("SF Mono");
 	});
 
 	it("returns darkMode false for light theme", () => {
@@ -406,7 +417,7 @@ describe("computeMermaidVars", () => {
 describe("loadThemeFiles → computeVars integration", () => {
 	it("every bundled theme produces valid CSS vars", async () => {
 		const { bundled } = await loadThemeFiles();
-		expect(Object.keys(bundled).length).toBeGreaterThanOrEqual(23);
+		expect(Object.keys(bundled).length).toBe(8);
 
 		for (const [id, theme] of Object.entries(bundled)) {
 			const vars = computeVars(theme);
@@ -484,7 +495,7 @@ describe("loadThemeFiles → computeVars integration", () => {
 				`${id}: missing mermaid primaryColor`,
 			).toBeDefined();
 			expect(mermaid.fontFamily, `${id}: missing mermaid fontFamily`).toContain(
-				"Berkeley Mono",
+				"ui-monospace",
 			);
 		}
 	});

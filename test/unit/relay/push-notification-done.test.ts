@@ -34,7 +34,7 @@ describe("sendPushForEvent", () => {
 
 		expect(push.sendToAll).toHaveBeenCalledWith({
 			type: "done",
-			title: "Conduit · Task complete",
+			title: "Private Conduit · Task complete",
 			body: "Your reply is ready. Tap to open the session.",
 			tag: "opencode-done",
 		});
@@ -50,7 +50,7 @@ describe("sendPushForEvent", () => {
 
 		expect(push.sendToAll).toHaveBeenCalledWith({
 			type: "error",
-			title: "Conduit · Task error",
+			title: "Private Conduit · Task error",
 			body: "OpenCode reported an error. Tap to see what happened.",
 			tag: "opencode-error",
 		});

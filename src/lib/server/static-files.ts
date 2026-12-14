@@ -10,6 +10,19 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join, resolve, sep } from "node:path";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 
+// ─── Security Headers ────────────────────────────────────────────────────────
+
+/** Strict CSP for HTML responses — zero external origins, zero inline scripts. */
+export const HTML_CONTENT_SECURITY_POLICY =
+	"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ws: wss:; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'";
+
+export const HTML_SECURITY_HEADERS: Readonly<Record<string, string>> = {
+	"Content-Security-Policy": HTML_CONTENT_SECURITY_POLICY,
+	"X-Content-Type-Options": "nosniff",
+	"Referrer-Policy": "no-referrer",
+	"X-Frame-Options": "DENY",
+};
+
 // ─── MIME types ──────────────────────────────────────────────────────────────
 
 export const MIME_TYPES: Record<string, string> = {
@@ -191,7 +204,12 @@ async function writeStaticResponse(
 		"Content-Type": contentType,
 		"Cache-Control": cacheControl,
 		ETag: etag,
+		"X-Content-Type-Options": "nosniff",
 	};
+
+	if (ext === ".html") {
+		Object.assign(headers, HTML_SECURITY_HEADERS);
+	}
 
 	const compressible =
 		rawContent.length >= MIN_COMPRESS_BYTES && COMPRESSIBLE_EXTENSIONS.has(ext);

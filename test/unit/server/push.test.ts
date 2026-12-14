@@ -412,8 +412,8 @@ describe("Ticket 4.6 — PushNotificationManager", () => {
 		const parsed = JSON.parse(payload ?? "{}");
 		expect(parsed).toEqual({
 			type: "alert",
-			title: "Conduit",
-			body: "Open Conduit to view this alert.",
+			title: "Private Conduit",
+			body: "Open Private Conduit to view this alert.",
 			tag: "conduit-alert",
 		});
 		expect(parsed.sessionId).toBeUndefined();

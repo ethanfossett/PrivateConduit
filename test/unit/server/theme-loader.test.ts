@@ -138,18 +138,37 @@ describe("validateTheme", () => {
 		const { ...noOverrides } = validTheme;
 		expect(validateTheme(noOverrides)).toBe(true);
 	});
+
+	it("accepts valid optional surface values ('glass' and 'solid')", () => {
+		expect(validateTheme({ ...validTheme, surface: "glass" })).toBe(true);
+		expect(validateTheme({ ...validTheme, surface: "solid" })).toBe(true);
+	});
+
+	it("rejects invalid surface values", () => {
+		expect(validateTheme({ ...validTheme, surface: "acrylic" })).toBe(false);
+		expect(validateTheme({ ...validTheme, surface: 123 })).toBe(false);
+	});
 });
 
 // ─── loadThemeFiles ─────────────────────────────────────────────────────────
 
 describe("loadThemeFiles", () => {
-	it("loads bundled theme files", async () => {
+	it("loads the 8 curated bundled theme files", async () => {
 		const result = await loadThemeFiles();
 		expect(result.bundled).toBeDefined();
-		expect(Object.keys(result.bundled).length).toBeGreaterThanOrEqual(23);
-		expect(result.bundled["claude"]).toBeDefined();
+		expect(Object.keys(result.bundled).length).toBe(8);
+		expect(result.bundled["private-conduit-dark-glass"]).toBeDefined();
+		expect(result.bundled["private-conduit-light-glass"]).toBeDefined();
 		// biome-ignore lint/style/noNonNullAssertion: safe — guarded by prior assertion
-		expect(result.bundled["claude"]!.name).toBe("Claude Dark");
+		expect(result.bundled["private-conduit-dark-glass"]!.name).toBe(
+			"Private Conduit Dark Glass",
+		);
+		// biome-ignore lint/style/noNonNullAssertion: safe — guarded by prior assertion
+		expect(result.bundled["private-conduit-dark-glass"]!.surface).toBe("glass");
+		// biome-ignore lint/style/noNonNullAssertion: safe — guarded by prior assertion
+		expect(result.bundled["private-conduit-light-glass"]!.surface).toBe(
+			"glass",
+		);
 	});
 
 	it("returns empty custom when no custom dir exists", async () => {
@@ -161,7 +180,7 @@ describe("loadThemeFiles", () => {
 	it("validates base16 keys are valid hex", async () => {
 		const result = await loadThemeFiles();
 		// biome-ignore lint/style/noNonNullAssertion: safe — guarded by prior assertion
-		const theme = result.bundled["claude"]!;
+		const theme = result.bundled["private-conduit-dark-glass"]!;
 		for (const key of BASE16_KEYS) {
 			expect(theme[key]).toMatch(/^[0-9a-fA-F]{6}$/);
 		}
@@ -177,12 +196,11 @@ describe("loadThemeFiles", () => {
 		}
 	});
 
-	it("auto-detects variant when not specified (dark bg = dark)", async () => {
+	it("loads dark themes correctly", async () => {
 		const result = await loadThemeFiles();
-		// Claude theme has base00=2F2E2B (dark background)
 		// biome-ignore lint/style/noNonNullAssertion: safe — guarded by prior assertion
-		const claude = result.bundled["claude"]!;
-		expect(claude.variant).toBe("dark");
+		const darkGlass = result.bundled["private-conduit-dark-glass"]!;
+		expect(darkGlass.variant).toBe("dark");
 	});
 
 	it("loads light themes correctly", async () => {

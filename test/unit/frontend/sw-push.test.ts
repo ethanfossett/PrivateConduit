@@ -216,7 +216,7 @@ describe("SW push handler", () => {
 
 		const spy = getShowNotificationSpy();
 		expect(spy).toHaveBeenCalledWith(
-			"Conduit",
+			"Private Conduit",
 			expect.objectContaining({
 				body: "Push notifications are active.",
 				tag: "test",
@@ -246,7 +246,7 @@ describe("SW push handler", () => {
 
 		const spy = getShowNotificationSpy();
 		expect(spy).toHaveBeenCalledWith(
-			"Conduit",
+			"Private Conduit",
 			expect.objectContaining({ body: "Done!" }),
 		);
 	});

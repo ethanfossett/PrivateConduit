@@ -812,7 +812,7 @@ describe("Ticket 3.5 — Keep-Awake Management", () => {
 				[
 					"--what=idle",
 					"--who=conduit",
-					"--why=Conduit relay running",
+					"--why=Private Conduit server running",
 					"sleep",
 					"infinity",
 				],

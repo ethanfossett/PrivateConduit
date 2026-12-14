@@ -10,7 +10,7 @@ describe("notificationContent", () => {
 		);
 
 		expect(res).toEqual({
-			title: "Conduit · Task complete",
+			title: "Private Conduit · Task complete",
 			body: "my-app · Fix auth\nYour reply is ready. Tap to open the session.",
 			tag: "opencode-done:my-app:ses-1",
 		});
@@ -20,7 +20,7 @@ describe("notificationContent", () => {
 		const res = notificationContent({ type: "done", code: 1 });
 
 		expect(res).toEqual({
-			title: "Conduit · Task ended",
+			title: "Private Conduit · Task ended",
 			body: "The run ended with an error. Tap to review the session.",
 			tag: "opencode-done",
 		});
@@ -33,7 +33,7 @@ describe("notificationContent", () => {
 		);
 
 		expect(res).toEqual({
-			title: "Conduit · Task error",
+			title: "Private Conduit · Task error",
 			body: "repo\nOpenCode reported an error. Tap to see what happened.",
 			tag: "opencode-error:repo:ses-2",
 		});
@@ -53,7 +53,7 @@ describe("notificationContent", () => {
 			{ slug: "proj" },
 		);
 		expect(truncated).toEqual({
-			title: "Conduit · Approval needed",
+			title: "Private Conduit · Approval needed",
 			body: `proj\n${"x".repeat(80)} is waiting for your approval.`,
 			tag: "perm-perm-9:proj:ses-from-msg",
 		});
@@ -66,7 +66,7 @@ describe("notificationContent", () => {
 			toolInput: {},
 		});
 		expect(fallback).toEqual({
-			title: "Conduit · Approval needed",
+			title: "Private Conduit · Approval needed",
 			body: "A tool is waiting for your approval.",
 			tag: "perm-unknown",
 		});
@@ -78,7 +78,7 @@ describe("notificationContent", () => {
 			{ slug: "proj", sessionId: "ses-3" },
 		);
 		expect(withId).toEqual({
-			title: "Conduit · Input needed",
+			title: "Private Conduit · Input needed",
 			body: "proj\nOpenCode is waiting for your answer. Tap to respond.",
 			tag: "opencode-ask-que_42:proj:ses-3",
 		});
@@ -89,7 +89,7 @@ describe("notificationContent", () => {
 			questions: [],
 		});
 		expect(withoutId).toEqual({
-			title: "Conduit · Input needed",
+			title: "Private Conduit · Input needed",
 			body: "OpenCode is waiting for your answer. Tap to respond.",
 			tag: "opencode-ask",
 		});

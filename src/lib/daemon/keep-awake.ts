@@ -37,7 +37,7 @@ const LINUX_COMMAND = "systemd-inhibit";
 const LINUX_ARGS = [
 	"--what=idle",
 	"--who=conduit",
-	"--why=Conduit relay running",
+	"--why=Private Conduit server running",
 	"sleep",
 	"infinity",
 ];

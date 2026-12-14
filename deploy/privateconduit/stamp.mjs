@@ -7,7 +7,8 @@ if (!root || !/^[a-f0-9]{40}$/.test(sha ?? ""))
 
 for (const channel of ["production", "testing"]) {
 	const target = join(root, channel);
-	const name = channel === "testing" ? "PrivateConduit Test" : "PrivateConduit";
+	const name =
+		channel === "testing" ? "Private Conduit Test" : "Private Conduit";
 	await mkdir(target);
 	await cp(join(root, "source", "dist"), join(target, "dist"), {
 		recursive: true,
@@ -24,7 +25,7 @@ for (const channel of ["production", "testing"]) {
 		await readFile(join(frontend, manifestLink[1]), "utf8"),
 	);
 	manifest.name = name;
-	manifest.short_name = channel === "testing" ? "Conduit Test" : name;
+	manifest.short_name = channel === "testing" ? "PC Test" : "Private Conduit";
 	if (channel === "testing") manifest.id = "/privateconduit-testing";
 	await writeFile(
 		join(frontend, "manifest.webmanifest"),

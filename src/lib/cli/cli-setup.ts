@@ -115,10 +115,10 @@ function lerpColor(
 }
 
 /**
- * Print the Conduit logo to stdout.
+ * Print the Private Conduit logo to stdout.
  *
- * Renders "CONDUIT" in ANSI Shadow figlet font with a per-row cyan→pink
- * gradient, a version tag, and 2-row brand underline.
+ * Renders "CONDUIT" in ANSI Shadow figlet font with a calm Glacial Sapphire →
+ * Arctic Sky gradient and 2-row brand underline.
  *
  * Falls back to bold cyan ANSI for basic terminals.
  * Clears the screen first.
@@ -140,45 +140,45 @@ export function printLogo(stdout: Writable): void {
 		stdout.write(`${pad}${"▀".repeat(LOGO_WIDTH)}\n`);
 		stdout.write(`${pad}${"▄".repeat(LOGO_WIDTH)}\n`);
 	} else {
-		// Truecolor: per-row cyan → pink gradient
-		const cyan: [number, number, number] = [0, 229, 255];
-		const pink: [number, number, number] = [255, 45, 123];
+		// Truecolor: calm Glacial Sapphire → Arctic Sky gradient
+		const sapphire: [number, number, number] = [96, 165, 250];
+		const arctic: [number, number, number] = [56, 189, 248];
 		for (let i = 0; i < CONDUIT_ART.length; i++) {
 			const t = CONDUIT_ART.length > 1 ? i / (CONDUIT_ART.length - 1) : 0;
-			const rgb = lerpColor(cyan, pink, t);
+			const rgb = lerpColor(sapphire, arctic, t);
 			const color = `\x1b[1;38;2;${rgb[0]};${rgb[1]};${rgb[2]}m`;
 			stdout.write(`${pad}${color}${CONDUIT_ART[i]}${a.reset}\n`);
 		}
 
-		// Brand block grid underline — same width as logo art (78 chars)
+		// Brand block grid underline — same width as logo art
 		const baseCellWidth = Math.floor(LOGO_WIDTH / GRID_COLS);
 		const remainder = LOGO_WIDTH - baseCellWidth * GRID_COLS;
 
-		// Pink row (L→R fade)
-		let pinkRow = pad;
+		// Sapphire row (L→R fade)
+		let sapphireRow = pad;
 		for (let i = 0; i < GRID_COLS; i++) {
 			const t = i / (GRID_COLS - 1);
-			const r = Math.round(255 - t * 200);
-			const g = Math.round(45 - t * 35);
-			const b = Math.round(123 - t * 90);
+			const r = Math.round(96 - t * 68);
+			const g = Math.round(165 - t * 115);
+			const b = Math.round(250 - t * 140);
 			const cw = baseCellWidth + (i < remainder ? 1 : 0);
-			pinkRow += `\x1b[38;2;${r};${g};${b}m${"\u2584".repeat(cw)}`;
+			sapphireRow += `\x1b[38;2;${r};${g};${b}m${"\u2584".repeat(cw)}`;
 		}
-		pinkRow += a.reset;
-		stdout.write(`${pinkRow}\n`);
+		sapphireRow += a.reset;
+		stdout.write(`${sapphireRow}\n`);
 
-		// Cyan row (R→L fade)
-		let cyanRow = pad;
+		// Arctic sky row (R→L fade)
+		let arcticRow = pad;
 		for (let i = 0; i < GRID_COLS; i++) {
 			const t = i / (GRID_COLS - 1);
-			const r = 0;
-			const g = Math.round(60 + t * 169);
-			const b = Math.round(70 + t * 185);
+			const r = Math.round(24 + t * 32);
+			const g = Math.round(72 + t * 117);
+			const b = Math.round(112 + t * 136);
 			const cw = baseCellWidth + (i < remainder ? 1 : 0);
-			cyanRow += `\x1b[38;2;${r};${g};${b}m${"\u2580".repeat(cw)}`;
+			arcticRow += `\x1b[38;2;${r};${g};${b}m${"\u2580".repeat(cw)}`;
 		}
-		cyanRow += a.reset;
-		stdout.write(`${cyanRow}\n`);
+		arcticRow += a.reset;
+		stdout.write(`${arcticRow}\n`);
 	}
 
 	stdout.write("\n");
@@ -207,7 +207,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
 
 	// Step 2: Branding + disclaimer
 	log(
-		`${sym.pointer}  ${a.bold}Conduit${a.reset}${a.dim}  \u00B7  Unofficial, open-source project${a.reset}`,
+		`${sym.pointer}  ${a.bold}Private Conduit${a.reset}${a.dim}  \u00B7  Unofficial, open-source project${a.reset}`,
 		stdout,
 	);
 	log(sym.bar, stdout);

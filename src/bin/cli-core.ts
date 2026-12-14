@@ -152,7 +152,7 @@ export async function run(argv: string[], options?: CLIOptions): Promise<void> {
 
 		const opencodeUrl = ENV.opencodeUrl || `http://localhost:${args.ocPort}`;
 
-		stdout.write(`\nConduit (foreground)\n`);
+		stdout.write(`\nPrivate Conduit (foreground)\n`);
 		stdout.write(`  OpenCode: ${opencodeUrl}\n`);
 
 		const daemon = new Daemon({
@@ -703,7 +703,7 @@ export async function run(argv: string[], options?: CLIOptions): Promise<void> {
 
 	// 5. Display connection info
 	stdout.write("\n");
-	stdout.write("conduit\n");
+	stdout.write("Private Conduit\n");
 	stdout.write(`  URL: ${url}\n`);
 	if (tsIP && lanIP && tsIP !== lanIP) {
 		stdout.write(`  Local: ${scheme}://${lanIP}:${args.port}\n`);

@@ -9,9 +9,9 @@ declare const self: ServiceWorkerGlobalScope;
 // Never cache authenticated HTML, API responses or conversation content.
 const OFFLINE_PAGE = `<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#18181b"><title>Conduit — Offline</title>
-<style>html{color-scheme:dark;background:#18181b;color:#fafafa;font:17px/1.6 system-ui}body{max-width:30rem;margin:15vh auto;padding:24px}h1{font-size:1.8rem}p{color:#d4d4d8}a{display:inline-block;background:#fafafa;color:#18181b;padding:12px 24px;border-radius:10px;text-decoration:none;font-weight:600}a:focus-visible{outline:3px solid #a78bfa;outline-offset:4px}</style>
-<h1>Conduit is offline</h1><p>Reconnect to your network and make sure the Conduit server is available, then try again.</p>
+<meta name="theme-color" content="#0B0F17"><title>Private Conduit — Offline</title>
+<style>html{color-scheme:dark;background:#0B0F17;color:#F1F5F9;font:17px/1.6 -apple-system,BlinkMacSystemFont,system-ui,sans-serif}body{max-width:30rem;margin:15vh auto;padding:24px}h1{font-size:1.8rem}p{color:#CBD5E1}a{display:inline-block;background:#60A5FA;color:#08101E;padding:12px 24px;border-radius:10px;text-decoration:none;font-weight:600}a:focus-visible{outline:3px solid #38BDF8;outline-offset:4px}</style>
+<h1>Private Conduit is offline</h1><p>Reconnect to your network and make sure the Private Conduit server is available, then try again.</p>
 <p>Text drafts saved on this device will be available when you reconnect.</p><a href="">Try again</a></html>`;
 
 self.addEventListener("install", (event: ExtendableEvent) => {
@@ -114,7 +114,7 @@ self.addEventListener("push", (event: PushEvent) => {
 	// browser nor push notifications fire when the tab is visible.
 	event.waitUntil(
 		self.registration
-			.showNotification(data.title ?? "Conduit", options)
+			.showNotification(data.title ?? "Private Conduit", options)
 			.catch((err: unknown) => {
 				console.warn("[sw] Failed to show notification:", err);
 			}),

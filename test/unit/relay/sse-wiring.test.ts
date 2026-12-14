@@ -655,7 +655,7 @@ describe("handleSSEEvent", () => {
 		// biome-ignore lint/style/noNonNullAssertion: safe — guarded by prior assertion
 		expect(mockPush!.sendToAll).toHaveBeenCalledWith({
 			type: "permission_request",
-			title: "Conduit · Approval needed",
+			title: "Private Conduit · Approval needed",
 			body: "test-project\nBash is waiting for your approval.",
 			tag: "perm-perm-1:test-project",
 			slug: "test-project",
@@ -678,7 +678,7 @@ describe("handleSSEEvent", () => {
 		// biome-ignore lint/style/noNonNullAssertion: safe — guarded by prior assertion
 		expect(mockPush!.sendToAll).toHaveBeenCalledWith({
 			type: "ask_user",
-			title: "Conduit · Input needed",
+			title: "Private Conduit · Input needed",
 			body: "test-project\nOpenCode is waiting for your answer. Tap to respond.",
 			tag: "opencode-ask:test-project",
 			slug: "test-project",
@@ -706,7 +706,7 @@ describe("handleSSEEvent", () => {
 		expect(mockPush!.sendToAll).toHaveBeenCalledWith(
 			expect.objectContaining({
 				type: "done",
-				title: "Conduit · Task complete",
+				title: "Private Conduit · Task complete",
 			}),
 		);
 	});
@@ -739,7 +739,7 @@ describe("handleSSEEvent", () => {
 		expect(mockPush!.sendToAll).toHaveBeenCalledWith(
 			expect.objectContaining({
 				type: "error",
-				title: "Conduit · Task error",
+				title: "Private Conduit · Task error",
 				body: "test-project\nOpenCode reported an error. Tap to see what happened.",
 				tag: "opencode-error:test-project:active-session",
 			}),

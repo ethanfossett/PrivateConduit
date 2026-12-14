@@ -1,5 +1,5 @@
 <!-- ─── Connect Overlay ───────────────────────────────────────────────────── -->
-<!-- OpenCode "O" mark animation overlay shown during WebSocket connection.    -->
+<!-- Private Conduit brand mark overlay shown during WebSocket connection.     -->
 
 <script lang="ts">
 	import { fade } from "svelte/transition";
@@ -167,14 +167,14 @@
 {:else if !isHidden}
 	<div
 		id="connect-overlay"
-		class="connect-overlay fixed inset-0 z-50 flex items-center justify-center bg-bg"
+		class="connect-overlay glass-canvas fixed inset-0 z-50 flex items-center justify-center bg-bg"
 		style="opacity: {fadeOut ? '0' : '1'}; transition: opacity 600ms ease; pointer-events: {fadeOut ? 'none' : 'auto'};"
 	>
-		<!-- Radial glow orb -->
-		<div class="absolute w-[400px] h-[400px] rounded-full pointer-events-none" style="top:50%;left:50%;transform:translate(-50%,-50%);background:radial-gradient(circle, rgba(255,45,123,0.08) 0%, rgba(0,229,255,0.05) 40%, transparent 70%);"></div>
+		<!-- Subtle ambient sapphire halo -->
+		<div class="absolute w-[400px] h-[400px] rounded-full pointer-events-none" style="top:50%;left:50%;transform:translate(-50%,-50%);background:radial-gradient(circle, rgba(96,165,250,0.12) 0%, rgba(56,189,248,0.06) 45%, transparent 70%);"></div>
 
 		<div class="flex flex-col items-center gap-3 relative z-10">
-			<!-- Conduit logo with animated block grid -->
+			<!-- Private Conduit brand mark and wordmark -->
 			<ConduitLogo size="loading" animated={true} showText={true} />
 
 		<!-- Status text — only one of these renders at a time, no empty wrapper -->
@@ -202,8 +202,7 @@
 			</div>
 		{:else}
 			<div
-				class="text-sm font-medium font-brand"
-				style="background: linear-gradient(90deg, var(--color-brand-b), var(--color-brand-a)); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;"
+				class="text-sm font-medium font-brand text-text-secondary"
 			>
 				{displayStatusText}
 			</div>

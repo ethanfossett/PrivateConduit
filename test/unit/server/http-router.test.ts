@@ -980,19 +980,26 @@ describe("RequestRouter", () => {
 			expect(res.headers.get("content-type")).toContain("application/json");
 
 			const body = (await res.json()) as {
-				bundled: Record<string, { name: string; variant: string }>;
+				bundled: Record<
+					string,
+					{ name: string; variant: string; surface?: string }
+				>;
 				custom: Record<string, unknown>;
 			};
 			expect(body.bundled).toBeDefined();
 			expect(body.custom).toBeDefined();
-			// At least 22 bundled themes
-			expect(Object.keys(body.bundled).length).toBeGreaterThanOrEqual(22);
-			// Spot-check a known theme
-			expect(body.bundled["claude"]).toBeDefined();
+			// Curated 8 bundled themes (2 Liquid Glass defaults + 6 classic solid themes)
+			expect(Object.keys(body.bundled).length).toBe(8);
+			// Spot-check the default Liquid Glass theme
+			expect(body.bundled["private-conduit-dark-glass"]).toBeDefined();
 			// biome-ignore lint/style/noNonNullAssertion: safe — guarded by prior assertion
-			expect(body.bundled["claude"]!.name).toBe("Claude Dark");
+			expect(body.bundled["private-conduit-dark-glass"]!.name).toBe(
+				"Private Conduit Dark Glass",
+			);
 			// biome-ignore lint/style/noNonNullAssertion: safe — guarded by prior assertion
-			expect(body.bundled["claude"]!.variant).toBe("dark");
+			expect(body.bundled["private-conduit-dark-glass"]!.variant).toBe("dark");
+			// biome-ignore lint/style/noNonNullAssertion: safe — guarded by prior assertion
+			expect(body.bundled["private-conduit-dark-glass"]!.surface).toBe("glass");
 		});
 
 		it("does not expose wildcard CORS headers", async () => {

@@ -217,8 +217,8 @@ export async function handlePushRoutes(
 		}
 		const accepted = await pushManager?.sendTo(endpoint, {
 			type: "delivery_check",
-			title: "Conduit · Push delivery check",
-			body: "This notification came from your Conduit server.",
+			title: "Private Conduit · Push delivery check",
+			body: "This notification came from your Private Conduit server.",
 			tag: "conduit-delivery-check",
 		});
 		res.writeHead(accepted ? 200 : 503, {

@@ -83,12 +83,15 @@ const fetchMock = vi.hoisted(() => {
 
 import {
 	applyTheme,
+	DEFAULT_LIGHT_THEME_ID,
 	DEFAULT_THEME_ID,
 	getCurrentTheme,
 	getThemeLists,
 	initTheme,
 	loadThemes,
 	onThemeChange,
+	setFollowSystemTheme,
+	setReducedTransparency,
 	themeState,
 } from "../../../src/lib/frontend/stores/theme.svelte.js";
 
@@ -161,25 +164,48 @@ const opencodeLight = {
 	},
 };
 
-const conduitTheme = {
-	name: "Conduit",
+const conduitDarkGlass = {
+	name: "Private Conduit Dark Glass",
 	variant: "dark" as const,
-	base00: "18181B",
-	base01: "27272A",
-	base02: "3F3F46",
-	base03: "52525B",
-	base04: "71717A",
-	base05: "A1A1AA",
-	base06: "E4E4E7",
-	base07: "FAFAFA",
-	base08: "FF4444",
-	base09: "FF2D7B",
-	base0A: "EAB308",
-	base0B: "22C55E",
-	base0C: "00E5FF",
-	base0D: "00E5FF",
-	base0E: "FF2D7B",
-	base0F: "EAB308",
+	surface: "glass" as const,
+	base00: "0B0F17",
+	base01: "131A28",
+	base02: "263248",
+	base03: "7C8BA1",
+	base04: "94A3B8",
+	base05: "CBD5E1",
+	base06: "F1F5F9",
+	base07: "FFFFFF",
+	base08: "F87171",
+	base09: "60A5FA",
+	base0A: "FBBF24",
+	base0B: "34D399",
+	base0C: "38BDF8",
+	base0D: "38BDF8",
+	base0E: "A78BFA",
+	base0F: "F472B6",
+};
+
+const conduitLightGlass = {
+	name: "Private Conduit Light Glass",
+	variant: "light" as const,
+	surface: "glass" as const,
+	base00: "EEF2F7",
+	base01: "FFFFFF",
+	base02: "CBD5E1",
+	base03: "526074",
+	base04: "475569",
+	base05: "334155",
+	base06: "0F172A",
+	base07: "020617",
+	base08: "B91C1C",
+	base09: "1D4ED8",
+	base0A: "9A4306",
+	base0B: "047857",
+	base0C: "0369A1",
+	base0D: "0369A1",
+	base0E: "6D28D9",
+	base0F: "9D174D",
 };
 
 function mockFetchSuccess(
@@ -193,12 +219,15 @@ function mockFetchSuccess(
 }
 
 function resetState() {
+	setFollowSystemTheme(false);
+	setReducedTransparency(false);
 	themeState.currentThemeId = DEFAULT_THEME_ID;
 	themeState.themes = {};
 	themeState.customThemeIds = [];
 	themeState.themesLoaded = false;
 	themeState.computedVars = {};
-	themeState.variant = "light";
+	themeState.variant = "dark";
+	themeState.surface = "glass";
 	localStorageMock.clear();
 	vi.clearAllMocks();
 }
@@ -210,8 +239,9 @@ beforeEach(() => {
 });
 
 describe("DEFAULT_THEME_ID", () => {
-	it("is 'conduit'", () => {
-		expect(DEFAULT_THEME_ID).toBe("conduit");
+	it("is 'private-conduit-dark-glass'", () => {
+		expect(DEFAULT_THEME_ID).toBe("private-conduit-dark-glass");
+		expect(DEFAULT_LIGHT_THEME_ID).toBe("private-conduit-light-glass");
 	});
 });
 
@@ -305,6 +335,59 @@ describe("applyTheme", () => {
 		// removeProperty should have been called for any stale keys
 		expect(styleProps.style.setProperty).toHaveBeenCalled();
 	});
+	it("toggles html.theme-glass based on theme surface", () => {
+		themeState.themes = {
+			[DEFAULT_THEME_ID]: conduitDarkGlass,
+			dark1: sampleTheme,
+		};
+		applyTheme(DEFAULT_THEME_ID);
+		expect(themeState.surface).toBe("glass");
+		expect(document.documentElement.classList.toggle).toHaveBeenCalledWith(
+			"theme-glass",
+			true,
+		);
+		expect(localStorageMock.setItem).toHaveBeenCalledWith(
+			"conduit-theme-surface",
+			"glass",
+		);
+
+		applyTheme("dark1");
+		expect(themeState.surface).toBe("solid");
+		expect(document.documentElement.classList.toggle).toHaveBeenCalledWith(
+			"theme-glass",
+			false,
+		);
+		expect(localStorageMock.setItem).toHaveBeenCalledWith(
+			"conduit-theme-surface",
+			"solid",
+		);
+	});
+});
+
+describe("reducedTransparency", () => {
+	it("toggles html.reduced-transparency and persists to localStorage", () => {
+		setReducedTransparency(true);
+		expect(themeState.reducedTransparency).toBe(true);
+		expect(document.documentElement.classList.toggle).toHaveBeenCalledWith(
+			"reduced-transparency",
+			true,
+		);
+		expect(localStorageMock.setItem).toHaveBeenCalledWith(
+			"conduit-reduced-transparency",
+			"1",
+		);
+
+		setReducedTransparency(false);
+		expect(themeState.reducedTransparency).toBe(false);
+		expect(document.documentElement.classList.toggle).toHaveBeenCalledWith(
+			"reduced-transparency",
+			false,
+		);
+		expect(localStorageMock.setItem).toHaveBeenCalledWith(
+			"conduit-reduced-transparency",
+			"0",
+		);
+	});
 });
 
 describe("onThemeChange", () => {
@@ -363,35 +446,67 @@ describe("initTheme", () => {
 		expect(themeState.currentThemeId).toBe("dark1");
 	});
 
-	it("falls back to conduit when saved theme not found", async () => {
+	it("falls back to private-conduit-dark-glass when saved theme not found", async () => {
 		localStorageMock.setItem("conduit-theme", "deleted-theme");
 		mockFetchSuccess({
 			dark1: sampleTheme,
-			conduit: conduitTheme,
+			[DEFAULT_THEME_ID]: conduitDarkGlass,
 		});
 		await initTheme();
-		expect(themeState.currentThemeId).toBe("conduit");
+		expect(themeState.currentThemeId).toBe(DEFAULT_THEME_ID);
 		// Should have cleaned up stale storage
 		expect(localStorageMock.removeItem).toHaveBeenCalledWith("conduit-theme");
 	});
 
-	it("applies conduit when no saved theme", async () => {
+	it("applies private-conduit-dark-glass when no saved theme", async () => {
 		mockFetchSuccess({
 			dark1: sampleTheme,
-			conduit: conduitTheme,
+			[DEFAULT_THEME_ID]: conduitDarkGlass,
 		});
 		await initTheme();
-		expect(themeState.currentThemeId).toBe("conduit");
+		expect(themeState.currentThemeId).toBe(DEFAULT_THEME_ID);
 	});
 
-	it("migrates legacy 'default' to conduit", async () => {
+	it("migrates legacy 'default' and 'conduit' to private-conduit-dark-glass", async () => {
 		localStorageMock.setItem("conduit-theme", "default");
 		mockFetchSuccess({
 			dark1: sampleTheme,
-			conduit: conduitTheme,
+			[DEFAULT_THEME_ID]: conduitDarkGlass,
 		});
 		await initTheme();
-		expect(themeState.currentThemeId).toBe("conduit");
+		expect(themeState.currentThemeId).toBe(DEFAULT_THEME_ID);
+
+		resetState();
+		localStorageMock.setItem("conduit-theme", "conduit");
+		mockFetchSuccess({
+			dark1: sampleTheme,
+			[DEFAULT_THEME_ID]: conduitDarkGlass,
+		});
+		await initTheme();
+		expect(themeState.currentThemeId).toBe(DEFAULT_THEME_ID);
+	});
+
+	it("migrates legacy 'opencode-light' to private-conduit-light-glass", async () => {
+		localStorageMock.setItem("conduit-theme", "opencode-light");
+		mockFetchSuccess({
+			[DEFAULT_THEME_ID]: conduitDarkGlass,
+			[DEFAULT_LIGHT_THEME_ID]: conduitLightGlass,
+		});
+		await initTheme();
+		expect(themeState.currentThemeId).toBe(DEFAULT_LIGHT_THEME_ID);
+	});
+
+	it("restores reducedTransparency preference during initTheme", async () => {
+		localStorageMock.setItem("conduit-reduced-transparency", "1");
+		mockFetchSuccess({
+			[DEFAULT_THEME_ID]: conduitDarkGlass,
+		});
+		await initTheme();
+		expect(themeState.reducedTransparency).toBe(true);
+		expect(document.documentElement.classList.toggle).toHaveBeenCalledWith(
+			"reduced-transparency",
+			true,
+		);
 	});
 });
 
@@ -443,24 +558,24 @@ describe("getThemeLists", () => {
 		expect(lists.custom[0]!.id).toBe("myCustom");
 	});
 
-	it("pins conduit to top of dark list", () => {
+	it("pins private-conduit-dark-glass to top of dark list", () => {
 		themeState.themes = {
-			dracula: { ...sampleTheme, name: "Dracula" },
-			conduit: { ...conduitTheme },
+			"tokyo-night": { ...sampleTheme, name: "Tokyo Night" },
+			[DEFAULT_THEME_ID]: { ...conduitDarkGlass },
 		};
 		const lists = getThemeLists();
 		// biome-ignore lint/style/noNonNullAssertion: safe — guarded by length check
-		expect(lists.dark[0]!.id).toBe("conduit");
+		expect(lists.dark[0]!.id).toBe(DEFAULT_THEME_ID);
 	});
 
-	it("pins opencode-light to top of light list", () => {
+	it("pins private-conduit-light-glass to top of light list", () => {
 		themeState.themes = {
-			"solarized-light": { ...sampleLightTheme, name: "Solarized Light" },
-			"opencode-light": { ...opencodeLight },
+			"github-light": { ...sampleLightTheme, name: "GitHub Light" },
+			[DEFAULT_LIGHT_THEME_ID]: { ...conduitLightGlass },
 		};
 		const lists = getThemeLists();
 		// biome-ignore lint/style/noNonNullAssertion: safe — guarded by length check
-		expect(lists.light[0]!.id).toBe("opencode-light");
+		expect(lists.light[0]!.id).toBe(DEFAULT_LIGHT_THEME_ID);
 	});
 
 	it("returns empty lists when no themes loaded", () => {

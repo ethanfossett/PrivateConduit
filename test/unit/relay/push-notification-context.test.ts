@@ -32,7 +32,7 @@ describe("sendPushForEvent with context", () => {
 
 		expect(push.sendToAll).toHaveBeenCalledWith({
 			type: "done",
-			title: "Conduit · Task complete",
+			title: "Private Conduit · Task complete",
 			body: "my-project · Check invoice totals\nYour reply is ready. Tap to open the session.",
 			tag: "opencode-done:my-project:sess-123",
 			slug: "my-project",
@@ -72,7 +72,7 @@ describe("sendPushForEvent with context", () => {
 		const payload = push.sendToAll.mock.calls[0]![0];
 		expect(payload).toEqual({
 			type: "done",
-			title: "Conduit · Task complete",
+			title: "Private Conduit · Task complete",
 			body: "Your reply is ready. Tap to open the session.",
 			tag: "opencode-done",
 		});

@@ -6,6 +6,7 @@ import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	getCacheControl,
+	HTML_CONTENT_SECURITY_POLICY,
 	isSourceMapBlocked,
 	serveStaticFile,
 	tryServeStatic,
@@ -231,6 +232,57 @@ describe("static-files caching, compression, ETag & sourcemap blocking (C5)", ()
 			expect(served).toBe(true);
 			expect(mock.getStatus()).toBe(200);
 			expect(mock.getBody()).toBe('{"version":3}');
+		});
+	});
+
+	describe("security headers & strict CSP", () => {
+		it("emits strict CSP and security headers on HTML responses", async () => {
+			writeFileSync(
+				join(dir, "index.html"),
+				"<!doctype html><html><title>Private Conduit</title></html>",
+			);
+
+			const mock = createMockResponse();
+			await serveStaticFile(dir, mock.res, "index.html", makeReq({}));
+
+			expect(mock.getStatus()).toBe(200);
+			expect(mock.getHeader("content-security-policy")).toBe(
+				HTML_CONTENT_SECURITY_POLICY,
+			);
+			const csp = String(mock.getHeader("content-security-policy"));
+			expect(csp).toContain("default-src 'self'");
+			expect(csp).toContain("script-src 'self'");
+			expect(csp).not.toMatch(/script-src[^;]*'unsafe-inline'/);
+			expect(csp).toContain("font-src 'self'");
+			expect(csp).toContain("frame-ancestors 'none'");
+			expect(csp).toContain("object-src 'none'");
+			expect(csp).not.toContain("fonts.googleapis.com");
+			expect(mock.getHeader("x-content-type-options")).toBe("nosniff");
+			expect(mock.getHeader("referrer-policy")).toBe("no-referrer");
+			expect(mock.getHeader("x-frame-options")).toBe("DENY");
+		});
+
+		it("emits X-Content-Type-Options: nosniff on JS assets without HTML-only CSP", async () => {
+			writeFileSync(join(dir, "boot-theme.js"), "(() => {})();");
+
+			const mock = createMockResponse();
+			const served = await tryServeStatic(
+				dir,
+				mock.res,
+				"boot-theme.js",
+				makeReq({}),
+			);
+
+			expect(served).toBe(true);
+			expect(mock.getStatus()).toBe(200);
+			expect(mock.getHeader("content-type")).toBe(
+				"application/javascript; charset=utf-8",
+			);
+			expect(mock.getHeader("cache-control")).toBe(
+				"public, max-age=0, must-revalidate",
+			);
+			expect(mock.getHeader("x-content-type-options")).toBe("nosniff");
+			expect(mock.getHeader("content-security-policy")).toBeUndefined();
 		});
 	});
 });

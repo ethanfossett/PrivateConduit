@@ -142,7 +142,7 @@ describe("printLogo", () => {
 		expect(blockLines.length).toBeGreaterThanOrEqual(5);
 	});
 
-	it("uses cyan→pink gradient and brand bars in non-basic terminal", () => {
+	it("uses sapphire→arctic gradient and brand bars in non-basic terminal", () => {
 		const saved = process.env["TERM_PROGRAM"];
 		process.env["TERM_PROGRAM"] = "vscode";
 		try {
@@ -150,14 +150,14 @@ describe("printLogo", () => {
 			const stdout = { write: (s: string) => output.push(s) };
 			printLogo(stdout);
 			const all = output.join("");
-			// Cyan start of gradient (0,229,255) on first row
-			expect(all).toContain("\x1b[1;38;2;0;229;255m");
-			// Pink end of gradient (255,45,123) on last row
-			expect(all).toContain("\x1b[1;38;2;255;45;123m");
+			// Sapphire start of gradient (96,165,250) on first row
+			expect(all).toContain("\x1b[1;38;2;96;165;250m");
+			// Arctic sky end of gradient (56,189,248) on last row
+			expect(all).toContain("\x1b[1;38;2;56;189;248m");
 			// Brand grid underline uses upper/lower block chars
 			const stripped = stripAnsi(all);
-			expect(stripped).toContain("\u2580"); // upper half block (pink row)
-			expect(stripped).toContain("\u2584"); // lower half block (cyan row)
+			expect(stripped).toContain("\u2580"); // upper half block
+			expect(stripped).toContain("\u2584"); // lower half block
 		} finally {
 			if (saved !== undefined) {
 				process.env["TERM_PROGRAM"] = saved;
@@ -222,7 +222,7 @@ describe("disclaimer", () => {
 		await tick();
 
 		const all = stripAnsi(io.output.join(""));
-		expect(all).toContain("Conduit");
+		expect(all).toContain("Private Conduit");
 		expect(all).toContain("Unofficial, open-source project");
 
 		// Clean up (disclaimer, port, PIN, keep-awake)

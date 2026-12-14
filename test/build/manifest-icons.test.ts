@@ -42,4 +42,25 @@ describe("manifest icon paths", () => {
 			);
 		}
 	});
+
+	it("manifest uses Private Conduit branding and unlocked orientation", () => {
+		expect(manifest.name).toBe("Private Conduit");
+		expect(manifest.short_name).toBe("Private Conduit");
+		expect(manifest.orientation).toBe("any");
+		expect(manifest.theme_color).toBe("#0B0F17");
+		expect(manifest.background_color).toBe("#0B0F17");
+	});
+
+	it("external boot scripts exist and index.html has zero external Google Fonts links", () => {
+		expect(existsSync(join(DIST_DIR, "boot-theme.js"))).toBe(true);
+		expect(existsSync(join(DIST_DIR, "boot-fallback.js"))).toBe(true);
+
+		const html = readFileSync(join(DIST_DIR, "index.html"), "utf-8");
+		expect(html).not.toContain("fonts.googleapis.com");
+		expect(html).not.toContain("fonts.gstatic.com");
+		expect(html).toContain('<script src="/boot-theme.js"></script>');
+		expect(html).toContain('<script src="/boot-fallback.js"></script>');
+		// Ensure no inline <script> blocks remain (strict script-src 'self' CSP)
+		expect(html).not.toMatch(/<script(?![^>]*\bsrc=)[^>]*>/i);
+	});
 });

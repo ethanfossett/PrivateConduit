@@ -38,7 +38,9 @@ export function notificationContent(
 		case "done":
 			return {
 				title:
-					msg.code === 0 ? "Conduit · Task complete" : "Conduit · Task ended",
+					msg.code === 0
+						? "Private Conduit · Task complete"
+						: "Private Conduit · Task ended",
 				body: describe(
 					msg.code === 0
 						? "Your reply is ready. Tap to open the session."
@@ -48,13 +50,13 @@ export function notificationContent(
 			};
 		case "error":
 			return {
-				title: "Conduit · Task error",
+				title: "Private Conduit · Task error",
 				body: describe("OpenCode reported an error. Tap to see what happened."),
 				tag: tag("opencode-error"),
 			};
 		case "permission_request":
 			return {
-				title: "Conduit · Approval needed",
+				title: "Private Conduit · Approval needed",
 				body: describe(
 					`${msg.toolName.slice(0, 80) || "A tool"} is waiting for your approval.`,
 				),
@@ -62,7 +64,7 @@ export function notificationContent(
 			};
 		case "ask_user":
 			return {
-				title: "Conduit · Input needed",
+				title: "Private Conduit · Input needed",
 				body: describe("OpenCode is waiting for your answer. Tap to respond."),
 				tag: tag(msg.toolId ? `opencode-ask-${msg.toolId}` : "opencode-ask"),
 			};
