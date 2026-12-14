@@ -22,6 +22,13 @@
 		onReadSource: (index: number) => void;
 		onClose: () => void;
 	} = $props();
+	function safeHostname(url: string): string {
+		try {
+			return new URL(url).hostname || url;
+		} catch {
+			return url;
+		}
+	}
 </script>
 
 <section
@@ -77,10 +84,10 @@
 					<li>
 						<p class="font-medium">
 							[{sourceIndex + 1}]
-							{source.title || new URL(source.url).hostname}
+							{source.title || safeHostname(source.url)}
 						</p>
 						<p class="text-xs text-text-muted">
-							{new URL(source.url).hostname}
+							{safeHostname(source.url)}
 						</p>
 						<p class="break-words">{source.snippet}</p>
 						{#if source.excerpt}

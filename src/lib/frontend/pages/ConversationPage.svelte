@@ -8,68 +8,89 @@
 	import ChatInboxDrawer from "../components/chat/ChatInboxDrawer.svelte";
 	import ChatMessageList from "../components/chat/ChatMessageList.svelte";
 	import ChatResearchPanel from "../components/chat/ChatResearchPanel.svelte";
+	import SecretReviewModal from "../components/input/SecretReviewModal.svelte";
+	import PrivacySheet from "../components/privacy/PrivacySheet.svelte";
 	import { createConversationController } from "../stores/conversation.svelte.js";
+	import { observeVisualViewportHeight } from "../utils/viewport-keyboard.svelte.js";
 
 	const conversation = createConversationController();
-	const { state, speech } = conversation;
+	const { state: convState, speech } = conversation;
 
-	onMount(() => conversation.mount());
+	let privacySheetOpen = $state(false);
+	let vvHeight = $state<number | null>(null);
+
+	onMount(() => {
+		const unmountConv = conversation.mount();
+		const unmountViewport = observeVisualViewportHeight((next) => {
+			vvHeight = next;
+		});
+		return () => {
+			unmountViewport();
+			unmountConv();
+		};
+	});
 </script>
 
-<div class="flex h-dvh min-h-0 flex-col bg-bg text-text">
+<div
+	class="flex min-h-0 flex-col bg-bg text-text"
+	class:h-dvh={!vvHeight}
+	style={vvHeight ? `height: ${vvHeight}px;` : ""}
+>
 	<ChatHeaderBar
-		enabled={state.enabled}
-		chat={state.chat}
-		busy={state.busy}
+		enabled={convState.enabled}
+		chat={convState.chat}
+		modelChoice={conversation.modelChoice}
+		busy={convState.busy}
 		sending={conversation.sending}
-		drawerOpen={state.drawerOpen}
-		contextEnabled={state.contextEnabled}
-		showContext={state.showContext}
-		filesEnabled={state.filesEnabled}
-		onToggleDrawer={() => (state.drawerOpen = !state.drawerOpen)}
-		onToggleContext={() => (state.showContext = !state.showContext)}
+		drawerOpen={convState.drawerOpen}
+		contextEnabled={convState.contextEnabled}
+		showContext={convState.showContext}
+		filesEnabled={convState.filesEnabled}
+		onOpenPrivacy={() => (privacySheetOpen = true)}
+		onToggleDrawer={() => (convState.drawerOpen = !convState.drawerOpen)}
+		onToggleContext={() => (convState.showContext = !convState.showContext)}
 		onOpenFiles={() => conversation.openFiles()}
 		onUpdateMetadata={conversation.updateMetadata}
 		onExport={conversation.exportChat}
 		onDelete={conversation.deleteCurrentChat}
 	/>
 
-	{#if state.loading}
+	{#if convState.loading}
 		<p class="m-6 text-text-muted">Opening Chat…</p>
-	{:else if !state.enabled}
+	{:else if !convState.enabled}
 		<main class="m-6 max-w-xl">
 			<h1 class="mb-2 text-xl font-semibold">Chat</h1>
 			<p class="text-text-muted">
-				{state.error ||
+				{convState.error ||
 					"Chat is not configured. Configure a Chat model backend in the server environment."}
 			</p>
 		</main>
 	{:else}
 		<div class="flex min-h-0 flex-1 overflow-hidden">
 			<ChatInboxDrawer
-				open={state.drawerOpen}
-				busy={state.busy}
-				activeId={state.chat?.id}
+				open={convState.drawerOpen}
+				busy={convState.busy}
+				activeId={convState.chat?.id}
 				conversations={conversation.visibleInbox}
-				bind:inboxQuery={state.inboxQuery}
-				appliedInboxQuery={state.appliedInboxQuery}
-				showArchived={state.showArchived}
-				onClose={() => (state.drawerOpen = false)}
+				bind:inboxQuery={convState.inboxQuery}
+				appliedInboxQuery={convState.appliedInboxQuery}
+				showArchived={convState.showArchived}
+				onClose={() => (convState.drawerOpen = false)}
 				onCreate={conversation.create}
 				onSelect={conversation.select}
 				onSearch={conversation.searchInbox}
 				onClearSearch={conversation.clearInboxSearch}
-				onToggleArchived={() => (state.showArchived = !state.showArchived)}
+				onToggleArchived={() => (convState.showArchived = !convState.showArchived)}
 			/>
 
 			<main class="flex min-h-0 min-w-0 flex-1 flex-col">
-				{#if state.chat}
-					{#if state.showContext && state.contextEnabled}
+				{#if convState.chat}
+					{#if convState.showContext && convState.contextEnabled}
 						<ChatContextPanel
-							chat={state.chat}
-							draftText={state.text}
-							contextPreview={state.contextPreview}
-							busy={state.busy}
+							chat={convState.chat}
+							draftText={convState.text}
+							contextPreview={convState.contextPreview}
+							busy={convState.busy}
 							sending={conversation.sending}
 							onPreview={conversation.previewContext}
 							onJumpToMessage={conversation.jumpToMessage}
@@ -78,19 +99,19 @@
 					{/if}
 
 					<ChatMessageList
-						chat={state.chat}
+						chat={convState.chat}
 						visibleMessages={conversation.visibleMessages}
-						models={state.models}
-						filesEnabled={state.filesEnabled}
-						contextEnabled={state.contextEnabled}
-						showContext={state.showContext}
+						models={convState.models}
+						filesEnabled={convState.filesEnabled}
+						contextEnabled={convState.contextEnabled}
+						showContext={convState.showContext}
 						lastPrompt={conversation.lastPrompt}
-						editFrom={state.editFrom}
-						busy={state.busy}
+						editFrom={convState.editFrom}
+						busy={convState.busy}
 						sending={conversation.sending}
-						offline={state.offline}
-						dictationActive={state.dictationActive}
-						liveActive={state.liveActive}
+						offline={convState.offline}
+						dictationActive={convState.dictationActive}
+						liveActive={convState.liveActive}
 						speechState={speech.state}
 						bind:scrollEl={conversation.scrollEl}
 						onCopy={conversation.copy}
@@ -107,24 +128,24 @@
 						onRetry={() => conversation.runTurn({ retry: true })}
 					/>
 
-					{#if state.showHandoff}
+					{#if convState.showHandoff}
 						<ChatHandoffPanel
-							bind:text={state.handoffText}
-							bind:project={state.handoffProject}
-							projects={state.handoffProjects}
+							bind:text={convState.handoffText}
+							bind:project={convState.handoffProject}
+							projects={convState.handoffProjects}
 							onSubmit={conversation.openCode}
 							onCancel={conversation.closeHandoff}
 						/>
-					{:else if state.showSearch}
+					{:else if convState.showSearch}
 						<ChatResearchPanel
-							researchExit={state.researchExit}
-							bind:query={state.searchQuery}
-							result={state.searchResult}
-							bind:includeSources={state.includeSources}
-							busy={state.busy}
+							researchExit={convState.researchExit}
+							bind:query={convState.searchQuery}
+							result={convState.searchResult}
+							bind:includeSources={convState.includeSources}
+							busy={convState.busy}
 							onQueryInput={() => {
-								state.searchResult = null;
-								state.includeSources = false;
+								convState.searchResult = null;
+								convState.includeSources = false;
 							}}
 							onSearch={conversation.search}
 							onReadSource={conversation.readSource}
@@ -133,29 +154,30 @@
 					{/if}
 
 					<ChatComposer
-						chat={state.chat}
-						bind:text={state.text}
-						attachments={state.attachments}
-						pdfDraft={state.pdfDraft}
-						pdfReview={state.pdfReview}
-						models={state.models}
-						bind:selectedModel={state.selectedModel}
+						chat={convState.chat}
+						bind:text={convState.text}
+						attachments={convState.attachments}
+						pdfDraft={convState.pdfDraft}
+						pdfReview={convState.pdfReview}
+						deleteFilesOnEnd={convState.deleteFilesOnEnd}
+						models={convState.models}
+						bind:selectedModel={convState.selectedModel}
 						modelChoice={conversation.modelChoice}
 						supportsReasoning={conversation.supportsReasoning}
-						bind:reasoning={state.reasoning}
-						filesEnabled={state.filesEnabled}
-						searchEnabled={state.searchEnabled}
-						showSearch={state.showSearch}
-						liveEnabled={state.liveEnabled}
-						bind:liveActive={state.liveActive}
-						liveRequest={state.liveRequest}
+						bind:reasoning={convState.reasoning}
+						filesEnabled={convState.filesEnabled}
+						searchEnabled={convState.searchEnabled}
+						showSearch={convState.showSearch}
+						liveEnabled={convState.liveEnabled}
+						bind:liveActive={convState.liveActive}
+						liveRequest={convState.liveRequest}
 						bind:liveVoice={conversation.liveVoice}
-						bind:dictationActive={state.dictationActive}
-						editFrom={state.editFrom}
-						busy={state.busy}
+						bind:dictationActive={convState.dictationActive}
+						editFrom={convState.editFrom}
+						busy={convState.busy}
 						sending={conversation.sending}
-						showHandoff={state.showHandoff}
-						filesBusy={state.filesBusy}
+						showHandoff={convState.showHandoff}
+						filesBusy={convState.filesBusy}
 						onInputChange={conversation.handleInputChange}
 						onSend={conversation.send}
 						onStop={conversation.stop}
@@ -165,7 +187,8 @@
 						onOpenFiles={conversation.openFiles}
 						onUpdatePdfDraft={conversation.setPdfDraft}
 						onReviewPdfs={conversation.reviewPdfs}
-						onClosePdfReview={() => (state.pdfReview = null)}
+						onClosePdfReview={() => (convState.pdfReview = null)}
+						onToggleDeleteFilesOnEnd={(next) => (convState.deleteFilesOnEnd = next)}
 						onRedactSelection={conversation.redactSelection}
 						onRemoveReviewedPage={conversation.removeReviewedPage}
 						onToggleSearch={conversation.toggleSearch}
@@ -184,7 +207,7 @@
 							<button
 								type="button"
 								class="min-h-[44px] rounded-xl bg-accent px-4 py-2.5 text-sm font-medium text-bg disabled:opacity-50"
-								disabled={state.busy}
+								disabled={convState.busy}
 								onclick={() => conversation.create(false)}
 							>
 								New chat
@@ -192,7 +215,7 @@
 							<button
 								type="button"
 								class="min-h-[44px] rounded-xl border border-border bg-bg-surface px-4 py-2.5 text-sm text-text disabled:opacity-50"
-								disabled={state.busy}
+								disabled={convState.busy}
 								onclick={() => conversation.create(true)}
 							>
 								Temporary chat
@@ -200,7 +223,7 @@
 							<button
 								type="button"
 								class="min-h-[44px] rounded-xl px-4 py-2.5 text-sm text-text-muted underline"
-								onclick={() => (state.drawerOpen = true)}
+								onclick={() => (convState.drawerOpen = true)}
 							>
 								Browse conversations
 							</button>
@@ -208,15 +231,15 @@
 					</div>
 				{/if}
 
-				<span class="sr-only" role="status">{state.feedback}</span>
+				<span class="sr-only" role="status">{convState.feedback}</span>
 				{#if speech.state.error}
 					<p class="px-4 pb-3 text-sm text-error" role="alert">
 						{speech.state.error}
 					</p>
 				{/if}
-				{#if state.error || state.refreshError}
+				{#if convState.error || convState.refreshError}
 					<p class="px-4 pb-3 text-sm text-error" role="alert">
-						{state.error || state.refreshError}
+						{convState.error || convState.refreshError}
 					</p>
 				{/if}
 			</main>
@@ -224,18 +247,45 @@
 	{/if}
 </div>
 
-{#if state.filesOpen}
+{#if convState.filesOpen}
 	<ChatFilesPanel
-		chatId={state.chat?.id}
-		temporary={state.chat?.temporary ?? false}
-		ocrEnabled={state.ocrEnabled}
-		selected={state.pdfDraft}
-		initialPage={state.pdfPreview}
+		chatId={convState.chat?.id}
+		temporary={convState.chat?.temporary ?? false}
+		ocrEnabled={convState.ocrEnabled}
+		selected={convState.pdfDraft}
+		initialPage={convState.pdfPreview}
 		onChange={conversation.setPdfDraft}
-		onClose={() => (state.filesOpen = false)}
-		onBusy={(active) => (state.filesBusy = active)}
+		onClose={() => (convState.filesOpen = false)}
+		onBusy={(active) => (convState.filesBusy = active)}
 		onDeleted={() => {
-			if (state.chat) void conversation.reconcile(state.chat.id);
+			if (convState.chat) void conversation.reconcile(convState.chat.id);
 		}}
 	/>
 {/if}
+
+<PrivacySheet
+	open={privacySheetOpen}
+	surface="chat"
+	locality={conversation.modelChoice?.local ? "local" : "hosted"}
+	providerName={conversation.modelChoice?.label ?? "Cloud"}
+	modelLabel={conversation.modelChoice?.label}
+	temporary={convState.chat?.temporary ?? false}
+	filesEnabled={convState.filesEnabled}
+	hasPdfs={convState.pdfDraft.length > 0 || Boolean(convState.pdfReview)}
+	deleteFilesOnEnd={convState.deleteFilesOnEnd}
+	onToggleDeleteFilesOnEnd={(next) => (convState.deleteFilesOnEnd = next)}
+	onDraftsCleared={() => conversation.clearLocalDraftState()}
+	onClose={() => (privacySheetOpen = false)}
+/>
+
+<SecretReviewModal
+	open={convState.secretReview !== null}
+	providerLabel={convState.secretReview?.providerLabel ?? ""}
+	localityLabel={convState.secretReview?.localityLabel ?? "Cloud"}
+	matches={convState.secretReview?.matches ?? []}
+	localModelHint={convState.secretReview?.localModelHint}
+	onSwitchToLocal={convState.secretReview?.localModelHint ? conversation.switchToLocalModel : undefined}
+	onRedactAndSend={() => conversation.resolveSecretReview("redact")}
+	onSendAnyway={() => conversation.resolveSecretReview("send_anyway")}
+	onCancel={() => conversation.resolveSecretReview("cancel")}
+/>

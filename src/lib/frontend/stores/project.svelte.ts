@@ -2,6 +2,7 @@
 // Manages the list of registered projects and the current project slug.
 
 import type { ProjectInfo, RelayMessage } from "../types.js";
+import { getCurrentRoute, navigate } from "./router.svelte.js";
 
 // ─── State ──────────────────────────────────────────────────────────────────
 
@@ -26,27 +27,18 @@ export function handleProjectList(
 	// When the server confirms a newly added project, navigate to it.
 	// This triggers ChatLayout's $effect which disconnects the old WS,
 	// clears stale sessions/files, and connects to the new project's relay.
-	// Lazy import avoids pulling in router.svelte.ts at module init time,
-	// which would fail in test environments without a full window mock.
-	if (typeof addedSlug === "string") {
-		import("./router.svelte.js").then(({ navigate }) => {
-			navigate(`/p/${addedSlug}/`);
-		});
+	if (typeof addedSlug === "string" && typeof window !== "undefined") {
+		navigate(`/p/${addedSlug}/`);
 	}
 
 	// If the current route's project was removed, escape to the dashboard.
 	// Without this, deleting the active project from the project picker
 	// leaves the user on a stale /p/<slug>/ route with a connect overlay
 	// that never connects.
-	if (Array.isArray(projects)) {
-		import("./router.svelte.js").then(({ getCurrentRoute, navigate }) => {
-			const route = getCurrentRoute();
-			if (
-				route.page === "chat" &&
-				!projects.some((p) => p.slug === route.slug)
-			) {
-				navigate("/");
-			}
-		});
+	if (Array.isArray(projects) && typeof window !== "undefined") {
+		const route = getCurrentRoute();
+		if (route.page === "chat" && !projects.some((p) => p.slug === route.slug)) {
+			navigate("/");
+		}
 	}
 }

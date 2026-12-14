@@ -49,7 +49,7 @@ function msg<T extends RelayMessage["type"]>(data: {
 beforeEach(() => {
 	permissionsState.pendingPermissions = [];
 	permissionsState.pendingQuestions = [];
-	permissionsState.questionErrors = new Map();
+	permissionsState.questionErrors.clear();
 	sessionState.rootSessions = [];
 	sessionState.allSessions = [];
 	sessionState.searchResults = null;

@@ -39,6 +39,29 @@
 		ALLOW_ARIA_ATTR: false,
 	};
 
+	const markdownCache = new Map<string, string>();
+	const MAX_MARKDOWN_CACHE = 400;
+
+	function renderMemoizedMarkdown(text: string): string {
+		const cached = markdownCache.get(text);
+		if (cached !== undefined) return cached;
+		const html = renderMarkdown(text, CHAT_MARKDOWN_CONFIG);
+		if (markdownCache.size >= MAX_MARKDOWN_CACHE) {
+			const oldest = markdownCache.keys().next().value;
+			if (oldest !== undefined) markdownCache.delete(oldest);
+		}
+		markdownCache.set(text, html);
+		return html;
+	}
+
+	function safeHostname(url: string): string {
+		try {
+			return new URL(url).hostname || url;
+		} catch {
+			return url;
+		}
+	}
+
 	let {
 		chat,
 		visibleMessages,
@@ -105,7 +128,7 @@
 	aria-label="Messages"
 >
 	<div class="mx-auto max-w-2xl space-y-5">
-		{#each visibleMessages as message, index}
+		{#each visibleMessages as message, index (`${chat.id}:${index}:${message.role}`)}
 			<div
 				id={`chat-source-${index}`}
 				tabindex="-1"
@@ -121,10 +144,18 @@
 				</span>
 				{#if message.role === "assistant"}
 					<div class="md-content overflow-x-auto text-sm leading-relaxed">
-						{@html renderMarkdown(message.text, CHAT_MARKDOWN_CONFIG)}
+						{@html renderMemoizedMarkdown(message.text)}
 					</div>
 				{:else}
 					<p class="whitespace-pre-wrap">{message.text}</p>
+				{/if}
+				{#if (message as { truncated?: boolean }).truncated}
+					<span
+						data-testid="chat-truncated-badge"
+						class="mt-1.5 inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning-bg px-2 py-0.5 text-[11px] font-medium text-warning"
+					>
+						Reply truncated at output limit
+					</span>
 				{/if}
 				{#if message.interrupted}
 					<span class="mt-1 block text-xs text-text-muted">
@@ -177,7 +208,7 @@
 									rel="noreferrer noopener"
 									title="Opens in your regular browser"
 								>
-									{source.title || new URL(source.url).hostname}
+									{source.title || safeHostname(source.url)}
 								</a>
 							</li>
 						{/each}
@@ -268,7 +299,7 @@
 								onclick={() =>
 									onSpeechPlay(
 										index,
-										renderMarkdown(message.text, CHAT_MARKDOWN_CONFIG),
+										renderMemoizedMarkdown(message.text),
 									)}
 							>
 								Read aloud

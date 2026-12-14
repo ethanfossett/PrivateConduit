@@ -130,3 +130,39 @@ export async function clearAcceptedAttachmentDraft(
 	)
 		await saveAttachmentDraft(key, []);
 }
+
+/** Delete a single session's cached attachment draft from memory and IndexedDB. */
+export async function deleteAttachmentDraft(key: string): Promise<void> {
+	memory.delete(key);
+	unreadable.delete(key);
+	try {
+		const db = await openDatabase();
+		await new Promise<void>((resolve, reject) => {
+			const transaction = db.transaction("attachments", "readwrite");
+			transaction.objectStore("attachments").delete(key);
+			transaction.oncomplete = () => resolve();
+			transaction.onerror = () => reject(transaction.error);
+			transaction.onabort = () => reject(transaction.error);
+		});
+	} catch {
+		// IndexedDB unavailable — memory entry is already cleared
+	}
+}
+
+/** Purge ALL cached attachment drafts from memory and IndexedDB. */
+export async function clearAllAttachmentDrafts(): Promise<void> {
+	memory.clear();
+	unreadable.clear();
+	try {
+		const db = await openDatabase();
+		await new Promise<void>((resolve, reject) => {
+			const transaction = db.transaction("attachments", "readwrite");
+			transaction.objectStore("attachments").clear();
+			transaction.oncomplete = () => resolve();
+			transaction.onerror = () => reject(transaction.error);
+			transaction.onabort = () => reject(transaction.error);
+		});
+	} catch {
+		// IndexedDB unavailable — memory cache is already cleared
+	}
+}

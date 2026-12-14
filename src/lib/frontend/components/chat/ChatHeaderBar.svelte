@@ -1,18 +1,21 @@
 <script lang="ts">
-	import type { ChatConversation } from "../../../chat/types.js";
+	import type { ChatConversation, ChatModel } from "../../../chat/types.js";
 	import { getLastCodeRoute, navigate } from "../../stores/router.svelte.js";
+	import PrivacyStatusPill from "../privacy/PrivacyStatusPill.svelte";
 	import AlertsButton from "../shared/AlertsButton.svelte";
 	import Icon from "../shared/Icon.svelte";
 
 	let {
 		enabled,
 		chat,
+		modelChoice,
 		busy,
 		sending,
 		drawerOpen,
 		contextEnabled,
 		showContext,
 		filesEnabled,
+		onOpenPrivacy,
 		onToggleDrawer,
 		onToggleContext,
 		onOpenFiles,
@@ -22,12 +25,14 @@
 	}: {
 		enabled: boolean;
 		chat: ChatConversation | null;
+		modelChoice?: ChatModel | undefined;
 		busy: boolean;
 		sending: boolean;
 		drawerOpen: boolean;
 		contextEnabled: boolean;
 		showContext: boolean;
 		filesEnabled: boolean;
+		onOpenPrivacy?: (() => void) | undefined;
 		onToggleDrawer: () => void;
 		onToggleContext: () => void;
 		onOpenFiles: () => void;
@@ -97,7 +102,7 @@
 	}
 </script>
 
-<header class="flex min-h-[48px] shrink-0 items-center justify-between gap-2 border-b border-border bg-bg px-4 pt-[env(safe-area-inset-top,0px)] max-md:px-2">
+<header class="flex min-h-[48px] shrink-0 items-center justify-between gap-2 border-b border-border bg-bg pt-[env(safe-area-inset-top,0px)] pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))] max-md:pl-[max(0.5rem,env(safe-area-inset-left,0px))] max-md:pr-[max(0.5rem,env(safe-area-inset-right,0px))]">
 	<div class="flex min-w-0 items-center gap-2">
 		{#if enabled}
 			<button
@@ -141,6 +146,16 @@
 	</div>
 
 	<div class="flex shrink-0 items-center gap-1.5">
+		{#if enabled && onOpenPrivacy}
+			<PrivacyStatusPill
+				surface="chat"
+				locality={modelChoice?.local ? "local" : "hosted"}
+				providerName={modelChoice?.label ?? "Cloud"}
+				modelLabel={modelChoice?.label}
+				temporary={chat?.temporary ?? false}
+				onclick={onOpenPrivacy}
+			/>
+		{/if}
 		<AlertsButton />
 		{#if filesEnabled && !chat}
 			<button

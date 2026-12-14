@@ -19,6 +19,7 @@
 		attachments,
 		pdfDraft,
 		pdfReview,
+		deleteFilesOnEnd = false,
 		models,
 		selectedModel = $bindable(""),
 		modelChoice,
@@ -50,6 +51,7 @@
 		onUpdatePdfDraft,
 		onReviewPdfs,
 		onClosePdfReview,
+		onToggleDeleteFilesOnEnd,
 		onRedactSelection,
 		onRemoveReviewedPage,
 		onToggleSearch,
@@ -63,6 +65,7 @@
 		attachments: ChatAttachment[];
 		pdfDraft: DraftPdf[];
 		pdfReview: ChatDocumentReview | null;
+		deleteFilesOnEnd?: boolean;
 		models: ChatModel[];
 		selectedModel: string;
 		modelChoice: ChatModel | undefined;
@@ -93,6 +96,7 @@
 		onUpdatePdfDraft: (next: DraftPdf[]) => void;
 		onReviewPdfs: () => void;
 		onClosePdfReview: () => void;
+		onToggleDeleteFilesOnEnd?: ((next: boolean) => void) | undefined;
 		onRedactSelection: (id: string, page: number) => void;
 		onRemoveReviewedPage: (id: string, page: number) => void;
 		onToggleSearch: () => void;
@@ -185,7 +189,7 @@
 </script>
 
 <div
-	class="shrink-0 px-4 pt-2 pb-[calc(env(safe-area-inset-bottom,0px)+12px)] max-md:px-3 max-md:pb-[calc(env(safe-area-inset-bottom,0px)+8px)]"
+	class="shrink-0 pt-2 pb-[calc(env(safe-area-inset-bottom,0px)+12px)] pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))] max-md:pb-[calc(env(safe-area-inset-bottom,0px)+8px)] max-md:pl-[max(0.75rem,env(safe-area-inset-left,0px))] max-md:pr-[max(0.75rem,env(safe-area-inset-right,0px))]"
 >
 	<div class="mx-auto w-full max-w-[760px] space-y-2">
 		{#if editFrom !== null}
@@ -241,7 +245,20 @@
 				</div>
 				<p class="text-xs text-text-muted">
 					Sending includes the text shown below and its page numbers. Trim an excerpt or select text and tap Redact selection.
+					Redactions apply to the model excerpt; original PDFs stay on your workstation until deleted.
 				</p>
+				{#if onToggleDeleteFilesOnEnd}
+					<label class="flex min-h-[40px] sm:min-h-[28px] items-center gap-2 text-xs text-text cursor-pointer select-none">
+						<input
+							type="checkbox"
+							checked={deleteFilesOnEnd}
+							disabled={busy || sending}
+							onchange={(event) => onToggleDeleteFilesOnEnd(event.currentTarget.checked)}
+							class="h-4 w-4 accent-accent cursor-pointer"
+						/>
+						<span>Auto-delete PDF when chat ends</span>
+					</label>
+				{/if}
 				{#each pdfReview.documents as file (file.id)}
 					{#each file.pages as excerpt (excerpt.page)}
 						<div class="space-y-1 border-t border-border pt-2">

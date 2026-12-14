@@ -65,6 +65,7 @@
 	let diffLoading = $state(false);
 	let showDiff = $state(false);
 	let expandedFiles = $state<Record<string, boolean>>({});
+	let expandedAllDiffFiles = $state<Record<string, boolean>>({});
 	let actionBusy = $state<string | null>(null);
 	let actionNotice = $state<{ ok: boolean; text: string } | null>(null);
 	let commitMessage = $state("");
@@ -557,6 +558,25 @@
 		}
 	}
 
+	$effect(() => {
+		if (!visible) return;
+		function onKeyDown(e: KeyboardEvent) {
+			if (
+				e.defaultPrevented ||
+				uiState.confirmDialog ||
+				document.querySelector("dialog[open]")
+			) {
+				return;
+			}
+			if (e.key === "Escape") {
+				e.preventDefault();
+				onClose?.();
+			}
+		}
+		document.addEventListener("keydown", onKeyDown);
+		return () => document.removeEventListener("keydown", onKeyDown);
+	});
+
 	function statusColor(status: string): string {
 		switch (status) {
 			case "added":
@@ -581,7 +601,10 @@
 	<div class="fixed inset-0 z-[150] bg-black/40" onclick={onClose}></div>
 
 	<!-- Slide-over -->
-	<aside
+	<div
+		role="dialog"
+		aria-modal="true"
+		aria-label="Source Control"
 		class="fixed top-0 right-0 z-[151] h-dvh w-full max-w-[640px] flex flex-col bg-bg-alt border-l border-border shadow-[0_0_24px_rgba(var(--shadow-rgb),0.4)]"
 		data-testid="vcs-panel"
 	>
@@ -915,14 +938,49 @@
 					{:else if activeDiffs.length === 0}
 						<div class="text-center py-6 text-text-dimmer text-sm">No diff</div>
 					{:else}
-						<div class="space-y-3">
+						{@const collapseByDefault = activeDiffs.length > 3}
+						<div class="space-y-2">
 							{#each activeDiffs as d (d.path)}
-								<DiffView
-									patch={d.diff}
-									filename={d.path}
-									onOpenFile={handleOpenFile}
-									onLineComment={handleLineComment}
-								/>
+								{@const diffKey = `${activeDiffMode}:${d.path}`}
+								{@const isOpen = collapseByDefault ? Boolean(expandedAllDiffFiles[diffKey]) : (expandedAllDiffFiles[diffKey] ?? true)}
+								{#if collapseByDefault}
+									<div class="rounded-lg border border-border-subtle bg-bg/50 overflow-hidden">
+										<button
+											type="button"
+											class="w-full min-h-[44px] sm:min-h-[36px] px-3 py-1.5 flex items-center gap-2 text-left bg-transparent border-none text-text cursor-pointer hover:bg-[rgba(var(--overlay-rgb),0.04)]"
+											aria-expanded={isOpen}
+											onclick={() => {
+												expandedAllDiffFiles = {
+													...expandedAllDiffFiles,
+													[diffKey]: !isOpen,
+												};
+											}}
+										>
+											<Icon name={isOpen ? "chevron-down" : "chevron-right"} size={14} class="text-text-dimmer shrink-0" />
+											<span class="font-mono text-xs truncate flex-1">{d.path}</span>
+											<span class="text-[11px] text-text-dimmer shrink-0">
+												{isOpen ? "Hide" : "Show diff"}
+											</span>
+										</button>
+										{#if isOpen}
+											<div class="p-1 border-t border-border-subtle">
+												<DiffView
+													patch={d.diff}
+													filename={d.path}
+													onOpenFile={handleOpenFile}
+													onLineComment={handleLineComment}
+												/>
+											</div>
+										{/if}
+									</div>
+								{:else}
+									<DiffView
+										patch={d.diff}
+										filename={d.path}
+										onOpenFile={handleOpenFile}
+										onLineComment={handleLineComment}
+									/>
+								{/if}
 							{/each}
 						</div>
 					{/if}
@@ -1017,5 +1075,5 @@
 				</div>
 			</details>
 		</div>
-	</aside>
+	</div>
 {/if}

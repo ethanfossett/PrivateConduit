@@ -57,9 +57,13 @@ export function detectMimeType(file: File): string {
 	return "application/octet-stream";
 }
 
-/** True when a MIME type should be previewed as an image thumbnail. */
+/** True when a MIME type should be previewed as a raster image thumbnail.
+ *  SVG (`image/svg+xml`) is XML text that can embed secrets/scripts, so it is
+ *  routed through the text/file attachment pipeline for secret scanning. */
 export function isImageMime(mime: string): boolean {
-	return (mime ?? "").toLowerCase().startsWith("image/");
+	const normalized =
+		(mime ?? "").trim().toLowerCase().split(";")[0]?.trim() ?? "";
+	return normalized.startsWith("image/") && normalized !== "image/svg+xml";
 }
 
 /** Read a File as a data URL. */

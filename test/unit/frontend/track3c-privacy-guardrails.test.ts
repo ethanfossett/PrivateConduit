@@ -172,7 +172,7 @@ describe("Track 3C: SecretReviewModal component rendering & accessibility", () =
 		});
 
 		expect(body).toContain('data-testid="secret-review-modal"');
-		expect(body).toContain('role="dialog"');
+		expect(body).toContain("<dialog");
 		expect(body).toContain('aria-modal="true"');
 		expect(body).toContain('aria-labelledby="secret-review-modal-title"');
 		expect(body).toContain("Anthropic (CCS)");
@@ -182,9 +182,9 @@ describe("Track 3C: SecretReviewModal component rendering & accessibility", () =
 		expect(body).toContain("config.env");
 		expect(body).toContain("DB_PASSWORD=sup…ass");
 		expect(body).toContain('data-testid="secret-redact-send"');
-		expect(body).toContain("Redact matches &amp; Send");
+		expect(body).toContain("Mask secrets &amp; send (Recommended)");
 		expect(body).toContain('data-testid="secret-send-anyway"');
-		expect(body).toContain("Send anyway");
+		expect(body).toContain("Send unmasked once");
 		expect(body).toContain('data-testid="secret-cancel"');
 		expect(body).toContain("Cancel");
 		expect(body).toContain("min-h-[44px]");

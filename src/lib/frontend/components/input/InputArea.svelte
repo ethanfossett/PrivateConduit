@@ -17,11 +17,16 @@
 	import type { CommandInfo, PendingAttachment } from "../../types.js";
 	import { loadAttachmentDraft, peekAttachmentDraft, saveAttachmentDraft } from "../../utils/attachment-drafts.js";
 	import { draftKey, loadDraft, saveDraft } from "../../utils/drafts.js";
-	import { formatLocalityLabel, isHostedLocality } from "../../utils/provider-locality.js";
+	import {
+		classifyProviderLocality,
+		formatLocalityLabel,
+		isHostedLocality,
+	} from "../../utils/provider-locality.js";
 	import type { SecretMatch } from "../../utils/secret-scanner.js";
 	import { hasUnconfirmedSubmission } from "../../utils/submission-identity.js";
 	// biome-ignore lint/style/useImportType: SubagentBackBar is used as a value for bind:this
 	import SubagentBackBar from "../chat/SubagentBackBar.svelte";
+	import PrivacyStatusPill from "../privacy/PrivacyStatusPill.svelte";
 	import Icon from "../shared/Icon.svelte";
 	// biome-ignore lint/style/useImportType: CommandMenu is used as a value for bind:this
 	import CommandMenu from "./CommandMenu.svelte";
@@ -255,9 +260,30 @@
 	const sandboxPosture = $derived(discoveryState.sandboxPosture);
 	const activeLocality = $derived(getCurrentProviderLocality());
 	const isHostedModel = $derived(isHostedLocality(activeLocality));
+	const activeProviderName = $derived.by(() => {
+		const provider = discoveryState.providers.find(
+			(p) => p.id === discoveryState.currentProviderId,
+		);
+		return provider?.name || discoveryState.currentProviderId || "";
+	});
 	const activeProviderLabel = $derived(
 		formatActiveProviderLabel(discoveryState.providers, discoveryState.currentProviderId, discoveryState.currentModelId, getActiveModel()),
 	);
+	const localModelHint = $derived.by(() => {
+		for (const provider of discoveryState.providers) {
+			if (provider.models.length === 0) continue;
+			const loc = classifyProviderLocality({
+				providerId: provider.id,
+				providerName: provider.name,
+				...(provider.location ? { location: provider.location } : {}),
+				...(provider.endpointPort !== undefined ? { endpointPort: provider.endpointPort } : {}),
+			});
+			if (loc === "local") {
+				return provider.name || provider.id;
+			}
+		}
+		return undefined;
+	});
 
 	// ─── Textarea, Submission & Dictation Handlers ────────────────────────────
 
@@ -548,13 +574,21 @@
 				e.preventDefault();
 			}
 		}
+		function handleDraftsCleared() {
+			inputText = "";
+			pendingAttachments = [];
+			cursorPos = 0;
+			if (textareaEl) textareaEl.style.height = "auto";
+		}
 		document.addEventListener("click", handleDocumentClick);
 		document.addEventListener("keydown", handleGlobalEsc);
 		window.addEventListener("conduit:composer-insert", handleComposerInsert);
+		window.addEventListener("conduit:drafts-cleared", handleDraftsCleared);
 		return () => {
 			document.removeEventListener("click", handleDocumentClick);
 			document.removeEventListener("keydown", handleGlobalEsc);
 			window.removeEventListener("conduit:composer-insert", handleComposerInsert);
+			window.removeEventListener("conduit:drafts-cleared", handleDraftsCleared);
 		};
 	});
 </script>
@@ -607,10 +641,10 @@
 					<div class="flex items-center gap-1.5 max-w-full bg-bg-alt border border-border rounded-full pl-2.5 pr-1 py-0.5" title={item.text}>
 						<span class="text-text-muted text-xs font-mono shrink-0">Queued</span>
 						<span class="text-text-secondary text-xs truncate max-w-[180px] max-md:max-w-[120px]">{item.text}</span>
-						<button type="button" class="shrink-0 border-none bg-transparent text-text-muted cursor-pointer p-0.5 leading-none hover:text-text touch-manipulation" title="Send now" aria-label="Send now" onclick={() => setInboxDelivery(wsSend, item.id, "steer")}>
+						<button type="button" class="queue-action-btn shrink-0 inline-flex items-center justify-center border-none bg-transparent text-text-muted cursor-pointer p-1 leading-none hover:text-text touch-manipulation" title="Send now" aria-label="Send now" onclick={() => setInboxDelivery(wsSend, item.id, "steer")}>
 							<Icon name="zap" size={13} />
 						</button>
-						<button type="button" class="shrink-0 border-none bg-transparent text-text-muted cursor-pointer p-0.5 leading-none hover:text-text touch-manipulation" title="Cancel queued message" aria-label="Cancel queued message" onclick={() => cancelInboxItem(wsSend, item.id)}>
+						<button type="button" class="queue-action-btn shrink-0 inline-flex items-center justify-center border-none bg-transparent text-text-muted cursor-pointer p-1 leading-none hover:text-text touch-manipulation" title="Cancel queued message" aria-label="Cancel queued message" onclick={() => cancelInboxItem(wsSend, item.id)}>
 							<Icon name="x" size={13} />
 						</button>
 					</div>
@@ -685,21 +719,25 @@
 		{#if discoveryState.currentModelId || discoveryState.currentProviderId || sandboxPosture || isReadOnly}
 			<div
 				data-testid="composer-privacy-footer"
-				class="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-3 pt-1.5 text-[11px] text-text-muted"
+				class="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 pt-1.5 text-[11px] text-text-muted"
 			>
-				{#if discoveryState.currentModelId || discoveryState.currentProviderId}
-					<span>
-						{activeLocality === "local"
-							? "Local model · runs on OpenCode host"
-							: `${formatLocalityLabel(activeLocality)} model · pre-send secret scan active`}
-					</span>
-				{/if}
-				{#if sandboxPosture}
-					<span>· {sandboxPosture.sandboxed ? "bwrap sandbox" : "Host runtime"}</span>
-				{/if}
-				{#if isReadOnly}
-					<span class="text-warning">· Read-Only safety active</span>
-				{/if}
+				<PrivacyStatusPill
+					surface="code"
+					compact={true}
+					testId="composer-privacy-pill"
+					locality={activeLocality}
+					providerName={activeProviderName}
+					modelLabel={activeProviderLabel}
+					readOnly={isReadOnly}
+					sandboxed={sandboxPosture ? sandboxPosture.sandboxed : null}
+					networkIsolated={sandboxPosture?.networkIsolated}
+					onclick={() => window.dispatchEvent(new CustomEvent("privacy:open"))}
+				/>
+				<span class="hidden sm:inline text-text-dimmer">
+					{activeLocality === "local"
+						? "Runs on your workstation"
+						: "Pre-send secret protection active"}
+				</span>
 			</div>
 		{/if}
 	</div>
@@ -708,8 +746,9 @@
 <SecretReviewModal
 	open={secretReview !== null}
 	providerLabel={secretReview?.providerLabel ?? ""}
-	localityLabel={secretReview?.localityLabel ?? "Hosted"}
+	localityLabel={secretReview?.localityLabel ?? "Cloud"}
 	matches={secretReview?.matches ?? []}
+	{localModelHint}
 	onRedactAndSend={() => resolveSecretReview("redact")}
 	onSendAnyway={() => resolveSecretReview("send_anyway")}
 	onCancel={() => resolveSecretReview("cancel")}

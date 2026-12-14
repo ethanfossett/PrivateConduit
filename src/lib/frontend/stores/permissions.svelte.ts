@@ -1,6 +1,7 @@
 // ─── Permissions Store ───────────────────────────────────────────────────────
 // Pending permission requests and user questions.
 
+import { SvelteMap } from "svelte/reactivity";
 import type {
 	AskUserQuestion,
 	PermissionRequest,
@@ -19,7 +20,7 @@ export const permissionsState = $state({
 	pendingPermissions: [] as (PermissionRequest & { id: string })[],
 	pendingQuestions: [] as QuestionRequest[],
 	/** Error messages for questions that could not be delivered, keyed by toolId. */
-	questionErrors: new Map<string, string>(),
+	questionErrors: new SvelteMap<string, string>(),
 });
 
 // ─── Derived getters ────────────────────────────────────────────────────────
@@ -266,7 +267,7 @@ export function removeQuestion(toolId: string): void {
 export function clearAll(): void {
 	permissionsState.pendingPermissions = [];
 	permissionsState.pendingQuestions = [];
-	permissionsState.questionErrors = new Map();
+	permissionsState.questionErrors = new SvelteMap();
 	dispatch({ type: "reset" });
 }
 
@@ -280,7 +281,7 @@ export function clearSessionLocal(previousSessionId: string | null): void {
 			);
 	}
 	permissionsState.pendingQuestions = [];
-	permissionsState.questionErrors = new Map();
+	permissionsState.questionErrors = new SvelteMap();
 }
 
 /** Clear all permissions state (for project switch).
@@ -288,6 +289,6 @@ export function clearSessionLocal(previousSessionId: string | null): void {
 export function clearAllPermissions(): void {
 	permissionsState.pendingPermissions = [];
 	permissionsState.pendingQuestions = [];
-	permissionsState.questionErrors = new Map();
+	permissionsState.questionErrors = new SvelteMap();
 	dispatch({ type: "reset" });
 }

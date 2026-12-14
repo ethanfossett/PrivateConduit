@@ -330,17 +330,20 @@ describe("Track 3 Wave 2: Shared-Boundary Integration", () => {
 		);
 	});
 
-	it("renders Sandbox posture (bwrap) and Read-Only badges in Header", async () => {
+	it("renders unified plain-English PrivacyStatusPill and PrivacySheet in Header", async () => {
 		discoveryState.sessionReadOnly["ses-wave2"] = true;
 		render(Header);
 
 		await waitFor(() => {
-			expect(screen.getByTestId("header-sandbox-badge").textContent).toContain(
-				"bwrap",
+			expect(screen.getByTestId("privacy-status-pill").textContent).toContain(
+				"Read-Only",
 			);
 		});
-		expect(screen.getByTestId("header-readonly-badge").textContent).toContain(
-			"Read-Only",
-		);
+		await fireEvent.click(screen.getByTestId("privacy-status-pill"));
+		await waitFor(() => {
+			expect(screen.getByTestId("privacy-sheet").textContent).toContain(
+				"Isolated to this project via Bubblewrap",
+			);
+		});
 	});
 });

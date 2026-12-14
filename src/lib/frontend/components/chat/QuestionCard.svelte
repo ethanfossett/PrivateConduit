@@ -5,6 +5,11 @@
 <script lang="ts">
 	import { onDestroy } from "svelte";
 	import type { QuestionRequest } from "../../types.js";
+	import {
+		discoveryState,
+		getActiveModel,
+		getCurrentProviderLocality,
+	} from "../../stores/discovery.svelte.js";
 	import { wsSend } from "../../stores/ws.svelte.js";
 	import {
 		buildAnswerPayload,
@@ -12,6 +17,19 @@
 		isValidSubmission,
 		permissionsState,
 	} from "../../stores/permissions.svelte.js";
+	import {
+		formatLocalityLabel,
+		isHostedLocality,
+	} from "../../utils/provider-locality.js";
+	import {
+		type SecretMatch,
+		scanOutboundPayload,
+	} from "../../utils/secret-scanner.js";
+	import {
+		formatActiveProviderLabel,
+		type SecretReviewDecision,
+	} from "../input/composer-commands.js";
+	import SecretReviewModal from "../input/SecretReviewModal.svelte";
 
 	let { request, inline = false, synthetic = false }: {
 		request: QuestionRequest;
@@ -31,7 +49,41 @@
 
 	/** Timer for reverting from "submitting" to null on server error */
 	let submitTimeout: ReturnType<typeof setTimeout> | undefined;
-	onDestroy(() => clearTimeout(submitTimeout));
+	let secretReview = $state<{
+		matches: SecretMatch[];
+		providerLabel: string;
+		localityLabel: string;
+		resolve: (decision: SecretReviewDecision) => void;
+	} | null>(null);
+
+	function requestSecretReview(
+		matches: SecretMatch[],
+		providerLabel: string,
+		localityLabel: string,
+	): Promise<SecretReviewDecision> {
+		if (secretReview) {
+			secretReview.resolve("cancel");
+			secretReview = null;
+		}
+		return new Promise((resolve) => {
+			secretReview = { matches, providerLabel, localityLabel, resolve };
+		});
+	}
+
+	function resolveSecretReview(decision: SecretReviewDecision): void {
+		if (!secretReview) return;
+		const current = secretReview;
+		secretReview = null;
+		current.resolve(decision);
+	}
+
+	onDestroy(() => {
+		clearTimeout(submitTimeout);
+		if (secretReview) {
+			secretReview.resolve("cancel");
+			secretReview = null;
+		}
+	});
 
 	// Selection state: question index -> selected value(s)
 	let selections = $state(new Map<number, string | string[]>());
@@ -146,10 +198,71 @@
 		rebuildSelections();
 	}
 
-	function handleSubmit() {
+	async function handleSubmit() {
 		if (!canSubmit || resolved) return;
 		errorMessage = null; // Clear any previous error
-		const answers = buildAnswerPayload(selections, request.questions);
+		let answers = buildAnswerPayload(selections, request.questions);
+
+		const locality = getCurrentProviderLocality();
+		if (isHostedLocality(locality)) {
+			const textAttachments: Array<{
+				id: string;
+				name: string;
+				content: string;
+			}> = [];
+			for (const [key, val] of Object.entries(answers)) {
+				if (Array.isArray(val)) {
+					val.forEach((entry, idx) => {
+						textAttachments.push({
+							id: `${key}:${idx}`,
+							name: `Answer (${key})`,
+							content: entry,
+						});
+					});
+				} else if (val) {
+					textAttachments.push({
+						id: `${key}:0`,
+						name: `Answer (${key})`,
+						content: val,
+					});
+				}
+			}
+			const scan = scanOutboundPayload({
+				promptText: "",
+				textAttachments,
+			});
+			if (scan.hasSecrets) {
+				const providerLabel = formatActiveProviderLabel(
+					discoveryState.providers,
+					discoveryState.currentProviderId,
+					discoveryState.currentModelId,
+					getActiveModel(),
+				);
+				const decision = await requestSecretReview(
+					scan.matches,
+					providerLabel,
+					formatLocalityLabel(locality),
+				);
+				if (decision === "cancel" || resolved) return;
+				if (decision === "redact") {
+					const { redactedAttachments } = scan.redactAll();
+					const nextAnswers: Record<string, string | string[]> = {};
+					for (const [key, val] of Object.entries(answers)) {
+						if (Array.isArray(val)) {
+							nextAnswers[key] = val.map(
+								(entry, idx) =>
+									redactedAttachments.get(`${key}:${idx}`) ?? entry,
+							);
+						} else {
+							nextAnswers[key] =
+								redactedAttachments.get(`${key}:0`) ?? val;
+						}
+					}
+					answers = nextAnswers;
+				}
+			}
+		}
+
 		if (!wsSend({ type: "ask_user_response", toolId: request.toolId, answers })) {
 			errorMessage = "Reconnect to send your answer.";
 			return;
@@ -437,3 +550,13 @@
 		{/if}
 	</div>
 </div>
+
+<SecretReviewModal
+	open={secretReview !== null}
+	providerLabel={secretReview?.providerLabel ?? ""}
+	localityLabel={secretReview?.localityLabel ?? "Cloud"}
+	matches={secretReview?.matches ?? []}
+	onRedactAndSend={() => resolveSecretReview("redact")}
+	onSendAnyway={() => resolveSecretReview("send_anyway")}
+	onCancel={() => resolveSecretReview("cancel")}
+/>

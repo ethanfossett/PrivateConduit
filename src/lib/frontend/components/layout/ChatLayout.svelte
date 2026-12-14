@@ -1,29 +1,23 @@
 <!-- ─── Chat Layout ─────────────────────────────────────────────────────────── -->
 <!-- Main layout for the /p/:slug/ route: Sidebar + Header + Messages + Input. -->
-<!-- Wires all feature/overlay components into the layout hierarchy. -->
-<!-- Preserves element IDs and class names for E2E test compatibility. -->
+<!-- Lazy-loads heavy workspace drawers/modals (Terminal/xterm, FileViewer,    -->
+<!-- VCS, Settings, Debug, QR) on demand to keep initial load fast.            -->
 
 <script lang="ts">
-	import { untrack } from "svelte";
+	import { type Component, onDestroy, untrack } from "svelte";
 	import Header from "./Header.svelte";
 	import Sidebar from "./Sidebar.svelte";
 	import InputArea from "../input/InputArea.svelte";
 	import DisplayRecovery from "../shared/DisplayRecovery.svelte";
 	import { recordDisplayError } from "../../utils/display-error.js";
+	import { observeVisualViewportHeight } from "../../utils/viewport-keyboard.svelte.js";
 	import MessageList from "../chat/MessageList.svelte";
 	import ConnectOverlay from "../overlays/ConnectOverlay.svelte";
 	import Banners from "../overlays/Banners.svelte";
-	import NotificationStack from "../overlays/NotificationStack.svelte";
 	import ImageLightbox from "../overlays/ImageLightbox.svelte";
-	import QrModal from "../overlays/QrModal.svelte";
 	import SystemPromptModal from "../overlays/SystemPromptModal.svelte";
-	import SettingsPanel from "../overlays/SettingsPanel.svelte";
-	import DebugPanel from "../debug/DebugPanel.svelte";
 	import TodoOverlay from "../todo/TodoOverlay.svelte";
-	import TerminalPanel from "../terminal/TerminalPanel.svelte";
-	import FileViewer from "../file/FileViewer.svelte";
 	import FuzzyFileFinder from "../file/FuzzyFileFinder.svelte";
-	import VcsPanel from "../file/VcsPanel.svelte";
 	import {
 		uiState,
 		closeFileViewer,
@@ -46,17 +40,58 @@
 		getIsConnected,
 	} from "../../stores/ws.svelte.js";
 	import { chatHandoff, clearChatHandoff, recordChatHandoffRequest } from "../../stores/chat-handoff.svelte.js";
-	import { slugState } from "../../stores/router.svelte.js";
-	import { chatState, clearMessages } from "../../stores/chat.svelte.js";
+	import { getCurrentSessionId, slugState } from "../../stores/router.svelte.js";
+	import { clearMessages } from "../../stores/chat.svelte.js";
 	import { terminalState, destroyAll } from "../../stores/terminal.svelte.js";
-	import { sessionState, clearSessionState, switchToSession, sessionCreation, sendNewSession } from "../../stores/session.svelte.js";
+	import {
+		sessionState,
+		clearSessionState,
+		switchToSession,
+		sessionCreation,
+		sendNewSession,
+		resetSessionCreation,
+	} from "../../stores/session.svelte.js";
 	import { clearAllPermissions } from "../../stores/permissions.svelte.js";
 	import { clearDiscoveryState } from "../../stores/discovery.svelte.js";
 	import { todoState, clearTodoState } from "../../stores/todo.svelte.js";
 	import { requestFileTree, clearFileTreeState } from "../../stores/file-tree.svelte.js";
 	import { clearReferenceState, requestReferences } from "../../stores/reference.svelte.js";
+	import { clearMcpState } from "../../stores/mcp.svelte.js";
+	import { clearPluginState } from "../../stores/plugin.svelte.js";
+	import { clearIntegrationState } from "../../stores/integration.svelte.js";
+	import { clearCredentialState } from "../../stores/credentials.svelte.js";
+	import { clearServerInfoState } from "../../stores/server-info.svelte.js";
+	import { clearInboxState } from "../../stores/inbox.svelte.js";
 	import { featureFlags, initFeatureFlags, toggleFeature } from "../../stores/feature-flags.svelte.js";
 	import { fetchCurrentVersion } from "../../stores/version.svelte.js";
+
+	// ─── Lazy-loaded heavy drawers & modals (C5 bundle splitting) ─────────────
+
+	let TerminalPanelComp = $state.raw<Component<{
+		onTabBarTouchStart?: (e: TouchEvent) => void;
+		maximized?: boolean;
+	}> | null>(null);
+	let FileViewerComp = $state.raw<Component<{
+		visible?: boolean;
+		onClose?: () => void;
+	}> | null>(null);
+	let VcsPanelComp = $state.raw<Component<{
+		visible?: boolean;
+		onClose?: () => void;
+	}> | null>(null);
+	let SettingsPanelComp = $state.raw<Component<{
+		visible: boolean;
+		initialTab?: string;
+		onClose?: () => void;
+	}> | null>(null);
+	let DebugPanelComp = $state.raw<Component<{
+		visible: boolean;
+		onClose?: () => void;
+	}> | null>(null);
+	let QrModalComp = $state.raw<Component<{
+		visible: boolean;
+		onClose?: () => void;
+	}> | null>(null);
 
 	// ─── Layout classes ────────────────────────────────────────────────────────
 
@@ -77,11 +112,72 @@
 	let fuzzyFinderVisible = $state(false);
 	const handoff = $derived(chatHandoff.pending?.project === slugState.current ? chatHandoff.pending : null);
 
+	// Trigger dynamic imports on first open
+	$effect(() => {
+		if (terminalState.panelOpen && !TerminalPanelComp) {
+			void import("../terminal/TerminalPanel.svelte").then((m) => {
+				TerminalPanelComp = m.default;
+			});
+		}
+	});
+	$effect(() => {
+		if (uiState.fileViewerOpen && !FileViewerComp) {
+			void import("../file/FileViewer.svelte").then((m) => {
+				FileViewerComp = m.default;
+			});
+		}
+	});
+	$effect(() => {
+		if (vcsPanelVisible && !VcsPanelComp) {
+			void import("../file/VcsPanel.svelte").then((m) => {
+				VcsPanelComp = m.default;
+			});
+		}
+	});
+	$effect(() => {
+		if (settingsVisible && !SettingsPanelComp) {
+			void import("../overlays/SettingsPanel.svelte").then((m) => {
+				SettingsPanelComp = m.default;
+			});
+		}
+	});
+	$effect(() => {
+		if (featureFlags.debug && !DebugPanelComp) {
+			void import("../debug/DebugPanel.svelte").then((m) => {
+				DebugPanelComp = m.default;
+			});
+		}
+	});
+	$effect(() => {
+		if (qrVisible && !QrModalComp) {
+			void import("../overlays/QrModal.svelte").then((m) => {
+				QrModalComp = m.default;
+			});
+		}
+	});
+
 	function createHandoffSession() {
 		if (!handoff || !getIsConnected()) return;
+		if (sessionCreation.value.phase === "error") {
+			resetSessionCreation();
+		}
 		const requestId = sendNewSession(wsSend);
 		if (requestId) recordChatHandoffRequest(handoff.project, requestId);
 	}
+
+	// ─── Resize & drag cleanup registry (H19: no stuck select-none or leaks) ──
+
+	let activeDragCleanup: (() => void) | null = null;
+
+	function registerActiveDrag(cleanup: () => void): void {
+		activeDragCleanup?.();
+		activeDragCleanup = cleanup;
+	}
+
+	onDestroy(() => {
+		activeDragCleanup?.();
+		activeDragCleanup = null;
+	});
 
 	// ─── Terminal resize state ─────────────────────────────────────────────
 
@@ -98,7 +194,7 @@
 	);
 	let isResizing = $state(false);
 	let mobileMaximized = $state(false);
-	/** Visual viewport height — tracks keyboard show/hide on mobile. */
+	/** Visual viewport height — tracks keyboard show/hide on mobile portrait & landscape. */
 	let vvHeight = $state<number | null>(null);
 	let appEl: HTMLDivElement | undefined = $state(undefined);
 
@@ -111,19 +207,17 @@
 	let isFileViewerResizing = $state(false);
 	let layoutEl: HTMLDivElement | undefined = $state(undefined);
 
-	function handleFileViewerResizeStart(e: MouseEvent | TouchEvent) {
+	function handleFileViewerResizeStart(e: PointerEvent) {
 		e.preventDefault();
+		const target = e.currentTarget as HTMLElement | null;
+		const pointerId = e.pointerId;
+		target?.setPointerCapture?.(pointerId);
 		isFileViewerResizing = true;
-		const startX = "touches" in e ? ((e as TouchEvent).touches[0]?.clientX ?? 0) : e.clientX;
 		const layoutWidth = layoutEl?.clientWidth ?? window.innerWidth;
 
-		function onMove(ev: MouseEvent | TouchEvent) {
-			const clientX =
-				"touches" in ev
-					? ((ev as TouchEvent).touches[0]?.clientX ?? 0)
-					: (ev as MouseEvent).clientX;
-			// File viewer is on the right — mouse moving left = wider viewer
-			const viewerWidth = layoutWidth - clientX;
+		function onMove(ev: PointerEvent) {
+			if (ev.pointerId !== pointerId) return;
+			const viewerWidth = layoutWidth - ev.clientX;
 			const percent = (viewerWidth / layoutWidth) * 100;
 			setFileViewerWidth(
 				Math.max(
@@ -133,33 +227,39 @@
 			);
 		}
 
-		function onEnd() {
+		function cleanup() {
 			isFileViewerResizing = false;
-			document.removeEventListener("mousemove", onMove);
-			document.removeEventListener("mouseup", onEnd);
-			document.removeEventListener("touchmove", onMove);
-			document.removeEventListener("touchend", onEnd);
+			target?.releasePointerCapture?.(pointerId);
+			window.removeEventListener("pointermove", onMove);
+			window.removeEventListener("pointerup", onEnd);
+			window.removeEventListener("pointercancel", onEnd);
+			if (activeDragCleanup === cleanup) activeDragCleanup = null;
 		}
 
-		document.addEventListener("mousemove", onMove);
-		document.addEventListener("mouseup", onEnd);
-		document.addEventListener("touchmove", onMove, { passive: false });
-		document.addEventListener("touchend", onEnd);
+		function onEnd(ev: PointerEvent) {
+			if (ev.pointerId !== pointerId) return;
+			cleanup();
+		}
+
+		registerActiveDrag(cleanup);
+		window.addEventListener("pointermove", onMove);
+		window.addEventListener("pointerup", onEnd);
+		window.addEventListener("pointercancel", onEnd);
 	}
 
-	function handleSidebarResizeStart(e: MouseEvent | TouchEvent) {
+	function handleSidebarResizeStart(e: PointerEvent) {
 		if (uiState.sidebarCollapsed) return;
 		e.preventDefault();
+		const target = e.currentTarget as HTMLElement | null;
+		const pointerId = e.pointerId;
+		target?.setPointerCapture?.(pointerId);
 		isSidebarResizing = true;
-		const startX = "touches" in e ? ((e as TouchEvent).touches[0]?.clientX ?? 0) : e.clientX;
+		const startX = e.clientX;
 		const startW = uiState.sidebarWidth;
 
-		function onMove(ev: MouseEvent | TouchEvent) {
-			const clientX =
-				"touches" in ev
-					? ((ev as TouchEvent).touches[0]?.clientX ?? 0)
-					: (ev as MouseEvent).clientX;
-			const delta = clientX - startX;
+		function onMove(ev: PointerEvent) {
+			if (ev.pointerId !== pointerId) return;
+			const delta = ev.clientX - startX;
 			const newW = Math.max(
 				SIDEBAR_MIN_WIDTH,
 				Math.min(SIDEBAR_MAX_WIDTH, startW + delta),
@@ -167,37 +267,41 @@
 			setSidebarWidth(newW);
 		}
 
-		function onEnd() {
+		function cleanup() {
 			isSidebarResizing = false;
-			document.removeEventListener("mousemove", onMove);
-			document.removeEventListener("mouseup", onEnd);
-			document.removeEventListener("touchmove", onMove);
-			document.removeEventListener("touchend", onEnd);
+			target?.releasePointerCapture?.(pointerId);
+			window.removeEventListener("pointermove", onMove);
+			window.removeEventListener("pointerup", onEnd);
+			window.removeEventListener("pointercancel", onEnd);
+			if (activeDragCleanup === cleanup) activeDragCleanup = null;
 		}
 
-		document.addEventListener("mousemove", onMove);
-		document.addEventListener("mouseup", onEnd);
-		document.addEventListener("touchmove", onMove, { passive: false });
-		document.addEventListener("touchend", onEnd);
+		function onEnd(ev: PointerEvent) {
+			if (ev.pointerId !== pointerId) return;
+			cleanup();
+		}
+
+		registerActiveDrag(cleanup);
+		window.addEventListener("pointermove", onMove);
+		window.addEventListener("pointerup", onEnd);
+		window.addEventListener("pointercancel", onEnd);
 	}
 
-	function handleResizeStart(e: MouseEvent | TouchEvent) {
+	function handleResizeStart(e: PointerEvent) {
 		e.preventDefault();
+		const target = e.currentTarget as HTMLElement | null;
+		const pointerId = e.pointerId;
+		target?.setPointerCapture?.(pointerId);
 		isResizing = true;
-		const startY =
-			"touches" in e ? ((e as TouchEvent).touches[0]?.clientY ?? 0) : e.clientY;
+		const startY = e.clientY;
 		const startH = terminalHeight;
 		const maxH = appEl
 			? appEl.clientHeight * TERMINAL_MAX_RATIO
 			: window.innerHeight * TERMINAL_MAX_RATIO;
 
-		function onMove(ev: MouseEvent | TouchEvent) {
-			const clientY =
-				"touches" in ev
-					? ((ev as TouchEvent).touches[0]?.clientY ?? 0)
-					: (ev as MouseEvent).clientY;
-			// Dragging up = increasing terminal height
-			const delta = startY - clientY;
+		function onMove(ev: PointerEvent) {
+			if (ev.pointerId !== pointerId) return;
+			const delta = startY - ev.clientY;
 			const newH = Math.max(
 				TERMINAL_MIN_HEIGHT,
 				Math.min(maxH, startH + delta),
@@ -205,13 +309,13 @@
 			terminalHeight = newH;
 		}
 
-		function onEnd() {
+		function cleanup() {
 			isResizing = false;
-			document.removeEventListener("mousemove", onMove);
-			document.removeEventListener("mouseup", onEnd);
-			document.removeEventListener("touchmove", onMove);
-			document.removeEventListener("touchend", onEnd);
-			// Persist
+			target?.releasePointerCapture?.(pointerId);
+			window.removeEventListener("pointermove", onMove);
+			window.removeEventListener("pointerup", onEnd);
+			window.removeEventListener("pointercancel", onEnd);
+			if (activeDragCleanup === cleanup) activeDragCleanup = null;
 			try {
 				localStorage.setItem(
 					TERMINAL_STORAGE_KEY,
@@ -222,17 +326,21 @@
 			}
 		}
 
-		document.addEventListener("mousemove", onMove);
-		document.addEventListener("mouseup", onEnd);
-		document.addEventListener("touchmove", onMove, { passive: false });
-		document.addEventListener("touchend", onEnd);
+		function onEnd(ev: PointerEvent) {
+			if (ev.pointerId !== pointerId) return;
+			cleanup();
+		}
+
+		registerActiveDrag(cleanup);
+		window.addEventListener("pointermove", onMove);
+		window.addEventListener("pointerup", onEnd);
+		window.addEventListener("pointercancel", onEnd);
 	}
 
 	/**
 	 * Touch-drag handler for the terminal tab bar (bottom-sheet pattern).
 	 * Uses a movement threshold so taps on tabs/buttons still fire normally.
-	 * In mobileMaximized mode, dragging down exits maximized and snaps to default height.
-	 * In normal mode, drags resize the terminal pixel-by-pixel.
+	 * Always cleans up on touchend, touchcancel, and component destroy.
 	 */
 	function handleTabBarTouchStart(e: TouchEvent) {
 		const startY = e.touches[0]?.clientY ?? 0;
@@ -257,7 +365,6 @@
 			ev.preventDefault(); // prevent scroll once dragging
 
 			if (mobileMaximized) {
-				// In maximized mode: dragging down exits maximized, snap to default
 				if (delta < -threshold) {
 					mobileMaximized = false;
 					terminalHeight = TERMINAL_DEFAULT_HEIGHT;
@@ -271,9 +378,11 @@
 			}
 		}
 
-		function onEnd() {
+		function cleanup() {
 			document.removeEventListener("touchmove", onMove);
-			document.removeEventListener("touchend", onEnd);
+			document.removeEventListener("touchend", cleanup);
+			document.removeEventListener("touchcancel", cleanup);
+			if (activeDragCleanup === cleanup) activeDragCleanup = null;
 			if (isDragging) {
 				isResizing = false;
 				if (!mobileMaximized) {
@@ -289,8 +398,10 @@
 			}
 		}
 
+		registerActiveDrag(cleanup);
 		document.addEventListener("touchmove", onMove, { passive: false });
-		document.addEventListener("touchend", onEnd);
+		document.addEventListener("touchend", cleanup);
+		document.addEventListener("touchcancel", cleanup);
 	}
 
 	// ─── Todo items (from reactive todo store, updated by SSE + tool results) ──
@@ -307,18 +418,10 @@
 
 	$effect(() => {
 		// Read slug from slugState — this ONLY changes when the project slug changes,
-		// not on session-within-project changes (unlike getCurrentSlug() which reads
-		// routerState.path and would cause disconnect/reconnect on every session switch).
+		// not on session-within-project changes.
 		const slug = slugState.current;
 		if (!slug) return;
 
-		// Wrap everything except the slug read in untrack() so the only
-		// reactive dependency of this effect is slugState.current.
-		// In particular, connect() must be untracked because it internally
-		// calls getCurrentSessionId() → getCurrentRoute() → routerState.path,
-		// which would cause a spurious disconnect/reconnect cycle whenever
-		// the session portion of the URL changes (e.g. on initial load when
-		// the server sends session_switched and replaceRoute updates the path).
 		untrack(() => {
 			clearMessages();
 			clearSessionState();
@@ -328,21 +431,23 @@
 			clearTodoState();
 			clearFileTreeState();
 			clearReferenceState();
+			// Reset all 6 auxiliary project stores on project switch (H17)
+			clearMcpState();
+			clearPluginState();
+			clearIntegrationState();
+			clearCredentialState();
+			clearServerInfoState();
+			clearInboxState();
 			resetProjectUI();
 
-			// Register notification-click → session navigation callback.
-			// Uses wsSend so switchToSession can notify the server.
 			onNavigateToSession((sessionId) => {
 				switchToSession(sessionId, wsSend);
 			});
 
-			// Listen for SW postMessage (push notification clicks)
 			initSWNavigationListener();
 
 			onConnect(() => {
-				// Fetch current version for sidebar footer
 				fetchCurrentVersion();
-				// Request initial state from server
 				wsSend({ type: "list_sessions" });
 				wsSend({ type: "get_agents" });
 				wsSend({ type: "get_models" });
@@ -351,9 +456,7 @@
 				wsSend({ type: "get_projects" });
 				requestFileTree();
 				wsSend({ type: "get_file_tree" });
-				// Server-provided references for the @ menu
 				requestReferences(wsSend);
-				// Request existing terminal sessions so the panel can show them
 				wsSend({ type: "terminal_command", action: "list" });
 			});
 
@@ -366,13 +469,30 @@
 		};
 	});
 
+	// ─── Browser Back/Forward (popstate) session synchronization (H17) ────────
+	// When the user swipes Back/Forward between /p/proj/s/B and /p/proj/s/A,
+	// routerState.path updates and getCurrentSessionId() changes; reconcile
+	// sessionState.currentId so prompts never target the old session.
+	$effect(() => {
+		const urlSessionId = getCurrentSessionId();
+		if (!urlSessionId) return;
+		untrack(() => {
+			if (
+				getIsConnected() &&
+				sessionState.currentId &&
+				sessionState.currentId !== urlSessionId
+			) {
+				switchToSession(urlSessionId, wsSend);
+			}
+		});
+	});
+
 	// ─── Terminal maximize event bridges (Sidebar + TerminalPanel button) ─────
 
 	$effect(() => {
 		function onTerminalMobileMaximize() {
 			mobileMaximized = true;
 			terminalState.maximized = true;
-			// Auto-collapse the todo overlay to free vertical space
 			window.dispatchEvent(new CustomEvent("todo:collapse"));
 		}
 		function onTerminalSetMaximized(e: Event) {
@@ -409,45 +529,11 @@
 		}
 	});
 
-	// ─── Universal visual viewport tracking (keyboard avoidance + orientation) ─
-	// CSS dvh does NOT account for the virtual keyboard on iOS Safari.
-	// Listen to window resize/orientationchange to reactively track the mobile
-	// breakpoint, and listen to visualViewport resize/scroll whenever on mobile
-	// (regardless of whether the terminal panel is open) so #input-area,
-	// messages, and terminal stay above the soft keyboard.
-	const MOBILE_VIEWPORT_MAX_WIDTH = 768;
-
+	// ─── Universal visual viewport tracking (portrait + iPhone landscape, H18) ─
 	$effect(() => {
-		if (typeof window === "undefined") return;
-
-		function syncVisualViewport() {
-			if (window.innerWidth > MOBILE_VIEWPORT_MAX_WIDTH) {
-				vvHeight = null;
-				return;
-			}
-			const vv = window.visualViewport;
-			if (!vv) {
-				vvHeight = null;
-				return;
-			}
-			const nextHeight = Math.round(vv.height);
-			vvHeight =
-				nextHeight > 0 && nextHeight < window.innerHeight ? nextHeight : null;
-		}
-
-		syncVisualViewport();
-		window.addEventListener("resize", syncVisualViewport);
-		window.addEventListener("orientationchange", syncVisualViewport);
-		const vv = window.visualViewport;
-		vv?.addEventListener("resize", syncVisualViewport);
-		vv?.addEventListener("scroll", syncVisualViewport);
-
-		return () => {
-			window.removeEventListener("resize", syncVisualViewport);
-			window.removeEventListener("orientationchange", syncVisualViewport);
-			vv?.removeEventListener("resize", syncVisualViewport);
-			vv?.removeEventListener("scroll", syncVisualViewport);
-		};
+		return observeVisualViewportHeight((next) => {
+			vvHeight = next;
+		});
 	});
 
 	// ─── QR modal event bridge (Header dispatches "qr:show") ─────────────────
@@ -558,9 +644,8 @@
 	{#if !uiState.sidebarCollapsed}
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div
-			class="sidebar-resize-handle w-1 shrink-0 cursor-col-resize hidden md:flex items-center justify-center group hover:bg-accent/10 transition-colors relative"
-			onmousedown={handleSidebarResizeStart}
-			ontouchstart={handleSidebarResizeStart}
+			class="sidebar-resize-handle w-1 shrink-0 cursor-col-resize hidden md:flex items-center justify-center group hover:bg-accent/10 transition-colors relative touch-none"
+			onpointerdown={handleSidebarResizeStart}
 		>
 			<div class="absolute inset-y-0 -left-0.5 -right-0.5"></div>
 		</div>
@@ -580,7 +665,12 @@
 		{#if handoff}
 			<section class="flex flex-wrap items-center gap-3 border-b border-border bg-bg-surface px-4 py-3 text-sm" aria-label="Draft from Chat">
 				<div class="min-w-0 flex-1">
-					<p>Create a Code session with the selected draft.</p>
+					<p>
+						Create a Code session with the selected draft.
+						{#if handoff.truncated}
+							<span class="text-warning text-xs">(Truncated to 12,000 characters)</span>
+						{/if}
+					</p>
 					<details class="mt-1"><summary class="cursor-pointer text-text-muted">Review draft text</summary>
 						<pre class="mt-2 max-h-36 overflow-auto whitespace-pre-wrap break-words text-xs">{handoff.text}</pre>
 					</details>
@@ -588,7 +678,14 @@
 				{#if sessionCreation.value.phase === "error"}
 					<span role="alert" class="text-error">{sessionCreation.value.message}</span>
 				{/if}
-				<button type="button" class="rounded bg-accent px-3 py-2 text-bg disabled:opacity-50" disabled={!getIsConnected() || sessionCreation.value.phase !== "idle"} onclick={createHandoffSession}>Create session with draft</button>
+				<button
+					type="button"
+					class="min-h-[44px] sm:min-h-[36px] rounded bg-accent px-3 py-2 text-bg disabled:opacity-50"
+					disabled={!getIsConnected() || sessionCreation.value.phase === "creating"}
+					onclick={createHandoffSession}
+				>
+					{sessionCreation.value.phase === "error" ? "Retry creating session" : "Create session with draft"}
+				</button>
 				<button type="button" class="underline" disabled={sessionCreation.value.phase === "creating"} onclick={clearChatHandoff}>Discard draft</button>
 			</section>
 		{/if}
@@ -615,21 +712,23 @@
 			<InputArea />
 		</div>
 
-		<!-- Terminal Panel (resizable bottom panel) -->
+		<!-- Terminal Panel (resizable bottom panel, lazy-loaded) -->
 		{#if terminalState.panelOpen}
-			<!-- Resize handle (hidden when mobile-maximized — tab bar is the drag target) -->
 			{#if !mobileMaximized}
 				<!-- svelte-ignore a11y_no_static_element_interactions -->
 				<div
-					class="terminal-resize-handle h-1.5 shrink-0 cursor-ns-resize flex items-center justify-center group hover:bg-accent/10 transition-colors"
-					onmousedown={handleResizeStart}
-					ontouchstart={handleResizeStart}
+					class="terminal-resize-handle h-1.5 shrink-0 cursor-ns-resize flex items-center justify-center group hover:bg-accent/10 transition-colors touch-none"
+					onpointerdown={handleResizeStart}
 				>
 					<div class="w-8 h-0.5 rounded-full bg-border group-hover:bg-accent/50 transition-colors"></div>
 				</div>
 			{/if}
 			<div class={mobileMaximized ? "flex-1 min-h-0 bg-bg-surface" : "shrink-0 min-h-0"} style={mobileMaximized ? "" : `height: ${terminalHeight}px;`}>
-				<TerminalPanel onTabBarTouchStart={handleTabBarTouchStart} maximized={mobileMaximized} />
+				{#if TerminalPanelComp}
+					<TerminalPanelComp onTabBarTouchStart={handleTabBarTouchStart} maximized={mobileMaximized} />
+				{:else}
+					<div class="flex h-full items-center justify-center text-xs text-text-muted">Loading terminal…</div>
+				{/if}
 			</div>
 		{/if}
 	</div>
@@ -639,32 +738,38 @@
 	{#if uiState.fileViewerOpen}
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div
-			class="file-viewer-resize-handle w-1 shrink-0 cursor-col-resize hidden lg:flex items-center justify-center group hover:bg-accent/10 transition-colors relative"
-			onmousedown={handleFileViewerResizeStart}
-			ontouchstart={handleFileViewerResizeStart}
+			class="file-viewer-resize-handle w-1 shrink-0 cursor-col-resize hidden lg:flex items-center justify-center group hover:bg-accent/10 transition-colors relative touch-none"
+			onpointerdown={handleFileViewerResizeStart}
 		>
 			<div class="absolute inset-y-0 -left-0.5 -right-0.5"></div>
 		</div>
 	{/if}
 
-	<!-- File Viewer: split pane on desktop, full overlay on mobile -->
-	<FileViewer visible={uiState.fileViewerOpen} onClose={closeFileViewer} />
+	<!-- File Viewer: split pane on desktop, full overlay on mobile (lazy-loaded) -->
+	{#if FileViewerComp}
+		<FileViewerComp visible={uiState.fileViewerOpen} onClose={closeFileViewer} />
+	{/if}
 </div>
 <!-- /#layout -->
 
-<!-- Global overlays + notification stack (outside layout for proper z-index stacking) -->
+<!-- Global overlays (NotificationStack is mounted once in App.svelte) -->
 <ImageLightbox />
-<NotificationStack />
-<QrModal visible={qrVisible} onClose={handleQrClose} />
+{#if QrModalComp}
+	<QrModalComp visible={qrVisible} onClose={handleQrClose} />
+{/if}
 <SystemPromptModal
 	visible={systemPromptVisible}
 	onClose={() => (systemPromptVisible = false)}
 />
-<SettingsPanel visible={settingsVisible} initialTab={settingsInitialTab} onClose={() => (settingsVisible = false)} />
-{#if featureFlags.debug}
-	<DebugPanel visible={debugPanelVisible} onClose={() => (debugPanelVisible = false)} />
+{#if SettingsPanelComp}
+	<SettingsPanelComp visible={settingsVisible} initialTab={settingsInitialTab} onClose={() => (settingsVisible = false)} />
 {/if}
-<VcsPanel visible={vcsPanelVisible} onClose={() => (vcsPanelVisible = false)} />
+{#if featureFlags.debug && DebugPanelComp}
+	<DebugPanelComp visible={debugPanelVisible} onClose={() => (debugPanelVisible = false)} />
+{/if}
+{#if VcsPanelComp}
+	<VcsPanelComp visible={vcsPanelVisible} onClose={() => (vcsPanelVisible = false)} />
+{/if}
 {#if fuzzyFinderVisible}
 	<FuzzyFileFinder visible={fuzzyFinderVisible} onClose={() => (fuzzyFinderVisible = false)} />
 {/if}

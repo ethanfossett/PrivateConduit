@@ -215,11 +215,13 @@ export function computeDiffWithMeta(
 		return { ops, truncated: false, additions: 0, deletions: 0 };
 	}
 
-	// Safety cap 1: total character volume
+	// Safety cap 1: total character volume of the changed (post-trim) region.
+	// Checked AFTER prefix/suffix trimming so a small edit in a large file does
+	// not prematurely bail out as truncated.
 	let totalChars = 0;
-	for (let i = 0; i < m; i++) {
-		// biome-ignore lint/style/noNonNullAssertion: safe — loop bounded by m
-		totalChars += oldLines[i]!.length + 1;
+	for (let i = 0; i < oldMidLen; i++) {
+		// biome-ignore lint/style/noNonNullAssertion: safe — loop bounded by oldMidLen
+		totalChars += oldLines[prefixLen + i]!.length + 1;
 		if (totalChars > maxChars) {
 			return buildTruncatedPreview(
 				oldLines,
@@ -230,9 +232,9 @@ export function computeDiffWithMeta(
 			);
 		}
 	}
-	for (let j = 0; j < n; j++) {
-		// biome-ignore lint/style/noNonNullAssertion: safe — loop bounded by n
-		totalChars += newLines[j]!.length + 1;
+	for (let j = 0; j < newMidLen; j++) {
+		// biome-ignore lint/style/noNonNullAssertion: safe — loop bounded by newMidLen
+		totalChars += newLines[prefixLen + j]!.length + 1;
 		if (totalChars > maxChars) {
 			return buildTruncatedPreview(
 				oldLines,

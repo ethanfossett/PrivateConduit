@@ -169,12 +169,14 @@
 			passive: false,
 		});
 		containerEl.addEventListener("touchend", onTouchEnd);
+		containerEl.addEventListener("touchcancel", onTouchEnd);
 
 		return () => {
 			flushInput();
 			containerEl.removeEventListener("touchstart", onTouchStart);
 			containerEl.removeEventListener("touchmove", onTouchMove);
 			containerEl.removeEventListener("touchend", onTouchEnd);
+			containerEl.removeEventListener("touchcancel", onTouchEnd);
 			window.visualViewport?.removeEventListener("resize", fitOnResize);
 			cancelAnimationFrame(resizeFrame);
 			ro.disconnect();

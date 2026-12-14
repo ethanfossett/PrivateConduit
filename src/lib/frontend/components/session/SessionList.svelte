@@ -13,6 +13,7 @@
 		setCurrentSession,
 		switchToSession,
 		sendNewSession,
+		purgeSessionBrowserDrafts,
 		requestMoreSearchResults,
 		clearSearchResults,
 		sessionCreation,
@@ -194,6 +195,7 @@
 			"Delete",
 		);
 		if (confirmed) {
+			purgeSessionBrowserDrafts(id);
 			wsSend({ type: "delete_session", sessionId: id });
 		}
 	}
@@ -289,6 +291,7 @@
 		);
 		if (confirmed) {
 			for (const id of selectedForDeletion) {
+				purgeSessionBrowserDrafts(id);
 				wsSend({ type: "delete_session", sessionId: id });
 			}
 			resetCleanupMode();

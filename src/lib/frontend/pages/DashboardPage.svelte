@@ -394,44 +394,49 @@
 				</div>
 			{:else}
 				{#each projects as project (project.slug)}
-					<a
-						href="/p/{project.slug}/"
-						data-testid="project-card"
-						data-slug={project.slug}
-						class="group block shrink-0 bg-bg-alt border border-border rounded-xl p-[16px_20px] no-underline text-text transition-[border-color,background] hover:border-accent hover:bg-bg-surface"
-						onclick={(e) => handleCardClick(e, project.slug)}
-					>
-						<div
-							class="text-lg font-semibold flex items-center gap-2"
-						>
-							{displayName(project)}
-							<span class="text-sm">{statusIcon(project)}</span>
-							<button
-								class="dash-more-btn shrink-0 ml-auto w-6 h-6 border-none rounded p-0 bg-transparent cursor-pointer flex items-center justify-center text-text-dimmer hover:text-text hover:bg-bg-surface transition-colors duration-100"
-								title="More options"
-								onclick={(e) => {
-									e.preventDefault();
-									e.stopPropagation();
-									handleProjectContextMenu(project, e.currentTarget as HTMLElement);
-								}}
-							>
-								<Icon name="ellipsis" size={15} />
-							</button>
-						</div>
 					<div
-						class="text-xs text-text-muted mt-1 font-mono overflow-hidden text-ellipsis whitespace-nowrap"
+						class="group relative shrink-0 bg-bg-alt border border-border rounded-xl transition-[border-color,background] hover:border-accent hover:bg-bg-surface flex items-start"
 					>
-						{project.path}
+						<a
+							href="/p/{project.slug}/"
+							data-testid="project-card"
+							data-slug={project.slug}
+							class="block min-w-0 flex-1 py-4 pl-5 pr-2 no-underline text-text"
+							onclick={(e) => handleCardClick(e, project.slug)}
+						>
+							<div
+								class="text-lg font-semibold flex items-center gap-2 min-w-0"
+							>
+								<span class="truncate">{displayName(project)}</span>
+								<span class="text-sm shrink-0">{statusIcon(project)}</span>
+							</div>
+							<div
+								class="text-xs text-text-muted mt-1 font-mono overflow-hidden text-ellipsis whitespace-nowrap"
+							>
+								{project.path}
+							</div>
+							{#if project.status === "error" && project.error}
+								<span class="block text-xs text-red-400 truncate mt-0.5" title={project.error}>
+									{project.error}
+								</span>
+							{/if}
+							<div class="text-xs text-text-dimmer mt-2">
+								{sessionLabel(project.sessions)} &middot; {clientLabel(project.clients)}
+							</div>
+						</a>
+						<button
+							type="button"
+							class="dash-more-btn shrink-0 mt-3 mr-3 w-8 h-8 border-none rounded-lg p-0 bg-transparent cursor-pointer flex items-center justify-center text-text-dimmer hover:text-text hover:bg-bg transition-colors duration-100"
+							title="More options"
+							aria-label="More options"
+							onclick={(e) => {
+								e.stopPropagation();
+								handleProjectContextMenu(project, e.currentTarget as HTMLElement);
+							}}
+						>
+							<Icon name="ellipsis" size={16} />
+						</button>
 					</div>
-					{#if project.status === "error" && project.error}
-						<span class="block text-xs text-red-400 truncate mt-0.5" title={project.error}>
-							{project.error}
-						</span>
-					{/if}
-						<div class="text-xs text-text-dimmer mt-2">
-							{sessionLabel(project.sessions)} &middot; {clientLabel(project.clients)}
-						</div>
-					</a>
 				{/each}
 			{/if}
 		</div>

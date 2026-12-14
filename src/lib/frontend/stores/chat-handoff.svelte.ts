@@ -1,9 +1,14 @@
 import { draftKey, loadDraft, saveDraft } from "../utils/drafts.js";
 
+export const CODE_TO_CHAT_MAX_CHARS = 12_000;
+const HANDOFF_EXPIRY_MS = 10 * 60_000;
+
 interface ChatHandoff {
 	project: string;
 	text: string;
 	requestId?: string;
+	truncated?: boolean;
+	originalLength?: number;
 }
 
 export const chatHandoff = $state<{ pending: ChatHandoff | null }>({
@@ -18,10 +23,21 @@ export function clearChatHandoff(): void {
 	chatHandoff.pending = null;
 }
 
-export function stageChatHandoff(project: string, text: string): void {
+export function stageChatHandoff(
+	project: string,
+	text: string,
+	meta?: { truncated?: boolean; originalLength?: number },
+): void {
 	clearChatHandoff();
-	chatHandoff.pending = { project, text };
-	expiration = setTimeout(clearChatHandoff, 10 * 60_000);
+	chatHandoff.pending = {
+		project,
+		text,
+		...(meta?.truncated && { truncated: true }),
+		...(meta?.originalLength !== undefined && {
+			originalLength: meta.originalLength,
+		}),
+	};
+	expiration = setTimeout(clearChatHandoff, HANDOFF_EXPIRY_MS);
 }
 
 export function recordChatHandoffRequest(
@@ -59,10 +75,9 @@ export interface CodeToChatHandoff {
 	text: string;
 	sourceProject?: string | null;
 	sourceSessionId?: string;
+	truncated?: boolean;
+	originalLength?: number;
 }
-
-const CODE_TO_CHAT_MAX_CHARS = 12_000;
-const HANDOFF_EXPIRY_MS = 10 * 60_000;
 
 export const codeToChatHandoff = $state<{ pending: CodeToChatHandoff | null }>({
 	pending: null,
@@ -79,12 +94,17 @@ export function clearCodeToChatHandoff(): void {
 export function stageCodeToChatHandoff(
 	text: string,
 	meta?: { sourceProject?: string | null; sourceSessionId?: string },
-): void {
+): { truncated: boolean; originalLength: number } {
 	clearCodeToChatHandoff();
-	const trimmed = text.trim().slice(0, CODE_TO_CHAT_MAX_CHARS);
-	if (!trimmed) return;
+	const trimmedFull = text.trim();
+	if (!trimmedFull) return { truncated: false, originalLength: 0 };
+	const truncated = trimmedFull.length > CODE_TO_CHAT_MAX_CHARS;
+	const trimmed = truncated
+		? trimmedFull.slice(0, CODE_TO_CHAT_MAX_CHARS)
+		: trimmedFull;
 	codeToChatHandoff.pending = {
 		text: trimmed,
+		...(truncated && { truncated: true, originalLength: trimmedFull.length }),
 		...(meta?.sourceProject !== undefined && {
 			sourceProject: meta.sourceProject,
 		}),
@@ -93,6 +113,12 @@ export function stageCodeToChatHandoff(
 		}),
 	};
 	codeToChatExpiration = setTimeout(clearCodeToChatHandoff, HANDOFF_EXPIRY_MS);
+	return { truncated, originalLength: trimmedFull.length };
+}
+
+/** Read pending Code → Chat handoff without clearing it (call clearCodeToChatHandoff after success). */
+export function peekCodeToChatHandoff(): CodeToChatHandoff | null {
+	return codeToChatHandoff.pending;
 }
 
 export function consumeCodeToChatHandoff(): CodeToChatHandoff | null {

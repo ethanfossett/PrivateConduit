@@ -207,16 +207,23 @@ describe("SW push handler", () => {
 		expect(s.clients.matchAll).not.toHaveBeenCalled();
 	});
 
-	// ─── Silent test push ──────────────────────────────────────────────
+	// ─── Test push (must still show a minimal notification for iOS userVisibleOnly) ──
 
-	it("does NOT show notification for type=test (silent validation)", () => {
+	it("shows a minimal notification for type=test to satisfy iOS userVisibleOnly", () => {
 		const event = createPushEvent({ type: "test" });
 
 		callPushListener(event);
 
 		const spy = getShowNotificationSpy();
-		expect(spy).not.toHaveBeenCalled();
-		expect(event.waitUntil).not.toHaveBeenCalled();
+		expect(spy).toHaveBeenCalledWith(
+			"Conduit",
+			expect.objectContaining({
+				body: "Push notifications are active.",
+				tag: "test",
+				data: expect.objectContaining({ type: "test" }),
+			}),
+		);
+		expect(event.waitUntil).toHaveBeenCalledOnce();
 	});
 
 	// ─── Bad data handling ─────────────────────────────────────────────

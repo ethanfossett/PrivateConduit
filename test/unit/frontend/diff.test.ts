@@ -607,3 +607,30 @@ describe("collapseUnchangedContext", () => {
 		expect(segments[0]?.type).toBe("lines");
 	});
 });
+
+// ─── Post-trim maxChars safety cap (H21) ─────────────────────────────────────
+
+describe("computeDiffWithMeta post-trim maxChars", () => {
+	test("does NOT truncate a small edit inside a file larger than maxChars", () => {
+		const line = "x".repeat(200);
+		// 150 lines * 201 chars = ~30,150 chars per side (>60,000 combined),
+		// far above a small maxChars=2000, yet only 1 line changed.
+		const oldLines = Array.from({ length: 150 }, (_, i) => `${i}:${line}`);
+		const newLines = [...oldLines];
+		newLines[75] = "75:edited-line";
+
+		const result = computeDiffWithMeta(oldLines, newLines, { maxChars: 2_000 });
+		expect(result.truncated).toBe(false);
+		expect(result.additions).toBe(1);
+		expect(result.deletions).toBe(1);
+	});
+
+	test("still truncates when the changed middle region itself exceeds maxChars", () => {
+		const oldLines = ["same-head", "a".repeat(600), "same-tail"];
+		const newLines = ["same-head", "b".repeat(600), "same-tail"];
+
+		const result = computeDiffWithMeta(oldLines, newLines, { maxChars: 500 });
+		expect(result.truncated).toBe(true);
+		expect(result.reason).toContain("500");
+	});
+});

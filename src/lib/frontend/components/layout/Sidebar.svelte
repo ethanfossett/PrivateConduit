@@ -3,6 +3,7 @@
 <!-- Desktop: collapsible via toggle. Mobile: slide-over with overlay. -->
 
 <script lang="ts">
+	import { onDestroy } from "svelte";
 	import Icon from "../shared/Icon.svelte";
 	import BlockGrid from "../shared/BlockGrid.svelte";
 	import SessionList from "../session/SessionList.svelte";
@@ -103,37 +104,51 @@
 		navigate("/");
 	}
 
-	// ─── Mobile resize ────────────────────────────────────────────────────
+	// ─── Mobile resize (Pointer Events + pointercancel + destroy cleanup) ──
 
-	function handleMobileResizeStart(e: MouseEvent | TouchEvent) {
+	let activeResizeCleanup: (() => void) | null = null;
+
+	onDestroy(() => {
+		activeResizeCleanup?.();
+		activeResizeCleanup = null;
+	});
+
+	function handleMobileResizeStart(e: PointerEvent) {
 		e.preventDefault();
 		e.stopPropagation();
-		const startX = "touches" in e ? ((e as TouchEvent).touches[0]?.clientX ?? 0) : e.clientX;
+		const target = e.currentTarget as HTMLElement | null;
+		const pointerId = e.pointerId;
+		target?.setPointerCapture?.(pointerId);
+		const startX = e.clientX;
 		const startW = uiState.mobileSidebarOpen ? (sidebarEl?.offsetWidth ?? 260) : 260;
 
-		function onMove(ev: MouseEvent | TouchEvent) {
-			const clientX =
-				"touches" in ev
-				? ((ev as TouchEvent).touches[0]?.clientX ?? 0)
-				: (ev as MouseEvent).clientX;
+		function onMove(ev: PointerEvent) {
+			if (ev.pointerId !== pointerId) return;
 			const newW = Math.max(
 				SIDEBAR_MIN_WIDTH,
-				Math.min(SIDEBAR_MAX_WIDTH, startW + (clientX - startX)),
+				Math.min(SIDEBAR_MAX_WIDTH, startW + (ev.clientX - startX)),
 			);
 			setSidebarWidth(newW);
 		}
 
-		function onEnd() {
-			document.removeEventListener("mousemove", onMove);
-			document.removeEventListener("mouseup", onEnd);
-			document.removeEventListener("touchmove", onMove);
-			document.removeEventListener("touchend", onEnd);
+		function cleanup() {
+			target?.releasePointerCapture?.(pointerId);
+			window.removeEventListener("pointermove", onMove);
+			window.removeEventListener("pointerup", onEnd);
+			window.removeEventListener("pointercancel", onEnd);
+			if (activeResizeCleanup === cleanup) activeResizeCleanup = null;
 		}
 
-		document.addEventListener("mousemove", onMove);
-		document.addEventListener("mouseup", onEnd);
-		document.addEventListener("touchmove", onMove, { passive: false });
-		document.addEventListener("touchend", onEnd);
+		function onEnd(ev: PointerEvent) {
+			if (ev.pointerId !== pointerId) return;
+			cleanup();
+		}
+
+		activeResizeCleanup?.();
+		activeResizeCleanup = cleanup;
+		window.addEventListener("pointermove", onMove);
+		window.addEventListener("pointerup", onEnd);
+		window.addEventListener("pointercancel", onEnd);
 	}
 
 	let sidebarEl: HTMLDivElement | undefined = $state(undefined);
@@ -294,9 +309,8 @@
 	{#if uiState.mobileSidebarOpen}
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div
-			class="mobile-sidebar-resize absolute top-0 bottom-0 -right-1 w-3 cursor-col-resize md:hidden z-[1] flex items-center justify-center"
-			onmousedown={handleMobileResizeStart}
-			ontouchstart={handleMobileResizeStart}
+			class="mobile-sidebar-resize absolute top-0 bottom-0 -right-1 w-3 cursor-col-resize md:hidden z-[1] flex items-center justify-center touch-none"
+			onpointerdown={handleMobileResizeStart}
 		>
 			<div class="absolute inset-y-0 -left-0.5 -right-0.5 hover:bg-accent/15 transition-colors"></div>
 		</div>

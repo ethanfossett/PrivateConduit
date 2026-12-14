@@ -256,7 +256,29 @@ function doConnect(slug: string | undefined): void {
 
 	const ws = new WebSocket(url);
 	_ws = ws;
+	let connectedEmitted = false;
 	wsDebugLog("ws:create", wsState.status, url);
+
+	function markConnected(source: "ws:open" | "self-heal"): void {
+		if (_ws !== ws || connectedEmitted) return;
+		connectedEmitted = true;
+		if (_connectTimeout) {
+			clearTimeout(_connectTimeout);
+			_connectTimeout = null;
+		}
+		setStatus("connected", "Connected");
+		wsState.hasConnected = true;
+		wsDebugLog(source, wsState.status);
+		if (source === "ws:open") {
+			wsDebugResetMessageCount();
+		}
+		wsState.attempts = 0;
+		wsState.relayStatus = undefined;
+		wsState.relayError = undefined;
+		_reconnectDelay = RECONNECT_BASE_MS;
+		flushOfflineQueue();
+		_onConnectFn?.();
+	}
 
 	// Connect timeout — if onopen doesn't fire within CONNECT_TIMEOUT_MS,
 	// force-close and let the close handler schedule a reconnect.
@@ -272,20 +294,7 @@ function doConnect(slug: string | undefined): void {
 	ws.addEventListener("open", () => {
 		// Guard: only act if this is still the current socket
 		if (_ws !== ws) return;
-		if (_connectTimeout) {
-			clearTimeout(_connectTimeout);
-			_connectTimeout = null;
-		}
-		setStatus("connected", "Connected");
-		wsState.hasConnected = true;
-		wsDebugLog("ws:open", wsState.status);
-		wsDebugResetMessageCount();
-		wsState.attempts = 0;
-		wsState.relayStatus = undefined;
-		wsState.relayError = undefined;
-		_reconnectDelay = RECONNECT_BASE_MS;
-		flushOfflineQueue();
-		_onConnectFn?.();
+		markConnected("ws:open");
 	});
 
 	ws.addEventListener("close", () => {
@@ -327,20 +336,10 @@ function doConnect(slug: string | undefined): void {
 		// Any incoming frame proves the socket is alive — cancel wake probe timeout.
 		clearLivenessTimeout();
 
-		// Self-healing: if messages arrive but status isn't connected, fix it.
-		// Handles edge cases where onopen might be missed.
+		// Self-healing: if messages arrive but status isn't connected, run the
+		// shared markConnected() path so _onConnectFn and offline queue flush run.
 		if (wsState.status !== "connected" && wsState.status !== "processing") {
-			wsDebugLog("self-heal", wsState.status);
-			if (_connectTimeout) {
-				clearTimeout(_connectTimeout);
-				_connectTimeout = null;
-			}
-			setStatus("connected", "Connected");
-			wsState.hasConnected = true;
-			wsState.attempts = 0;
-			wsState.relayStatus = undefined;
-			wsState.relayError = undefined;
-			_reconnectDelay = RECONNECT_BASE_MS;
+			markConnected("self-heal");
 		}
 
 		let msg: RelayMessage;

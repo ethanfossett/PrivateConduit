@@ -22,15 +22,37 @@ import { type DraftPdf, pdfSelections } from "../utils/chat-file-drafts.js";
 import { createChatSpeech } from "../utils/chat-speech.svelte.js";
 import {
 	clearAcceptedDraft,
+	deleteSessionDrafts,
 	draftKey,
 	loadDraft,
 	saveDraft,
 } from "../utils/drafts.js";
 import {
-	consumeCodeToChatHandoff,
+	type SecretMatch,
+	scanOutboundPayload,
+} from "../utils/secret-scanner.js";
+import {
+	CODE_TO_CHAT_MAX_CHARS,
+	clearCodeToChatHandoff,
+	peekCodeToChatHandoff,
 	stageChatHandoff,
 } from "./chat-handoff.svelte.js";
 import { navigate } from "./router.svelte.js";
+
+export type ChatSecretDecision = "redact" | "send_anyway" | "cancel";
+
+export interface ChatSecretReviewPrompt {
+	matches: SecretMatch[];
+	providerLabel: string;
+	localityLabel: string;
+	localModelHint?: string | undefined;
+	resolve: (decision: ChatSecretDecision) => void;
+}
+
+type ExtendedChatTurnRequest = Omit<ChatTurnRequest, "requestId"> & {
+	allowSecretsOnce?: boolean;
+	deleteFilesOnEnd?: boolean;
+};
 
 export interface LiveVoiceHandle {
 	interrupt: () => Promise<void>;
@@ -46,6 +68,10 @@ export interface ConversationState {
 	enabled: boolean;
 	loading: boolean;
 	busy: boolean;
+	chatSwitching: boolean;
+	searching: boolean;
+	reviewing: boolean;
+	mutating: boolean;
 	error: string;
 	refreshError: string;
 	offline: boolean;
@@ -77,6 +103,8 @@ export interface ConversationState {
 	filesBusy: boolean;
 	pdfPreview: ChatDocumentCitation | undefined;
 	pdfReview: ChatDocumentReview | null;
+	deleteFilesOnEnd: boolean;
+	secretReview: ChatSecretReviewPrompt | null;
 	handoffText: string;
 	handoffProject: string;
 	handoffProjects: { slug: string; title: string }[];
@@ -126,6 +154,10 @@ export function createConversationController(
 		enabled: false,
 		loading: true,
 		busy: false,
+		chatSwitching: false,
+		searching: false,
+		reviewing: false,
+		mutating: false,
 		error: "",
 		refreshError: "",
 		offline: false,
@@ -157,6 +189,8 @@ export function createConversationController(
 		filesBusy: false,
 		pdfPreview: undefined,
 		pdfReview: null,
+		deleteFilesOnEnd: false,
+		secretReview: null,
 		handoffText: "",
 		handoffProject: "",
 		handoffProjects: [],
@@ -179,6 +213,7 @@ export function createConversationController(
 	let activeStream: ChatTurnStreamHandle | null = null;
 	let refreshingId: string | null = null;
 	let sseFailures = 0;
+	let sseMismatchCount = 0;
 	let previousDraft: PreviousDraftSnapshot | null = null;
 	let researchCheckSeq = 0;
 
@@ -235,17 +270,74 @@ export function createConversationController(
 		_scrollEl?.scrollTo({ top: _scrollEl.scrollHeight });
 	}
 
-	async function run(action: () => Promise<void>): Promise<void> {
-		if (state.busy) return;
-		state.busy = true;
+	type BusyScope = "chatSwitching" | "searching" | "reviewing" | "mutating";
+
+	function syncBusy(): void {
+		state.busy = state.chatSwitching || state.mutating;
+	}
+
+	async function runScoped(
+		scope: BusyScope,
+		action: () => Promise<void>,
+	): Promise<void> {
+		if (state[scope]) return;
+		state[scope] = true;
+		syncBusy();
 		state.error = "";
 		try {
 			await action();
 		} catch (err) {
 			state.error = err instanceof Error ? err.message : "Chat is unavailable.";
 		} finally {
-			state.busy = false;
+			state[scope] = false;
+			syncBusy();
 		}
+	}
+
+	async function run(action: () => Promise<void>): Promise<void> {
+		return runScoped("mutating", action);
+	}
+
+	function requestSecretReview(
+		matches: SecretMatch[],
+		providerLabel: string,
+		localityLabel: string,
+	): Promise<ChatSecretDecision> {
+		if (state.secretReview) {
+			state.secretReview.resolve("cancel");
+			state.secretReview = null;
+		}
+		const localModel = state.models.find((m) => m.local === true);
+		return new Promise((resolve) => {
+			state.secretReview = {
+				matches,
+				providerLabel,
+				localityLabel,
+				...(localModel && { localModelHint: localModel.label }),
+				resolve,
+			};
+		});
+	}
+
+	function resolveSecretReview(decision: ChatSecretDecision): void {
+		const current = state.secretReview;
+		if (!current) return;
+		state.secretReview = null;
+		current.resolve(decision);
+	}
+
+	function switchToLocalModel(): void {
+		const localModel = state.models.find((m) => m.local === true);
+		if (localModel) {
+			state.selectedModel = localModel.id;
+			state.reasoning = "";
+			state.feedback = `Switched to ${localModel.label} (On-Device Only).`;
+		}
+		resolveSecretReview("cancel");
+	}
+
+	function isActiveModelHosted(): boolean {
+		return _modelChoice?.local !== true;
 	}
 
 	function pdfKey(id: string): string {
@@ -328,7 +420,13 @@ export function createConversationController(
 		id: string,
 		incremental = false,
 	): Promise<"ok" | "auth" | "missing" | "error" | "skipped"> {
-		if (refreshingId || state.busy || state.chat?.id !== id) return "skipped";
+		if (
+			refreshingId ||
+			state.chatSwitching ||
+			state.mutating ||
+			state.chat?.id !== id
+		)
+			return "skipped";
 		refreshingId = id;
 		const original = state.chat;
 		try {
@@ -423,6 +521,7 @@ export function createConversationController(
 		closeActiveStream();
 		state.sseFallback = false;
 		sseFailures = 0;
+		sseMismatchCount = 0;
 		speech.stop();
 		state.chat = conversation;
 		state.selectedModel =
@@ -494,6 +593,56 @@ export function createConversationController(
 				}
 
 				let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+				let deltaFlushTimer: ReturnType<typeof setTimeout> | undefined;
+				let bufferedReply: string | null = null;
+				let lastDeltaFlushAt = 0;
+				const DELTA_THROTTLE_MS = 50;
+
+				const flushBufferedReply = () => {
+					if (deltaFlushTimer !== undefined) {
+						clearTimeout(deltaFlushTimer);
+						deltaFlushTimer = undefined;
+					}
+					if (bufferedReply === null) return;
+					const nextReply = bufferedReply;
+					bufferedReply = null;
+					lastDeltaFlushAt = Date.now();
+					if (
+						state.chat?.id !== id ||
+						state.chat.turn?.id !== turnId ||
+						state.chat.turn?.status !== "running"
+					) {
+						return;
+					}
+					const following = isFollowingTranscript();
+					state.chat.turn.reply = nextReply;
+					if (following) void scrollToLatest();
+				};
+
+				const recoverAfterStreamMismatch = () => {
+					if (deltaFlushTimer !== undefined) {
+						clearTimeout(deltaFlushTimer);
+						deltaFlushTimer = undefined;
+					}
+					bufferedReply = null;
+					void reconcile(id).then((outcome) => {
+						if (outcome === "auth" || outcome === "missing") return;
+						if (
+							state.chat?.id !== id ||
+							state.chat.turn?.status !== "running" ||
+							document.hidden
+						) {
+							return;
+						}
+						sseMismatchCount++;
+						if (sseMismatchCount >= 3) {
+							state.sseFallback = true;
+						} else {
+							state.sseReconnectTick++;
+						}
+					});
+				};
+
 				const handle = api.openTurnStream(id, {
 					onSnapshot: (payload) => {
 						if (
@@ -504,6 +653,12 @@ export function createConversationController(
 							return;
 						}
 						sseFailures = 0;
+						sseMismatchCount = 0;
+						if (deltaFlushTimer !== undefined) {
+							clearTimeout(deltaFlushTimer);
+							deltaFlushTimer = undefined;
+						}
+						bufferedReply = null;
 						state.offline = false;
 						state.refreshError = "";
 						const nextReply = payload.turn?.reply ?? "";
@@ -526,17 +681,30 @@ export function createConversationController(
 						sseFailures = 0;
 						state.offline = false;
 						state.refreshError = "";
-						const currentReply = state.chat.turn.reply ?? "";
+						const currentReply = bufferedReply ?? state.chat.turn.reply ?? "";
 						if (currentReply.length !== payload.offset) {
 							closeActiveStream();
-							void reconcile(id);
+							recoverAfterStreamMismatch();
 							return;
 						}
-						const following = isFollowingTranscript();
-						state.chat.turn.reply = currentReply + payload.delta;
-						if (following) void scrollToLatest();
+						sseMismatchCount = 0;
+						bufferedReply = currentReply + payload.delta;
+						const elapsed = Date.now() - lastDeltaFlushAt;
+						if (elapsed >= DELTA_THROTTLE_MS) {
+							flushBufferedReply();
+						} else if (deltaFlushTimer === undefined) {
+							deltaFlushTimer = setTimeout(
+								flushBufferedReply,
+								DELTA_THROTTLE_MS - elapsed,
+							);
+						}
 					},
 					onTerminal: (_kind, payload) => {
+						if (deltaFlushTimer !== undefined) {
+							clearTimeout(deltaFlushTimer);
+							deltaFlushTimer = undefined;
+						}
+						bufferedReply = null;
 						if (activeStream === handle) activeStream = null;
 						if (!payload.chat || state.chat?.id !== id) return;
 						const following = isFollowingTranscript();
@@ -546,14 +714,16 @@ export function createConversationController(
 						state.refreshError = "";
 						state.sseFallback = false;
 						sseFailures = 0;
+						sseMismatchCount = 0;
 						if (following) void scrollToLatest();
 						if (!payload.chat.temporary) void refresh();
 					},
 					onMalformed: () => {
 						if (activeStream === handle) activeStream = null;
-						void reconcile(id);
+						recoverAfterStreamMismatch();
 					},
 					onError: () => {
+						flushBufferedReply();
 						if (activeStream === handle) activeStream = null;
 						void reconcile(id).then((outcome) => {
 							if (outcome === "auth" || outcome === "missing") return;
@@ -591,6 +761,8 @@ export function createConversationController(
 
 				return () => {
 					clearTimeout(reconnectTimer);
+					clearTimeout(deltaFlushTimer);
+					bufferedReply = null;
 					handle.close();
 					if (activeStream === handle) activeStream = null;
 				};
@@ -605,29 +777,58 @@ export function createConversationController(
 		void run(async () => {
 			try {
 				await refresh();
-				const incomingCodeHandoff = consumeCodeToChatHandoff();
+				const incomingCodeHandoff = peekCodeToChatHandoff();
 				if (incomingCodeHandoff && state.enabled) {
-					const created = await api.createConversation({ temporary: false });
-					const summary: ChatSummary = {
-						id: created.id,
-						title: created.title,
-						updatedAt: created.updatedAt,
-						...(created.archived !== undefined && {
-							archived: created.archived,
-						}),
-						...(created.pinned !== undefined && { pinned: created.pinned }),
-					};
-					state.conversations = [
-						summary,
-						...state.conversations.filter((item) => item.id !== created.id),
-					];
-					saveDraft(
-						draftKey("conversation", created.id),
-						incomingCodeHandoff.text,
-					);
+					let handoffText = incomingCodeHandoff.text;
+					let createTemporary = false;
+					const scan = scanOutboundPayload({ promptText: handoffText });
+					if (scan.hasSecrets) {
+						state.loading = false;
+						const providerName = _modelChoice?.label ?? "Cloud Chat";
+						const decision = await requestSecretReview(
+							scan.matches,
+							providerName,
+							isActiveModelHosted() ? "Cloud" : "Saved Draft",
+						);
+						if (decision === "cancel") {
+							clearCodeToChatHandoff();
+							return;
+						}
+						if (decision === "redact") {
+							handoffText = scan.redactAll().promptText;
+						} else {
+							// Keep unmasked handoffs out of persistent saved localStorage
+							createTemporary = true;
+						}
+					}
+					const created = await api.createConversation({
+						temporary: createTemporary,
+					});
+					// Clear pending handoff ONLY AFTER createConversation() succeeds (M14)
+					clearCodeToChatHandoff();
+					if (!created.temporary) {
+						const summary: ChatSummary = {
+							id: created.id,
+							title: created.title,
+							updatedAt: created.updatedAt,
+							...(created.archived !== undefined && {
+								archived: created.archived,
+							}),
+							...(created.pinned !== undefined && { pinned: created.pinned }),
+						};
+						state.conversations = [
+							summary,
+							...state.conversations.filter((item) => item.id !== created.id),
+						];
+						saveDraft(draftKey("conversation", created.id), handoffText);
+					}
 					display(created);
-					state.feedback =
-						"Code excerpt loaded into draft. Review before sending.";
+					if (created.temporary) {
+						state.text = handoffText;
+					}
+					state.feedback = incomingCodeHandoff.truncated
+						? `Code excerpt truncated to ${CODE_TO_CHAT_MAX_CHARS.toLocaleString()} characters and loaded into draft. Review before sending.`
+						: "Code excerpt loaded into draft. Review before sending.";
 				} else {
 					const id = new URL(location.href).searchParams.get("c");
 					if (id && state.conversations.some((item) => item.id === id)) {
@@ -667,6 +868,10 @@ export function createConversationController(
 		document.addEventListener("visibilitychange", onVisibility);
 
 		return () => {
+			if (state.secretReview) {
+				state.secretReview.resolve("cancel");
+				state.secretReview = null;
+			}
 			disposeEffects();
 			closeActiveStream();
 			unmountSpeech();
@@ -686,12 +891,9 @@ export function createConversationController(
 		};
 	}
 
-	function runTurn(
-		request: Omit<ChatTurnRequest, "requestId">,
-		submitted?: string,
-	) {
+	function runTurn(request: ExtendedChatTurnRequest, submitted?: string) {
 		const conversation = state.chat;
-		if (!conversation || _sending || state.dictationActive || state.busy)
+		if (!conversation || _sending || state.dictationActive || state.mutating)
 			return;
 		speech.stop();
 		state.sseFallback = false;
@@ -729,7 +931,7 @@ export function createConversationController(
 				state.chat = await api.startTurn(conversation.id, {
 					requestId,
 					...request,
-				});
+				} as ChatTurnRequest);
 				accepted = true;
 			} catch (err) {
 				if (
@@ -858,9 +1060,17 @@ export function createConversationController(
 		endEdit,
 		runTurn,
 		appendDictation,
+		resolveSecretReview,
+		switchToLocalModel,
+		clearLocalDraftState() {
+			state.text = "";
+			state.attachments = [];
+			state.pdfDraft = [];
+			state.pdfReview = null;
+		},
 
 		create(temporary: boolean) {
-			void run(async () => {
+			void runScoped("chatSwitching", async () => {
 				display(await api.createConversation({ temporary }));
 				state.inboxQuery = "";
 				state.showArchived = false;
@@ -869,17 +1079,19 @@ export function createConversationController(
 		},
 
 		select(id: string) {
-			void run(async () => display(await api.getConversation(id)));
+			void runScoped("chatSwitching", async () =>
+				display(await api.getConversation(id)),
+			);
 		},
 
 		searchInbox(event: SubmitEvent) {
 			event.preventDefault();
-			void run(() => refresh(state.inboxQuery.trim()));
+			void runScoped("searching", () => refresh(state.inboxQuery.trim()));
 		},
 
 		clearInboxSearch() {
 			state.inboxQuery = "";
-			void run(() => refresh(""));
+			void runScoped("searching", () => refresh(""));
 		},
 
 		updateMetadata(changes: {
@@ -903,8 +1115,8 @@ export function createConversationController(
 				if (!state.chat) return;
 				const target = state.chat;
 				await api.deleteConversation(target.id);
-				if (_storageKey) saveDraft(_storageKey, "");
-				if (!target.temporary) saveDraft(pdfKey(target.id), "");
+				// Purge text draft, PDF draft, AND :submitted receipt key (M7)
+				deleteSessionDrafts("conversation", target.id);
 				display(null);
 				await refresh();
 			});
@@ -964,7 +1176,7 @@ export function createConversationController(
 			const id = state.chat?.id;
 			if (!id || !state.text.trim()) return;
 			const draft = state.text.trim();
-			void run(async () => {
+			void runScoped("reviewing", async () => {
 				const entries = await api.previewContext(id, {
 					draft,
 					...(state.editFrom !== null && { editFrom: state.editFrom }),
@@ -988,7 +1200,7 @@ export function createConversationController(
 		reviewPdfs() {
 			const id = state.chat?.id;
 			if (!id || !state.text.trim()) return;
-			void run(async () => {
+			void runScoped("reviewing", async () => {
 				state.pdfReview = await api.reviewDocuments(
 					id,
 					state.text,
@@ -1066,7 +1278,7 @@ export function createConversationController(
 			const conversation = state.chat;
 			const query = state.searchQuery.trim();
 			if (!conversation || !query) return;
-			void run(async () => {
+			void runScoped("searching", async () => {
 				state.includeSources = false;
 				state.searchResult = null;
 				state.searchResult = await api.searchWeb(conversation.id, query);
@@ -1077,7 +1289,7 @@ export function createConversationController(
 			const conversation = state.chat;
 			const result = state.searchResult;
 			if (!conversation || !result) return;
-			void run(async () => {
+			void runScoped("searching", async () => {
 				state.searchResult = await api.readSearchSource(
 					conversation.id,
 					result.id,
@@ -1097,7 +1309,13 @@ export function createConversationController(
 					state.handoffProjects.length === 1
 						? (state.handoffProjects[0]?.slug ?? "")
 						: "";
-				state.handoffText = excerpt.slice(0, 12_000);
+				const truncated = excerpt.length > CODE_TO_CHAT_MAX_CHARS;
+				state.handoffText = truncated
+					? excerpt.slice(0, CODE_TO_CHAT_MAX_CHARS)
+					: excerpt;
+				if (truncated) {
+					state.feedback = `Excerpt truncated to ${CODE_TO_CHAT_MAX_CHARS.toLocaleString()} characters for Code handoff.`;
+				}
 				state.showHandoff = true;
 			});
 		},
@@ -1118,12 +1336,35 @@ export function createConversationController(
 		async sendSpoken(prompt: string) {
 			const current = state.chat;
 			if (!current || !state.liveActive) return;
-			if (state.busy || _sending || state.editFrom !== null) {
+			if (state.mutating || _sending || state.editFrom !== null) {
 				appendDictation(current.id, prompt);
 				state.feedback = "Voice text added to the draft.";
 				return;
 			}
-			await runTurn({ text: prompt, voice: true, ...modelOptions() });
+			let outboundText = prompt;
+			let allowSecretsOnce = false;
+			if (isActiveModelHosted()) {
+				const scan = scanOutboundPayload({ promptText: outboundText });
+				if (scan.hasSecrets) {
+					const decision = await requestSecretReview(
+						scan.matches,
+						_modelChoice?.label ?? "Cloud Chat",
+						"Cloud",
+					);
+					if (decision === "cancel" || state.chat?.id !== current.id) return;
+					if (decision === "redact") {
+						outboundText = scan.redactAll().promptText;
+					} else {
+						allowSecretsOnce = true;
+					}
+				}
+			}
+			await runTurn({
+				text: outboundText,
+				voice: true,
+				...modelOptions(),
+				...(allowSecretsOnce && { allowSecretsOnce: true }),
+			});
 		},
 
 		async interruptSpoken(requestId: string, played: number) {
@@ -1154,11 +1395,11 @@ export function createConversationController(
 		async send(event: SubmitEvent) {
 			event.preventDefault();
 			const conversation = state.chat;
-			const prompt = state.text.trim();
+			let prompt = state.text.trim();
 			if (
 				!conversation ||
 				!prompt ||
-				state.busy ||
+				state.mutating ||
 				(_sending && !state.liveActive) ||
 				state.showHandoff ||
 				state.dictationActive ||
@@ -1187,12 +1428,90 @@ export function createConversationController(
 				}
 				documentApproval = { reviewId: state.pdfReview.reviewId, documents };
 			}
+			let outboundAttachments = state.attachments.map((item) => ({ ...item }));
+			let allowSecretsOnce = false;
+
+			if (isActiveModelHosted()) {
+				const scanTextAttachments: Array<{
+					id: string;
+					name: string;
+					content: string;
+				}> = [];
+				outboundAttachments.forEach((att, idx) => {
+					scanTextAttachments.push({
+						id: `att:${idx}`,
+						name: att.name,
+						content: att.text,
+					});
+				});
+				if (documentApproval) {
+					const nameById = new Map(
+						(state.pdfReview?.documents ?? []).map((doc) => [doc.id, doc.name]),
+					);
+					for (const doc of documentApproval.documents) {
+						const docName = nameById.get(doc.id) ?? doc.id;
+						for (const page of doc.pages) {
+							scanTextAttachments.push({
+								id: `pdf:${doc.id}:${page.page}`,
+								name: `${docName} (p. ${page.page})`,
+								content: page.excerpt,
+							});
+						}
+					}
+				}
+
+				const scan = scanOutboundPayload({
+					promptText: prompt,
+					textAttachments: scanTextAttachments,
+				});
+				if (scan.hasSecrets) {
+					const decision = await requestSecretReview(
+						scan.matches,
+						_modelChoice?.label ?? "Cloud Chat",
+						"Cloud",
+					);
+					if (decision === "cancel" || state.chat?.id !== conversation.id) {
+						return;
+					}
+					if (decision === "redact") {
+						const redacted = scan.redactAll();
+						prompt = redacted.promptText;
+						outboundAttachments = outboundAttachments.map((att, idx) => ({
+							...att,
+							text: redacted.redactedAttachments.get(`att:${idx}`) ?? att.text,
+						}));
+						if (documentApproval) {
+							documentApproval = {
+								...documentApproval,
+								documents: documentApproval.documents.map((doc) => ({
+									...doc,
+									pages: doc.pages.map((page) => ({
+										...page,
+										excerpt:
+											redacted.redactedAttachments.get(
+												`pdf:${doc.id}:${page.page}`,
+											) ?? page.excerpt,
+									})),
+								})),
+							};
+						}
+					} else {
+						allowSecretsOnce = true;
+					}
+				}
+			}
+
 			const submission = {
 				...(documentApproval && { documentApproval }),
 				text: prompt,
-				...(state.attachments.length ? { attachments: state.attachments } : {}),
+				...(outboundAttachments.length
+					? { attachments: outboundAttachments }
+					: {}),
 				...(state.includeSources &&
 					state.searchResult && { searchId: state.searchResult.id }),
+				...(allowSecretsOnce && { allowSecretsOnce: true }),
+				...(state.deleteFilesOnEnd &&
+					documentApproval && { deleteFilesOnEnd: true }),
 			};
 			if (state.liveActive) {
 				try {

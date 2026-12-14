@@ -23,6 +23,7 @@ import {
 	renderDeferredMarkdown,
 	seedRegistryFromMessages,
 } from "./chat.svelte.js";
+import { sessionState } from "./session.svelte.js";
 import {
 	CHAT_EVENT_TYPES,
 	type DispatchContext,
@@ -114,12 +115,25 @@ export async function convertHistoryAsync(
 export function handleHistoryPage(
 	msg: Extract<RelayMessage, { type: "history_page" }>,
 ): void {
+	const msgSessionId = (msg as { sessionId?: string }).sessionId;
+	const expectedSessionId = msgSessionId ?? sessionState.currentId;
+	// Reject stale history pages targeting another session before conversion.
+	if (
+		msgSessionId &&
+		sessionState.currentId &&
+		msgSessionId !== sessionState.currentId
+	) {
+		historyState.loading = false;
+		return;
+	}
 	const rawMessages = msg.messages ?? [];
 	const hasMore = msg.hasMore ?? false;
 	const gen = replayGeneration; // snapshot before async
 	convertHistoryAsync(rawMessages, renderMarkdown)
 		.then((chatMsgs) => {
-			if (chatMsgs && gen === replayGeneration) {
+			const sameSession =
+				!expectedSessionId || sessionState.currentId === expectedSessionId;
+			if (chatMsgs && gen === replayGeneration && sameSession) {
 				prependMessages(chatMsgs);
 				seedRegistryFromMessages(chatMsgs);
 				historyState.hasMore = hasMore;

@@ -78,7 +78,7 @@ export default defineConfig({
 	build: {
 		outDir: "../../../dist/frontend",
 		emptyOutDir: true,
-		sourcemap: true,
+		sourcemap: "hidden",
 		target: "es2022",
 		rollupOptions: {
 			input: {

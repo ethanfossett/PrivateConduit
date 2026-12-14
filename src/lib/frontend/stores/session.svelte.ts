@@ -7,6 +7,8 @@ import type {
 	RequestId,
 	SessionInfo,
 } from "../types.js";
+import { deleteAttachmentDraft } from "../utils/attachment-drafts.js";
+import { deleteSessionDrafts, draftKey } from "../utils/drafts.js";
 import {
 	clearMessages,
 	clearSessionCaches,
@@ -404,6 +406,16 @@ export function switchToSession(
 	const slug = getCurrentSlug();
 	if (slug) navigate(`/p/${slug}/s/${sessionId}`);
 	sendWs({ type: "view_session", sessionId });
+}
+
+/** Purge browser text drafts and IndexedDB attachments for a deleted session. */
+export function purgeSessionBrowserDrafts(
+	sessionId: string,
+	project?: string | null,
+): void {
+	const scope = project ?? getCurrentSlug() ?? "standalone";
+	deleteSessionDrafts(scope, sessionId);
+	void deleteAttachmentDraft(draftKey(scope, sessionId));
 }
 
 /** Clear all session state (for project switch). */

@@ -87,11 +87,12 @@ self.addEventListener("push", (event: PushEvent) => {
 		return;
 	}
 
-	// Silent validation push — do not show notification
-	if (data.type === "test") return;
-
+	// Always show a visible notification (including for "test" validation pushes)
+	// so iOS Web Push `userVisibleOnly` enforcement never revokes the subscription.
+	const defaultBody =
+		data.type === "test" ? "Push notifications are active." : "";
 	const options: NotificationOptions = {
-		body: data.body ?? "",
+		body: data.body ?? defaultBody,
 		tag:
 			data.tag ??
 			[data.type ?? "conduit", data.slug, data.sessionId]

@@ -37,6 +37,8 @@
 	let query = $state("");
 	let activeIndex = $state(0);
 	let showSensitive = $state(false);
+	let dialogEl: HTMLDialogElement | undefined = $state();
+	let previouslyFocused: HTMLElement | null = null;
 	let inputEl: HTMLInputElement | undefined = $state();
 	let listEl: HTMLDivElement | undefined = $state();
 
@@ -65,12 +67,27 @@
 
 	// ─── Lifecycle effects ──────────────────────────────────────────────────────
 
-	// Preload file tree when modal opens, reset query, and focus input.
+	// Preload file tree when modal opens, open native top-layer dialog, reset query, and focus input.
 	$effect(() => {
+		const el = dialogEl;
 		if (!visible) {
 			query = "";
 			activeIndex = 0;
+			if (el?.open) {
+				if (typeof el.close === "function") el.close();
+				else el.removeAttribute("open");
+				previouslyFocused?.focus();
+				previouslyFocused = null;
+			}
 			return;
+		}
+		if (el && !el.open) {
+			previouslyFocused =
+				document.activeElement instanceof HTMLElement
+					? document.activeElement
+					: null;
+			if (typeof el.showModal === "function") el.showModal();
+			else el.setAttribute("open", "");
 		}
 		if (!fileTreeState.loaded && !fileTreeState.loading) {
 			requestFileTree();
@@ -166,30 +183,35 @@
 		}
 	}
 
+	function handleDialogCancel(e: Event) {
+		e.preventDefault();
+		if (uiState.confirmDialog) return;
+		close();
+	}
+
 	function handleBackdropClick(e: MouseEvent) {
-		if (e.target === e.currentTarget) {
+		if (e.target === dialogEl && !uiState.confirmDialog) {
 			close();
 		}
 	}
 </script>
 
-<svelte:window onkeydown={visible ? handleKeydown : undefined} />
-
 {#if visible}
 	<!-- svelte-ignore a11y_click_events_have_key_events -->
-	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<div
+	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+	<dialog
+		bind:this={dialogEl}
 		id="fuzzy-file-finder"
 		data-testid="fuzzy-file-finder"
-		class="modal-backdrop fixed inset-0 bg-[rgba(var(--overlay-rgb),0.55)] backdrop-blur-[2px] flex items-start justify-center z-[320] pt-[8vh] md:pt-[12vh] transition-opacity duration-150"
-		style="padding-left: calc(env(safe-area-inset-left, 0px) + 0.75rem); padding-right: calc(env(safe-area-inset-right, 0px) + 0.75rem); padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 0.75rem);"
+		aria-modal="true"
+		aria-label="Quick open file"
+		oncancel={handleDialogCancel}
+		onkeydown={handleKeydown}
 		onclick={handleBackdropClick}
+		class="fixed mx-auto mt-[8dvh] md:mt-[12dvh] mb-auto w-[calc(100%-1.5rem)] max-w-xl max-h-[80dvh] overflow-hidden rounded-xl border border-border bg-bg-alt p-0 text-text shadow-[0_12px_40px_rgba(var(--shadow-rgb),0.45)] backdrop:bg-[rgba(var(--overlay-rgb),0.55)] backdrop:backdrop-blur-[2px]"
 	>
 		<div
-			role="dialog"
-			aria-modal="true"
-			aria-label="Quick open file"
-			class="bg-bg-alt border border-border rounded-xl w-full max-w-xl max-h-[75dvh] flex flex-col overflow-hidden shadow-[0_12px_40px_rgba(var(--shadow-rgb),0.45)]"
+			class="w-full max-h-[80dvh] flex flex-col overflow-hidden"
 		>
 			<!-- Search header -->
 			<div class="flex items-center gap-2 px-3 py-2.5 border-b border-border-subtle shrink-0">
@@ -332,5 +354,5 @@
 				</div>
 			{/if}
 		</div>
-	</div>
+	</dialog>
 {/if}

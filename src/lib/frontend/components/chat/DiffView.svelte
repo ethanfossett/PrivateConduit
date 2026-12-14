@@ -129,10 +129,12 @@
 		defaultCollapsedContext ? collapseUnchangedContext(ops, 3) : [{ type: "lines", ops }],
 	);
 
-	const splitRows = $derived<SplitRow[]>(buildSplitRows(ops));
-
 	const effectiveViewMode = $derived<"unified" | "split">(
 		compact || isNarrowViewport ? "unified" : viewMode,
+	);
+
+	const splitRows = $derived<SplitRow[]>(
+		effectiveViewMode === "split" ? buildSplitRows(ops) : [],
 	);
 
 	const canToggleSplit = $derived(!compact && !isNarrowViewport);

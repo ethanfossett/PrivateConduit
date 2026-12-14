@@ -426,6 +426,17 @@
 						>
 							{tab.title}
 						</span>
+						{#if tab.ptyId === activeTabId}
+							<button
+								type="button"
+								class="term-tab-rename shrink-0 w-[18px] h-[18px] border-none rounded bg-transparent text-text-dimmer cursor-pointer flex items-center justify-center transition-[color] duration-100 hover:text-text hover:bg-bg-alt"
+								title="Rename terminal"
+								aria-label="Rename terminal"
+								onclick={(e) => startRename(e, tab.ptyId, tab.title)}
+							>
+								<Icon name="pencil" size={11} />
+							</button>
+						{/if}
 					{/if}
 
 					<!-- Close button -->
@@ -466,7 +477,6 @@
 						aria-label="Send terminal output to agent"
 						aria-expanded={sendMenuOpen}
 						onmousedown={preventFocusSteal}
-						onpointerdown={preventFocusSteal}
 						onclick={handleToggleSendMenu}
 					>
 						<Icon name="send" size={14} />
@@ -492,7 +502,6 @@
 						title="Clear terminal"
 						aria-label="Clear terminal"
 						onmousedown={preventFocusSteal}
-						onpointerdown={preventFocusSteal}
 						onclick={handleClearTerminal}
 					>
 						<Icon name="trash-2" size={14} />
@@ -571,7 +580,6 @@
 							? 'bg-accent-bg text-accent border-accent'
 							: 'bg-bg text-text-muted border-border hover:text-text'} {!selectionAvailable ? 'opacity-60' : ''}"
 						onmousedown={preventFocusSteal}
-						onpointerdown={preventFocusSteal}
 						onclick={() => {
 							selectionAvailable = hasTerminalSelection(activeTabId);
 							sendScope = "selection";
@@ -587,7 +595,6 @@
 								? 'bg-accent-bg text-accent border-accent'
 								: 'bg-bg text-text-muted border-border hover:text-text'}"
 							onmousedown={preventFocusSteal}
-							onpointerdown={preventFocusSteal}
 							onclick={() => {
 								sendScope = count as SendScope;
 							}}
@@ -602,7 +609,6 @@
 						data-testid="term-stage-composer-btn"
 						class="px-2.5 py-1 max-md:min-h-[44px] rounded border border-border bg-bg text-text font-medium text-xs cursor-pointer transition-[color,background] duration-100 hover:bg-bg-surface"
 						onmousedown={preventFocusSteal}
-						onpointerdown={preventFocusSteal}
 						onclick={() => dispatchToComposer("append")}
 					>
 						Stage in composer
@@ -612,7 +618,6 @@
 						data-testid="term-send-now-btn"
 						class="inline-flex items-center gap-1 px-2.5 py-1 max-md:min-h-[44px] rounded border-none bg-accent text-bg font-medium text-xs cursor-pointer transition-[opacity] duration-100 hover:opacity-90"
 						onmousedown={preventFocusSteal}
-						onpointerdown={preventFocusSteal}
 						onclick={() => dispatchToComposer("send")}
 					>
 						<Icon name="send" size={12} />
@@ -689,12 +694,12 @@
 			</div>
 		{/if}
 
-		<!-- Mobile touch shortcut keybar (focus-preserving) -->
+		<!-- Mobile / touch shortcut keybar (shown under max-width: 767px OR pointer: coarse, H18) -->
 		{#if activeTabId}
 			<div
 				role="group"
 				aria-label="Terminal shortcuts"
-				class="flex shrink-0 gap-1 overflow-x-auto border-b border-border px-2 py-0.5 sm:hidden"
+				class="term-shortcut-keybar shrink-0 gap-1 overflow-x-auto border-b border-border px-2 py-0.5"
 				style="padding-left: calc(env(safe-area-inset-left, 0px) + 0.5rem); padding-right: calc(env(safe-area-inset-right, 0px) + 0.5rem);"
 			>
 				{#each mobileKeys as key (key.label)}
@@ -706,7 +711,6 @@
 								? 'bg-accent text-bg font-semibold'
 								: 'bg-transparent text-text-muted hover:bg-bg-alt'}"
 							onmousedown={preventFocusSteal}
-							onpointerdown={preventFocusSteal}
 							onclick={handleToggleStickyCtrl}
 						>
 							{key.label}
@@ -717,7 +721,6 @@
 							aria-label={key.ariaLabel ?? key.label}
 							class="min-h-[44px] min-w-[44px] shrink-0 rounded-md px-2 text-xs font-mono bg-transparent text-text-muted cursor-pointer hover:bg-bg-alt"
 							onmousedown={preventFocusSteal}
-							onpointerdown={preventFocusSteal}
 							onclick={() => sendTerminalKey(key.value)}
 						>
 							{key.label}

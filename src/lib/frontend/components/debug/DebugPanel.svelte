@@ -267,11 +267,13 @@
 		window.addEventListener("mouseup", handleDragEnd);
 		window.addEventListener("touchmove", handleDragMove, { passive: false });
 		window.addEventListener("touchend", handleDragEnd);
+		window.addEventListener("touchcancel", handleDragEnd);
 		return () => {
 			window.removeEventListener("mousemove", handleDragMove);
 			window.removeEventListener("mouseup", handleDragEnd);
 			window.removeEventListener("touchmove", handleDragMove);
 			window.removeEventListener("touchend", handleDragEnd);
+			window.removeEventListener("touchcancel", handleDragEnd);
 		};
 	});
 
@@ -329,11 +331,13 @@
 		window.addEventListener("mouseup", handleResizeEnd);
 		window.addEventListener("touchmove", handleResizeMove, { passive: false });
 		window.addEventListener("touchend", handleResizeEnd);
+		window.addEventListener("touchcancel", handleResizeEnd);
 		return () => {
 			window.removeEventListener("mousemove", handleResizeMove);
 			window.removeEventListener("mouseup", handleResizeEnd);
 			window.removeEventListener("touchmove", handleResizeMove);
 			window.removeEventListener("touchend", handleResizeEnd);
+			window.removeEventListener("touchcancel", handleResizeEnd);
 		};
 	});
 </script>
@@ -343,13 +347,13 @@
 	<div
 		class="debug-panel fixed z-[9999] flex flex-col bg-black/90 backdrop-blur-sm border border-green-900/50 rounded-lg shadow-2xl font-mono text-sm leading-relaxed overflow-hidden"
 		style={panelPos.x === -1
-			? `bottom: 1rem; right: 1rem; width: ${panelSize.width}px; height: ${panelSize.height}px; min-width: 300px; min-height: 160px; max-width: 90vw; max-height: 80vh;`
-			: `left: ${panelPos.x}px; top: ${panelPos.y}px; width: ${panelSize.width}px; height: ${panelSize.height}px; min-width: 300px; min-height: 160px; max-width: 90vw; max-height: 80vh;`}
+			? `bottom: 1rem; right: 1rem; width: ${panelSize.width}px; height: ${panelSize.height}px; min-width: 300px; min-height: 160px; max-width: 90vw; max-height: 80dvh;`
+			: `left: ${panelPos.x}px; top: ${panelPos.y}px; width: ${panelSize.width}px; height: ${panelSize.height}px; min-width: 300px; min-height: 160px; max-width: 90vw; max-height: 80dvh;`}
 	>
 		<!-- Resize handle (top-left) -->
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div
-			class="absolute top-0 left-0 w-4 h-4 cursor-nw-resize z-10 flex items-start justify-start p-0.5 select-none"
+			class="absolute top-0 left-0 w-4 h-4 cursor-nw-resize z-10 flex items-start justify-start p-0.5 select-none touch-none"
 			onmousedown={handleResizeStart}
 			ontouchstart={handleResizeStart}
 		>
@@ -361,7 +365,7 @@
 
 		<!-- Header (draggable) -->
 		<div
-			class="flex items-center justify-between px-3 py-1.5 border-b border-green-900/30 cursor-move select-none"
+			class="flex items-center justify-between px-3 py-1.5 border-b border-green-900/30 cursor-move select-none touch-none"
 			onmousedown={handleDragStart}
 			ontouchstart={handleDragStart}
 		>

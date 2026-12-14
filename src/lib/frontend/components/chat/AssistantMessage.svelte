@@ -29,7 +29,16 @@
 	import { wsSend } from "../../stores/ws.svelte.js";
 	import Icon from "../shared/Icon.svelte";
 	import { initTableScrollShadows } from "../../utils/table-scroll.js";
-	import { loadHighlighter } from "../../utils/highlighter.js";
+	import {
+		loadHighlighter,
+		loadHighlighterForLanguage,
+	} from "../../utils/highlighter.js";
+	import {
+		type SecretMatch,
+		scanOutboundPayload,
+	} from "../../utils/secret-scanner.js";
+	import type { SecretReviewDecision } from "../input/composer-commands.js";
+	import SecretReviewModal from "../input/SecretReviewModal.svelte";
 	import {
 		themeState,
 		getCurrentTheme,
@@ -43,6 +52,30 @@
 	type CopyState = "idle" | "done";
 	let copyState: CopyState = $state("idle");
 	let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
+
+	let handoffSecretReview = $state<{
+		matches: SecretMatch[];
+		resolve: (decision: SecretReviewDecision) => void;
+	} | null>(null);
+
+	function requestHandoffSecretReview(
+		matches: SecretMatch[],
+	): Promise<SecretReviewDecision> {
+		if (handoffSecretReview) {
+			handoffSecretReview.resolve("cancel");
+			handoffSecretReview = null;
+		}
+		return new Promise((resolve) => {
+			handoffSecretReview = { matches, resolve };
+		});
+	}
+
+	function resolveHandoffSecretReview(decision: SecretReviewDecision): void {
+		if (!handoffSecretReview) return;
+		const current = handoffSecretReview;
+		handoffSecretReview = null;
+		current.resolve(decision);
+	}
 
 	// ─── Model label ───────────────────────────────────────────────────────────
 	function cleanModelLabel(raw: string): string {
@@ -164,15 +197,17 @@
 		// Add code block headers
 		addCodeBlockHeaders(contentEl as HTMLElement);
 
-		// Syntax highlighting via hljs (npm import)
-		void highlightCodeBlocks(contentEl as HTMLElement).catch(() => {
-			// Plain code remains readable if the optional renderer cannot load.
-		});
+		// Defer syntax highlighting & mermaid until finalized so streaming ticks
+		// never block the main thread with repeated highlighting passes (H21).
+		if (message.finalized) {
+			void highlightCodeBlocks(contentEl as HTMLElement).catch(() => {
+				// Plain code remains readable if the optional renderer cannot load.
+			});
 
-		// Mermaid diagrams
-		if (message.finalized) void renderMermaidBlocks(contentEl as HTMLElement).catch(() => {
-			// Keep the source block when diagram assets are unavailable.
-		});
+			void renderMermaidBlocks(contentEl as HTMLElement).catch(() => {
+				// Keep the source block when diagram assets are unavailable.
+			});
+		}
 	}
 
 	// Re-render when HTML changes
@@ -238,6 +273,7 @@
 					copyBtn.textContent = "Copied!";
 					copyBtn.classList.add("text-success", "border-success");
 					setTimeout(() => {
+						if (!copyBtn.isConnected) return;
 						copyBtn.textContent = "Copy";
 						copyBtn.classList.remove("text-success", "border-success");
 					}, 1500);
@@ -257,11 +293,42 @@
 			"pre code:not(.hljs):not(.language-mermaid)",
 		);
 		if (blocks.length === 0) return;
-		const hljs = await loadHighlighter();
+
+		// Only highlight blocks with an explicit language-* class so we NEVER run
+		// expensive 192-language hljs.highlightAuto() detection on untagged blocks.
+		const tagged: Array<{ block: HTMLElement; lang: string }> = [];
 		for (const block of blocks) {
 			if (!container.isConnected || !block.isConnected) continue;
 			if (block.closest(".tool-result")) continue;
-			hljs.highlightElement(block as HTMLElement);
+			const cls = Array.from(block.classList).find((c) =>
+				c.startsWith("language-"),
+			);
+			const lang = cls ? cls.slice("language-".length).trim().toLowerCase() : "";
+			if (!lang || lang === "text" || lang === "plain" || lang === "plaintext") {
+				block.classList.add("hljs");
+				continue;
+			}
+			tagged.push({ block: block as HTMLElement, lang });
+		}
+		if (tagged.length === 0) return;
+
+		let hljs = await loadHighlighter();
+		for (const { block, lang } of tagged) {
+			if (!container.isConnected || !block.isConnected) continue;
+			if (!hljs.getLanguage(lang)) {
+				hljs = await loadHighlighterForLanguage(lang);
+			}
+			if (!hljs.getLanguage(lang)) {
+				block.classList.add("hljs");
+				continue;
+			}
+			if (!container.isConnected || !block.isConnected) continue;
+			const result = hljs.highlight(block.textContent ?? "", {
+				language: lang,
+				ignoreIllegals: true,
+			});
+			block.innerHTML = result.value;
+			block.classList.add("hljs");
 		}
 	}
 
@@ -327,13 +394,24 @@
 		return anchorInCard || focusInCard ? selectedText : "";
 	}
 
-	function handleHandoffToChat(e: MouseEvent) {
+	async function handleHandoffToChat(e: MouseEvent) {
 		e.stopPropagation();
 		const excerpt = getSelectedExcerptWithinCard() || message.rawText.trim();
 		if (!excerpt) return;
 		const slug = getCurrentSlug();
 		const sessionId = getCurrentSessionId();
-		const payload = slug ? `From Code (${slug}):\n\n${excerpt}` : excerpt;
+		let payload = slug ? `From Code (${slug}):\n\n${excerpt}` : excerpt;
+
+		// Scan Code → Chat handoffs BEFORE staging or navigating to Chat (C4)
+		const scan = scanOutboundPayload({ promptText: payload });
+		if (scan.hasSecrets) {
+			const decision = await requestHandoffSecretReview(scan.matches);
+			if (decision === "cancel") return;
+			if (decision === "redact") {
+				payload = scan.redactAll().promptText;
+			}
+		}
+
 		stageCodeToChatHandoff(payload, {
 			sourceProject: slug,
 			...(sessionId ? { sourceSessionId: sessionId } : {}),
@@ -359,6 +437,10 @@
 
 	onDestroy(() => {
 		if (copyResetTimer) clearTimeout(copyResetTimer);
+		if (handoffSecretReview) {
+			handoffSecretReview.resolve("cancel");
+			handoffSecretReview = null;
+		}
 		tableScrollCleanup?.();
 	});
 </script>
@@ -373,7 +455,7 @@
 		<!-- Action buttons — always visible on touch/mobile, hover-revealed on desktop -->
 		{#if message.finalized}
 			<div
-				class="msg-actions absolute top-2 right-2 flex gap-1 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity duration-150 z-10"
+				class="msg-actions absolute top-2 right-2 flex gap-1 opacity-100 md:opacity-0 md:group-hover:opacity-100 [@media(pointer:coarse)]:opacity-100 transition-opacity duration-150 z-10"
 				class:md:opacity-100={copyState === "done"}
 			>
 				<button
@@ -434,3 +516,13 @@
 		</div>
 	</div>
 </div>
+
+<SecretReviewModal
+	open={handoffSecretReview !== null}
+	providerLabel="PrivateConduit Chat"
+	localityLabel="Code → Chat Handoff"
+	matches={handoffSecretReview?.matches ?? []}
+	onRedactAndSend={() => resolveHandoffSecretReview("redact")}
+	onSendAnyway={() => resolveHandoffSecretReview("send_anyway")}
+	onCancel={() => resolveHandoffSecretReview("cancel")}
+/>

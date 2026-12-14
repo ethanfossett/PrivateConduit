@@ -160,7 +160,7 @@
 </script>
 
 {#if !connected && wsState.hasConnected}
-	<div id="reconnect-banner" class="fixed top-2 left-1/2 -translate-x-1/2 z-50 max-w-[calc(100%-1rem)] rounded-lg border border-border bg-bg-surface px-4 py-2 text-sm text-text shadow-lg flex items-center gap-3" role="status">
+	<div id="reconnect-banner" class="fixed top-[calc(env(safe-area-inset-top,0px)+0.5rem)] left-1/2 -translate-x-1/2 z-50 max-w-[calc(100%-1rem)] rounded-lg border border-border bg-bg-surface px-4 py-2 text-sm text-text shadow-lg flex items-center gap-3" role="status">
 		<span>Connection interrupted. Reconnecting… Your draft is retained.</span>
 		<button class="shrink-0 underline" onclick={() => connect(projectState.currentSlug ?? undefined)}>Retry</button>
 	</div>

@@ -5,7 +5,6 @@
 <!-- Renders nothing — all messages are rendered by MessageList's {#each}. -->
 
 <script lang="ts">
-	import { onMount, onDestroy } from "svelte";
 	import {
 		consumeReplayBuffer,
 		getReplayBuffer,
@@ -23,30 +22,27 @@
 		sentinelEl?: HTMLElement;
 	} = $props();
 
-	let observer: IntersectionObserver | null = null;
-
-	onMount(() => {
-		if (sentinelEl) {
-			observer = new IntersectionObserver(
-				(entries) => {
-					for (const entry of entries) {
-						if (
-							entry.isIntersecting &&
-							historyState.hasMore &&
-							!historyState.loading
-						) {
-							loadMore();
-						}
+	$effect(() => {
+		const el = sentinelEl;
+		if (!el || typeof IntersectionObserver === "undefined") return;
+		const observer = new IntersectionObserver(
+			(entries) => {
+				for (const entry of entries) {
+					if (
+						entry.isIntersecting &&
+						historyState.hasMore &&
+						!historyState.loading
+					) {
+						loadMore();
 					}
-				},
-				{ rootMargin: "200px" },
-			);
-			observer.observe(sentinelEl);
-		}
-	});
-
-	onDestroy(() => {
-		observer?.disconnect();
+				}
+			},
+			{ rootMargin: "200px" },
+		);
+		observer.observe(el);
+		return () => {
+			observer.disconnect();
+		};
 	});
 
 	function loadMore() {

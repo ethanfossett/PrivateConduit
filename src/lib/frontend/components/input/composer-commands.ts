@@ -324,6 +324,74 @@ export async function resolvePromptAtReferences(
 	return { ok: true, messageText, attachments };
 }
 
+/**
+ * Decode any text-scannable attachment data URL, including non-NUL UTF-8
+ * `application/octet-stream` files (e.g. `id_rsa`, `.npmrc`, `credentials`)
+ * and `image/svg+xml` vector files that must not bypass secret scanning.
+ */
+function decodeScannableAttachmentDataUrl(
+	dataUrl: string,
+	mime?: string,
+	name?: string,
+): { text: string; encode: (redacted: string) => string } | null {
+	const standard = decodeTextDataUrl(dataUrl, mime, name);
+	if (standard) return standard;
+
+	if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:")) return null;
+	const commaIdx = dataUrl.indexOf(",");
+	if (commaIdx < 0) return null;
+
+	const header = dataUrl.slice(5, commaIdx);
+	const body = dataUrl.slice(commaIdx + 1);
+	const isBase64 = /;base64$/i.test(header);
+	const headerMime = (isBase64 ? header.slice(0, -7) : header)
+		.split(";")[0]
+		?.trim()
+		.toLowerCase();
+	const effectiveMime =
+		(mime || headerMime || "").split(";")[0]?.trim().toLowerCase() ?? "";
+
+	if (
+		effectiveMime !== "application/octet-stream" &&
+		effectiveMime !== "image/svg+xml"
+	) {
+		return null;
+	}
+
+	let text: string;
+	try {
+		if (isBase64) {
+			const bin = atob(body.replace(/\s+/g, ""));
+			const bytes = new Uint8Array(bin.length);
+			for (let i = 0; i < bin.length; i++) {
+				const code = bin.charCodeAt(i);
+				if (code === 0) return null; // binary NUL byte
+				bytes[i] = code;
+			}
+			text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+		} else {
+			text = decodeURIComponent(body);
+			if (text.includes("\0")) return null;
+		}
+	} catch {
+		return null;
+	}
+
+	const prefix = dataUrl.slice(0, commaIdx + 1);
+	return {
+		text,
+		encode: (redacted: string) => {
+			if (!isBase64) return `${prefix}${encodeURIComponent(redacted)}`;
+			const bytes = new TextEncoder().encode(redacted);
+			let bin = "";
+			for (let i = 0; i < bytes.length; i++) {
+				bin += String.fromCharCode(bytes[i] ?? 0);
+			}
+			return `${prefix}${btoa(bin)}`;
+		},
+	};
+}
+
 /** Run pre-send secret scanning on hosted/proxy-hosted models. */
 export async function scanAndRedactHostedPrompt(options: {
 	messageText: string;
@@ -356,7 +424,11 @@ export async function scanAndRedactHostedPrompt(options: {
 		[];
 
 	for (const att of options.nonImageAttachments) {
-		const decoded = decodeTextDataUrl(att.dataUrl, att.mime, att.name);
+		const decoded = decodeScannableAttachmentDataUrl(
+			att.dataUrl,
+			att.mime,
+			att.name,
+		);
 		if (decoded) {
 			decodedById.set(att.id, decoded);
 			textAttachments.push({

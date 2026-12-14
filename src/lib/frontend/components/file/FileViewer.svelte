@@ -28,7 +28,7 @@
 		normalizeLineRange,
 		splitHighlightedLines,
 	} from "../../utils/fuzzy-file-search.js";
-	import { loadHighlighter } from "../../utils/highlighter.js";
+	import { loadHighlighterForLanguage } from "../../utils/highlighter.js";
 	import BlockGrid from "../shared/BlockGrid.svelte";
 	import Icon from "../shared/Icon.svelte";
 
@@ -152,6 +152,16 @@
 
 	const contentLines = $derived(content !== null ? content.split("\n") : []);
 	const totalLines = $derived(contentLines.length);
+	const INITIAL_VISIBLE_LINES = 400;
+	let visibleLineCap = $state(INITIAL_VISIBLE_LINES);
+	const renderedLines = $derived(
+		contentLines.length > visibleLineCap
+			? contentLines.slice(0, visibleLineCap)
+			: contentLines,
+	);
+	const hiddenLineCount = $derived(
+		Math.max(0, totalLines - renderedLines.length),
+	);
 
 	const draftLineNumbers = $derived.by(() => {
 		const count = draft.split("\n").length;
@@ -205,7 +215,7 @@
 		highlightedLines = null;
 
 		if (text !== null && !binary && lang) {
-			void loadHighlighter()
+			void loadHighlighterForLanguage(lang)
 				.then((hljs) => {
 					if (cancelled) return;
 					if (!hljs.getLanguage(lang)) return;
@@ -278,6 +288,7 @@
 		const isTruncated = rawContent.length > 50_000;
 		truncated = isTruncated;
 		content = isTruncated ? rawContent.slice(0, 50_000) : rawContent;
+		visibleLineCap = INITIAL_VISIBLE_LINES;
 		loading = false;
 		editing = false;
 		draft = "";
@@ -396,8 +407,14 @@
 		if (!visible) return;
 
 		function onKey(e: KeyboardEvent) {
-			// Let ConfirmModal own Escape while a confirmation dialog is open
-			if (uiState.confirmDialog) return;
+			// Let top-layer dialogs / ConfirmModal own Escape while open
+			if (
+				e.defaultPrevented ||
+				uiState.confirmDialog ||
+				document.querySelector("dialog[open]")
+			) {
+				return;
+			}
 
 			if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
 				e.preventDefault();
@@ -441,6 +458,16 @@
 
 	function scrollLineIntoView(lineNum: number) {
 		if (!bodyScrollEl) return;
+		if (lineNum > visibleLineCap) {
+			visibleLineCap = Math.min(totalLines, lineNum + 100);
+			void tick().then(() => {
+				const row = bodyScrollEl?.querySelector<HTMLElement>(
+					`[data-line="${lineNum}"]`,
+				);
+				row?.scrollIntoView({ block: "center" });
+			});
+			return;
+		}
 		const row = bodyScrollEl.querySelector<HTMLElement>(
 			`[data-line="${lineNum}"]`,
 		);
@@ -1061,7 +1088,7 @@
 					class="fv-code hljs flex flex-col min-w-full w-max py-3 font-mono leading-[1.55] text-text-secondary"
 					style="font-size: {fontSize}px"
 				>
-					{#each contentLines as rawLine, idx (idx)}
+					{#each renderedLines as rawLine, idx (idx)}
 						{@const lineNum = idx + 1}
 						{@const isSelected =
 							selectedRange !== null &&
@@ -1097,6 +1124,31 @@
 						</div>
 					{/each}
 				</div>
+				{#if hiddenLineCount > 0}
+					<div class="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-t border-border-subtle bg-bg-alt/50 text-xs text-text-muted">
+						<span>Showing {renderedLines.length.toLocaleString()} of {totalLines.toLocaleString()} lines</span>
+						<div class="flex items-center gap-2">
+							<button
+								type="button"
+								class="min-h-[36px] max-md:min-h-[44px] px-3 py-1 rounded-md border border-border bg-bg text-text cursor-pointer hover:bg-bg-surface"
+								onclick={() => {
+									visibleLineCap = Math.min(totalLines, visibleLineCap + INITIAL_VISIBLE_LINES);
+								}}
+							>
+								Show {Math.min(INITIAL_VISIBLE_LINES, hiddenLineCount)} more
+							</button>
+							<button
+								type="button"
+								class="min-h-[36px] max-md:min-h-[44px] px-3 py-1 rounded-md border border-border bg-transparent text-text-muted cursor-pointer hover:text-text"
+								onclick={() => {
+									visibleLineCap = totalLines;
+								}}
+							>
+								Show all ({totalLines.toLocaleString()})
+							</button>
+						</div>
+					</div>
+				{/if}
 				{#if truncated}
 					<div class="text-xs text-text-dimmer italic px-4 py-2 border-t border-border-subtle">
 						File truncated — showing first 50 KB

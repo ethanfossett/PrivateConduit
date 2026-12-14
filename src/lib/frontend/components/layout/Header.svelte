@@ -8,6 +8,7 @@
 	import Icon from "../shared/Icon.svelte";
 	import {
 		discoveryState,
+		getActiveModel,
 		getCurrentProviderLocality,
 		isCurrentSessionReadOnly,
 		refreshSandboxPosture,
@@ -29,7 +30,9 @@
 		instanceStatusColor,
 	} from "../../stores/instance.svelte.js";
 	import { featureFlags } from "../../stores/feature-flags.svelte.js";
-	import { formatLocalityLabel } from "../../utils/provider-locality.js";
+	import { formatActiveProviderLabel } from "../input/composer-commands.js";
+	import PrivacySheet from "../privacy/PrivacySheet.svelte";
+	import PrivacyStatusPill from "../privacy/PrivacyStatusPill.svelte";
 
 	onMount(() => {
 		void refreshSandboxPosture();
@@ -39,11 +42,29 @@
 
 	const sandboxPosture = $derived(discoveryState.sandboxPosture);
 	const isReadOnly = $derived(isCurrentSessionReadOnly());
-	const activeLocalityLabel = $derived.by(() => {
-		if (!discoveryState.currentProviderId && !discoveryState.currentModelId) {
-			return "";
+	const activeLocality = $derived(getCurrentProviderLocality());
+	const activeProviderName = $derived.by(() => {
+		const provider = discoveryState.providers.find(
+			(p) => p.id === discoveryState.currentProviderId,
+		);
+		return provider?.name || discoveryState.currentProviderId || "";
+	});
+	const activeModelLabel = $derived(
+		formatActiveProviderLabel(
+			discoveryState.providers,
+			discoveryState.currentProviderId,
+			discoveryState.currentModelId,
+			getActiveModel(),
+		),
+	);
+	let privacySheetOpen = $state(false);
+
+	$effect(() => {
+		function onPrivacyOpen() {
+			privacySheetOpen = true;
 		}
-		return formatLocalityLabel(getCurrentProviderLocality());
+		window.addEventListener("privacy:open", onPrivacyOpen);
+		return () => window.removeEventListener("privacy:open", onPrivacyOpen);
 	});
 
 	const statusTitle = $derived(wsState.statusText || "Connecting");
@@ -241,28 +262,16 @@
 				{/if}
 			</div>
 		{/if}
-		{#if sandboxPosture}
-			<span
-				data-testid="header-sandbox-badge"
-				class="hidden md:inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium shrink-0 {sandboxPosture.sandboxed ? 'border-success/40 bg-success/10 text-success' : 'border-border bg-bg-surface text-text-muted'}"
-				title={sandboxPosture.sandboxed
-					? `Bubblewrap sandbox active${sandboxPosture.networkIsolated ? ' (network isolated)' : ''}`
-					: "Running on host user environment (opt-in bwrap available via deploy/code/run-opencode.sh)"}
-			>
-				{sandboxPosture.sandboxed ? "bwrap" : "Host"}
-			</span>
-		{/if}
-		{#if isReadOnly}
-			<button
-				type="button"
-				data-testid="header-readonly-badge"
-				class="hidden md:inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-warning/40 bg-warning-bg text-[10px] font-medium text-warning cursor-pointer shrink-0 hover:opacity-85"
-				title="Read-Only / Plan safety mode active — click to exit Read-Only mode"
-				onclick={() => toggleReadOnlyMode(wsSend, sessionState.currentId ?? undefined)}
-			>
-				Read-Only
-			</button>
-		{/if}
+		<PrivacyStatusPill
+			surface="code"
+			locality={activeLocality}
+			providerName={activeProviderName}
+			modelLabel={activeModelLabel}
+			readOnly={isReadOnly}
+			sandboxed={sandboxPosture ? sandboxPosture.sandboxed : null}
+			networkIsolated={sandboxPosture?.networkIsolated}
+			onclick={() => (privacySheetOpen = true)}
+		/>
 	</div>
 
 	<!-- Right section: mode switcher, primary controls, desktop extras, mobile overflow -->
@@ -458,32 +467,18 @@
 						role="menuitem"
 						class="flex min-h-[44px] w-full items-center justify-between gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-text hover:bg-bg-alt"
 						onclick={() => {
-							toggleReadOnlyMode(wsSend, sessionState.currentId ?? undefined);
 							moreMenuOpen = false;
+							privacySheetOpen = true;
 						}}
 					>
 						<span class="flex items-center gap-2.5">
-							<Icon name="shield" size={16} class={isReadOnly ? "text-warning shrink-0" : "text-text-muted shrink-0"} />
-							<span>Read-Only / Plan</span>
+							<Icon name="shield-check" size={16} class={isReadOnly ? "text-brand-b shrink-0" : "text-text-muted shrink-0"} />
+							<span>Privacy &amp; Safety</span>
 						</span>
 						{#if isReadOnly}
-							<span class="rounded bg-warning-bg px-1.5 py-0.5 text-xs font-medium text-warning">On</span>
+							<span class="rounded bg-brand-b/15 px-1.5 py-0.5 text-xs font-medium text-brand-b">Read-Only</span>
 						{/if}
 					</button>
-					{#if sandboxPosture || activeLocalityLabel}
-						<div class="border-t border-border-subtle pt-1.5 mt-1 px-3 py-1.5 text-xs text-text-muted flex flex-wrap items-center gap-1.5">
-							{#if sandboxPosture}
-								<span class="rounded border px-1.5 py-0.5 {sandboxPosture.sandboxed ? 'border-success/40 text-success' : 'border-border text-text-muted'}">
-									Runtime: {sandboxPosture.sandboxed ? "bwrap" : "Host"}
-								</span>
-							{/if}
-							{#if activeLocalityLabel}
-								<span class="rounded border border-border px-1.5 py-0.5 text-text-muted">
-									Model: {activeLocalityLabel}
-								</span>
-							{/if}
-						</div>
-					{/if}
 					{#if showClientBadge}
 						<div class="border-t border-border-subtle pt-1.5 mt-1 px-3 py-1.5 text-xs text-text-muted">
 							{uiState.clientCount} active clients
@@ -494,3 +489,19 @@
 		</div>
 	</div>
 </div>
+
+<PrivacySheet
+	open={privacySheetOpen}
+	surface="code"
+	locality={activeLocality}
+	providerName={activeProviderName}
+	modelLabel={activeModelLabel}
+	readOnly={isReadOnly}
+	{sandboxPosture}
+	onToggleReadOnly={() =>
+		toggleReadOnlyMode(wsSend, sessionState.currentId ?? undefined)}
+	onDraftsCleared={() => {
+		window.dispatchEvent(new CustomEvent("conduit:drafts-cleared"));
+	}}
+	onClose={() => (privacySheetOpen = false)}
+/>

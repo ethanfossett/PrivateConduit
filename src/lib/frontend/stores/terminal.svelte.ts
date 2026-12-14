@@ -12,7 +12,7 @@ import {
 	type TerminalExtractOptions,
 	type TerminalExtractResult,
 	type TerminalSearchResult,
-} from "../utils/xterm-adapter.js";
+} from "../utils/terminal-text.js";
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 

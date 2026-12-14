@@ -62,13 +62,19 @@ export function clearLastCodeRoute(): void {
 	}
 }
 
-/** Strip query string and hash from a path, returning only the pathname. */
-function stripQuery(path: string): string {
-	const qIdx = path.indexOf("?");
+/** Split a URL path into pathname and query string (excluding any `#hash`). */
+function splitPathAndSearch(path: string): {
+	pathname: string;
+	search: string;
+} {
 	const hIdx = path.indexOf("#");
-	if (qIdx === -1 && hIdx === -1) return path;
-	const end = qIdx === -1 ? hIdx : hIdx === -1 ? qIdx : Math.min(qIdx, hIdx);
-	return path.slice(0, end);
+	const withoutHash = hIdx === -1 ? path : path.slice(0, hIdx);
+	const qIdx = withoutHash.indexOf("?");
+	if (qIdx === -1) return { pathname: withoutHash, search: "" };
+	return {
+		pathname: withoutHash.slice(0, qIdx),
+		search: withoutHash.slice(qIdx),
+	};
 }
 
 /** Extract slug from a pathname (e.g. "/p/my-project/s/abc" → "my-project"). */
@@ -117,6 +123,7 @@ export function clearTransitionLog(): void {
 
 export const routerState = $state({
 	path: typeof window !== "undefined" ? window.location.pathname : "/",
+	search: typeof window !== "undefined" ? window.location.search : "",
 });
 
 /**
@@ -205,14 +212,16 @@ function applyRoute(
 	path: string,
 	historyMethod: "pushState" | "replaceState",
 ): void {
-	const pathname = stripQuery(path);
-	if (pathname === routerState.path) return;
-	const from = routerState.path;
+	const { pathname, search } = splitPathAndSearch(path);
+	if (pathname === routerState.path && search === routerState.search) return;
+	const from = `${routerState.path}${routerState.search}`;
+	const to = `${pathname}${search}`;
 	window.history[historyMethod](null, "", path);
 	routerState.path = pathname;
+	routerState.search = search;
 	syncSlugState(pathname);
 	setLastCodeRoute(pathname);
-	recordTransition(from, pathname);
+	recordTransition(from, to);
 }
 
 /** Navigate to a new path using pushState. */
@@ -231,6 +240,7 @@ if (typeof window !== "undefined") {
 	setLastCodeRoute(window.location.pathname);
 	window.addEventListener("popstate", () => {
 		routerState.path = window.location.pathname;
+		routerState.search = window.location.search;
 		syncSlugState(window.location.pathname);
 		setLastCodeRoute(window.location.pathname);
 	});

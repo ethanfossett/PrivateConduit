@@ -204,6 +204,7 @@
 	html,
 	body {
 		height: 100%;
+		overscroll-behavior: none;
 		background: var(--color-bg);
 		color: var(--color-text);
 		font-family: var(--font-sans);
@@ -795,36 +796,17 @@
 	display: none;
 }
 
-/* ─── Terminal Touch Toolbar (7.14) ────────────────────────────────────────── */
+/* ─── Terminal Touch Shortcut Keybar (H18) ────────────────────────────────── */
 
-/* Display logic must stay in CSS — hidden class / media query combo */
-.term-touch-toolbar {
+.term-shortcut-keybar {
 	display: none;
-	align-items: center;
-	gap: 4px;
-	padding: 6px 12px calc(6px + env(safe-area-inset-bottom, 0px));
-	background: var(--color-bg-surface);
-	border-top: 1px solid var(--color-border);
-	overflow-x: auto;
-	flex-shrink: 0;
 	-webkit-overflow-scrolling: touch;
 }
 
-.term-touch-toolbar.hidden {
-	display: none;
-}
-
-@media (max-width: 768px) {
-	.term-touch-toolbar:not(.hidden) {
+@media (max-width: 767px), (pointer: coarse) {
+	.term-shortcut-keybar {
 		display: flex;
 	}
-}
-
-/* Sticky Ctrl toggle — active state (toggled via JS) */
-.term-touch-toggle.active {
-	background: var(--color-accent-bg);
-	color: var(--color-accent);
-	border-color: var(--color-accent);
 }
 
 /* ─── Terminal Side Panel ──────────────────────────────────────────────────── */
@@ -1129,14 +1111,14 @@
    platform minimum on touch-sized viewports and prevent the header/composer
    controls from overflowing narrow (<=390px) screens. */
 
-@media (max-width: 767px) {
+@media (max-width: 767px), (pointer: coarse) {
 	:root {
 		--fv-min-input-font: 16px;
 	}
 
-	/* 16px mobile input floor — prevents iOS Safari auto-zoom on focus.
-	   Note: --text-base is 12px and --text-sm is 11px in this theme, so
-	   explicit 16px is required for all text-accepting controls on mobile. */
+	/* 16px touch/mobile input floor — prevents iOS Safari auto-zoom on focus
+	   in BOTH portrait and iPhone/iPad landscape (>= 768px), overriding md:text-*
+	   utility classes on coarse pointers. */
 	input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
 	textarea,
 	select {
@@ -1144,19 +1126,35 @@
 	}
 }
 
-@media (max-width: 768px) {
+@media (max-width: 768px), (pointer: coarse) {
 	.header-icon-btn {
 		min-width: 44px;
 		min-height: 44px;
 	}
 
-	/* Composer primary controls */
+	/* Composer primary controls & queue buttons */
 	#attach-btn,
 	#send,
 	#stop,
 	#mic,
 	#system-prompt-btn,
-	#queue {
+	#queue,
+	.queue-action-btn {
+		min-width: 44px;
+		min-height: 44px;
+	}
+
+	/* Session & Dashboard overflow controls */
+	.session-more-btn,
+	.dash-more-btn {
+		min-width: 44px;
+		min-height: 44px;
+	}
+
+	/* Diff & FileViewer interactive gutters / comment triggers */
+	.diff-comment-trigger,
+	button.diff-gutter,
+	button.fv-gutter {
 		min-width: 44px;
 		min-height: 44px;
 	}
@@ -1165,14 +1163,23 @@
 	.term-tab {
 		min-height: 44px;
 	}
-	.term-tab-close {
-		width: 32px;
-		height: 32px;
+	.term-tab-close,
+	.term-tab-rename,
+	.term-font-btn {
+		min-width: 44px;
+		min-height: 44px;
 	}
 
 	/* Tighten header control spacing so touch targets fit */
 	#header-right {
 		gap: 0.125rem;
+	}
+}
+
+@media (pointer: coarse) {
+	/* Always reveal AssistantMessage action bar (Copy / Continue in Chat) on touch devices >= 768px */
+	.msg-actions {
+		opacity: 1;
 	}
 }
 
