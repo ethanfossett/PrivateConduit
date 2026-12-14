@@ -14,9 +14,7 @@ import {
 	classifyProviderLocality,
 	type ProviderLocality,
 } from "../utils/provider-locality.js";
-import { getProxyDetection } from "./instance.svelte.js";
 import { sessionState } from "./session.svelte.js";
-import { showToast } from "./ui.svelte.js";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -67,12 +65,6 @@ export const discoveryState = $state({
 	skillsFetched: false,
 	defaultModelId: "" as string,
 	defaultProviderId: "" as string,
-	subagentModelId: "" as string,
-	subagentProviderId: "" as string,
-	subagentVariant: "" as string,
-	lockedPrimeVariant: null as string | null,
-	lockedSubagentVariant: null as string | null,
-	modelDefaultVariant: null as string | null,
 	currentVariant: "" as string,
 	availableVariants: [] as string[],
 	/** Per-session Read-Only / Plan safety mode map. */
@@ -249,11 +241,6 @@ export function handleDefaultModelInfo(
 ): void {
 	discoveryState.defaultModelId = msg.model ?? "";
 	discoveryState.defaultProviderId = msg.provider ?? "";
-	if (msg.subagentModel) {
-		discoveryState.subagentModelId = msg.subagentModel;
-		discoveryState.subagentProviderId = msg.subagentProvider ?? "";
-		discoveryState.subagentVariant = msg.subagentVariant ?? "";
-	}
 }
 
 // ─── Actions ────────────────────────────────────────────────────────────────
@@ -283,7 +270,6 @@ export function handleVariantInfo(
 	msg: Extract<RelayMessage, { type: "variant_info" }>,
 ): void {
 	if (!forCurrentSession(msg)) return;
-	const previous = discoveryState.currentVariant;
 	discoveryState.currentVariant = msg.variant ?? "";
 	// Merge the server list with the active model's catalog variants so a stale or
 	// partial message can never hide an option (e.g. DeepSeek's "max").
@@ -294,19 +280,10 @@ export function handleVariantInfo(
 				...(msg.variants ?? []),
 				...catalog,
 				...(msg.variant ? [msg.variant] : []),
-				...(discoveryState.lockedPrimeVariant
-					? [discoveryState.lockedPrimeVariant]
-					: []),
-				...(discoveryState.lockedSubagentVariant
-					? [discoveryState.lockedSubagentVariant]
-					: []),
 			].filter(Boolean),
 		),
 	);
 	discoveryState.availableVariants = merged;
-	if (msg.locked && msg.variant !== undefined && msg.variant !== previous) {
-		showToast("Strength is locked in settings", { variant: "warn" });
-	}
 }
 
 /** Per-chat agent selection sent on session view/switch and agent changes. */
@@ -454,7 +431,6 @@ export function toggleReadOnlyMode(
 export function getCurrentProviderLocality(): ProviderLocality {
 	const { modelId, providerId } = currentModelSelection();
 	const provider = discoveryState.providers.find((p) => p.id === providerId);
-	const proxy = getProxyDetection();
 	return classifyProviderLocality({
 		...(providerId ? { providerId } : {}),
 		...(provider?.name ? { providerName: provider.name } : {}),
@@ -463,7 +439,6 @@ export function getCurrentProviderLocality(): ProviderLocality {
 			? { endpointPort: provider.endpointPort }
 			: {}),
 		...(modelId ? { modelId } : {}),
-		detectedProxyPort: proxy?.found ? proxy.port : null,
 	});
 }
 
@@ -501,22 +476,6 @@ export function handleSystemPromptInfo(
 	discoveryState.systemPrompt = msg.text ?? "";
 }
 
-/** Variant lock state for a model (prime and subagent scopes). */
-export function handleVariantLockInfo(
-	msg: Extract<RelayMessage, { type: "variant_lock_info" }>,
-): void {
-	// Prime locks are per chat; subagent locks are project-wide (all chats).
-	if (
-		!msg.sessionId ||
-		!sessionState.currentId ||
-		msg.sessionId === sessionState.currentId
-	) {
-		discoveryState.lockedPrimeVariant = msg.prime || null;
-	}
-	discoveryState.lockedSubagentVariant = msg.subagent || null;
-	discoveryState.modelDefaultVariant = msg.modelDefault || null;
-}
-
 /** Clear all discovery state (for project switch). */
 export function clearDiscoveryState(): void {
 	discoveryState.agents = [];
@@ -533,12 +492,6 @@ export function clearDiscoveryState(): void {
 	discoveryState.skillsFetched = false;
 	discoveryState.defaultModelId = "";
 	discoveryState.defaultProviderId = "";
-	discoveryState.subagentModelId = "";
-	discoveryState.subagentProviderId = "";
-	discoveryState.subagentVariant = "";
-	discoveryState.lockedPrimeVariant = null;
-	discoveryState.lockedSubagentVariant = null;
-	discoveryState.modelDefaultVariant = null;
 	discoveryState.currentVariant = "";
 	discoveryState.availableVariants = [];
 	for (const sessionId of Object.keys(discoveryState.sessionReadOnly))

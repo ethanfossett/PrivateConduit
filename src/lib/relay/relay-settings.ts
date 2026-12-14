@@ -18,10 +18,6 @@ import type { ModelOverride } from "../session/session-overrides.js";
 export interface RelaySettings {
 	defaultModel?: string;
 	defaultVariants?: Record<string, string>;
-	/** Model used by worker/subagent agents (applied to OpenCode's project config). */
-	subagentModel?: string;
-	/** Reasoning variant for the subagent model. */
-	subagentVariant?: string;
 	/** Per-session agent selection, persisted so it survives daemon restarts. */
 	sessionAgents?: Record<string, string>;
 	/** Explicit model choice for the next prompt in each coding session. */
@@ -32,10 +28,6 @@ export interface RelaySettings {
 	sessionSystemPrompts?: Record<string, string>;
 	/** Per-session Read-Only / Plan safety mode, persisted across restarts. */
 	sessionReadOnly?: Record<string, boolean>;
-	/** Locked prime strength per model ("provider/model" -> variant). */
-	lockedPrimeVariants?: Record<string, string>;
-	/** Locked subagent strength per model ("provider/model" -> variant). */
-	lockedSubagentVariants?: Record<string, string>;
 }
 
 // ─── Constants ──────────────────────────────────────────────────────────────
@@ -97,14 +89,6 @@ export function saveRelaySettings(
 		};
 	}
 
-	if (settings.subagentModel !== undefined) {
-		merged.subagentModel = settings.subagentModel;
-	}
-
-	if (settings.subagentVariant !== undefined) {
-		merged.subagentVariant = settings.subagentVariant;
-	}
-
 	if (settings.sessionAgents) {
 		merged.sessionAgents = {
 			...existing.sessionAgents,
@@ -140,20 +124,6 @@ export function saveRelaySettings(
 		};
 	}
 
-	if (settings.lockedPrimeVariants) {
-		merged.lockedPrimeVariants = {
-			...existing.lockedPrimeVariants,
-			...settings.lockedPrimeVariants,
-		};
-	}
-
-	if (settings.lockedSubagentVariants) {
-		merged.lockedSubagentVariants = {
-			...existing.lockedSubagentVariants,
-			...settings.lockedSubagentVariants,
-		};
-	}
-
 	const tmpPath = join(dir, `.${SETTINGS_FILE}.tmp`);
 	const finalPath = join(dir, SETTINGS_FILE);
 	writeFileSync(tmpPath, JSON.stringify(merged, null, 2), {
@@ -184,7 +154,6 @@ export function pruneSessionSettings(
 		settings.sessionVariants,
 		settings.sessionSystemPrompts,
 		settings.sessionReadOnly,
-		settings.lockedPrimeVariants,
 	]) {
 		if (map && sessionId in map) {
 			delete map[sessionId];

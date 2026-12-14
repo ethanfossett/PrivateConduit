@@ -6,7 +6,6 @@
 import type {
 	McpResource,
 	McpResourceTemplate,
-	McpServerConfig,
 	McpServerInfo,
 	RelayMessage,
 } from "../types.js";
@@ -106,25 +105,6 @@ export function connectMcp(sendFn: SendFn, server: string): void {
 export function disconnectMcp(sendFn: SendFn, server: string): void {
 	if (!server) return;
 	sendFn({ type: "mcp_disconnect", server });
-}
-
-export function removeMcp(sendFn: SendFn, server: string): void {
-	if (!server) return;
-	sendFn({ type: "mcp_remove", server });
-}
-
-/**
- * Add or replace an MCP server (v2 PUT /api/experimental/mcp/{server}).
- * OpenCode connects it immediately; every client gets a refreshed list.
- */
-export function addMcp(
-	sendFn: SendFn,
-	server: string,
-	config: McpServerConfig,
-): void {
-	const name = server?.trim();
-	if (!name || !config) return;
-	sendFn({ type: "mcp_add", server: name, config });
 }
 
 export function clearMcpState(): void {

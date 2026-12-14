@@ -20,22 +20,6 @@ export {
 	handleSwitchAgent,
 } from "./agent.js";
 export {
-	handleApplyAgents,
-	handleDeleteAgent,
-	handleExportAgents,
-	handleImportAgents,
-	handleListAgentLibrary,
-	handleRemoveAppliedAgents,
-	handleSaveAgent,
-} from "./agent-library.js";
-export {
-	handleActivateCredential,
-	handleCreateCredential,
-	handleDeleteCredential,
-	handleListCredentials,
-	handleUpdateCredential,
-} from "./credential.js";
-export {
 	handleGetFileContent,
 	handleGetFileList,
 	handleGetFileTree,
@@ -47,44 +31,14 @@ export {
 	handleSetInboxDelivery,
 } from "./inbox.js";
 export {
-	handleInstanceAdd,
-	handleInstanceRemove,
-	handleInstanceRename,
-	handleInstanceStart,
-	handleInstanceStop,
-	handleInstanceUpdate,
-	handleProxyDetect,
-	handleScanNow,
-	handleSetProjectInstance,
-} from "./instance.js";
-export {
-	handleCheckPlugins,
-	handleIntegrationCancelCommand,
-	handleIntegrationCancelOAuth,
-	handleIntegrationCommandStatus,
-	handleIntegrationConnectCommand,
-	handleIntegrationConnectKey,
-	handleIntegrationConnectOAuth,
-	handleIntegrationOAuthComplete,
-	handleIntegrationOAuthStatus,
-	handleListIntegrations,
-	handleListPlugins,
-	handleUpdatePlugins,
-} from "./integration.js";
-export {
 	handleListMcp,
 	handleListMcpResources,
-	handleMcpAdd,
 	handleMcpConnect,
 	handleMcpDisconnect,
-	handleMcpRemove,
 } from "./mcp.js";
 export {
 	handleGetModels,
 	handleSetDefaultModel,
-	handleSetModelDefault,
-	handleSetSubagentModel,
-	handleSetVariantLock,
 	handleSwitchModel,
 	handleSwitchVariant,
 } from "./model.js";
@@ -99,7 +53,6 @@ export {
 	handleCancel,
 	handleInputSync,
 	handleMessage,
-	handleRewind,
 	handleRunCommand,
 } from "./prompt.js";
 export { handleGetReferences } from "./reference.js";
@@ -109,7 +62,6 @@ export {
 	handleForkSession,
 	handleListSessions,
 	handleLoadMoreHistory,
-	handleMoveSession,
 	handleNewSession,
 	handleRenameSession,
 	handleSearchSessions,
@@ -154,22 +106,6 @@ import {
 	handleSwitchAgent,
 } from "./agent.js";
 import {
-	handleApplyAgents,
-	handleDeleteAgent,
-	handleExportAgents,
-	handleImportAgents,
-	handleListAgentLibrary,
-	handleRemoveAppliedAgents,
-	handleSaveAgent,
-} from "./agent-library.js";
-import {
-	handleActivateCredential,
-	handleCreateCredential,
-	handleDeleteCredential,
-	handleListCredentials,
-	handleUpdateCredential,
-} from "./credential.js";
-import {
 	handleGetFileContent,
 	handleGetFileList,
 	handleGetFileTree,
@@ -181,48 +117,17 @@ import {
 	handleSetInboxDelivery,
 } from "./inbox.js";
 import {
-	handleInstanceAdd,
-	handleInstanceRemove,
-	handleInstanceRename,
-	handleInstanceStart,
-	handleInstanceStop,
-	handleInstanceUpdate,
-	handleProxyDetect,
-	handleScanNow,
-	handleSetProjectInstance,
-} from "./instance.js";
-import {
-	handleCheckPlugins,
-	handleIntegrationCancelCommand,
-	handleIntegrationCancelOAuth,
-	handleIntegrationCommandStatus,
-	handleIntegrationConnectCommand,
-	handleIntegrationConnectKey,
-	handleIntegrationConnectOAuth,
-	handleIntegrationOAuthComplete,
-	handleIntegrationOAuthStatus,
-	handleListIntegrations,
-	handleListPlugins,
-	handleUpdatePlugins,
-} from "./integration.js";
-import {
 	handleListMcp,
 	handleListMcpResources,
-	handleMcpAdd,
 	handleMcpConnect,
 	handleMcpDisconnect,
-	handleMcpRemove,
 } from "./mcp.js";
 import {
 	handleGetModels,
 	handleSetDefaultModel,
-	handleSetModelDefault,
-	handleSetSubagentModel,
-	handleSetVariantLock,
 	handleSwitchModel,
 	handleSwitchVariant,
 } from "./model.js";
-import { handleNodecode } from "./nodecode.js";
 import type { PayloadMap } from "./payloads.js";
 import {
 	handleAskUserResponse,
@@ -233,7 +138,6 @@ import {
 	handleCancel,
 	handleInputSync,
 	handleMessage,
-	handleRewind,
 	handleRunCommand,
 } from "./prompt.js";
 import { handleGetReferences } from "./reference.js";
@@ -244,7 +148,6 @@ import {
 	handleForkSession,
 	handleListSessions,
 	handleLoadMoreHistory,
-	handleMoveSession,
 	handleNewSession,
 	handleRenameSession,
 	handleSearchSessions,
@@ -300,7 +203,6 @@ export const MESSAGE_HANDLERS: Record<keyof PayloadMap, MessageHandler> = {
 	rename_session: handleRenameSession as MessageHandler,
 	fork_session: handleForkSession as MessageHandler,
 	summarize_session: handleSummarizeSession as MessageHandler,
-	move_session: handleMoveSession as MessageHandler,
 	list_sessions: handleListSessions as MessageHandler,
 	search_sessions: handleSearchSessions as MessageHandler,
 	load_more_history: handleLoadMoreHistory as MessageHandler,
@@ -308,19 +210,9 @@ export const MESSAGE_HANDLERS: Record<keyof PayloadMap, MessageHandler> = {
 	switch_agent: handleSwitchAgent as MessageHandler,
 	set_read_only: handleSetReadOnly as MessageHandler,
 	set_system_prompt: handleSetSystemPrompt as MessageHandler,
-	list_agent_library: handleListAgentLibrary as MessageHandler,
-	save_agent: handleSaveAgent as MessageHandler,
-	delete_agent: handleDeleteAgent as MessageHandler,
-	import_agents: handleImportAgents as MessageHandler,
-	export_agents: handleExportAgents as MessageHandler,
-	apply_agents: handleApplyAgents as MessageHandler,
-	remove_applied_agents: handleRemoveAppliedAgents as MessageHandler,
 	get_models: handleGetModels as MessageHandler,
 	switch_model: handleSwitchModel as MessageHandler,
 	set_default_model: handleSetDefaultModel as MessageHandler,
-	set_subagent_model: handleSetSubagentModel as MessageHandler,
-	set_model_default: handleSetModelDefault as MessageHandler,
-	set_variant_lock: handleSetVariantLock as MessageHandler,
 	switch_variant: handleSwitchVariant as MessageHandler,
 	get_commands: handleGetCommands as MessageHandler,
 	get_skills: handleGetSkills as MessageHandler,
@@ -351,42 +243,11 @@ export const MESSAGE_HANDLERS: Record<keyof PayloadMap, MessageHandler> = {
 	pty_resize: handlePtyResize as MessageHandler,
 	pty_close: handlePtyClose as MessageHandler,
 	cancel: handleCancel as MessageHandler,
-	rewind: handleRewind as MessageHandler,
 	input_sync: handleInputSync as MessageHandler,
-	instance_add: handleInstanceAdd as MessageHandler,
-	instance_remove: handleInstanceRemove as MessageHandler,
-	instance_start: handleInstanceStart as MessageHandler,
-	instance_stop: handleInstanceStop as MessageHandler,
-	instance_update: handleInstanceUpdate as MessageHandler,
-	instance_rename: handleInstanceRename as MessageHandler,
-	set_project_instance: handleSetProjectInstance as MessageHandler,
-	proxy_detect: handleProxyDetect as MessageHandler,
-	scan_now: handleScanNow as MessageHandler,
 	list_mcp: handleListMcp as MessageHandler,
 	list_mcp_resources: handleListMcpResources as MessageHandler,
-	mcp_add: handleMcpAdd as MessageHandler,
-	mcp_remove: handleMcpRemove as MessageHandler,
 	mcp_connect: handleMcpConnect as MessageHandler,
 	mcp_disconnect: handleMcpDisconnect as MessageHandler,
-	list_credentials: handleListCredentials as MessageHandler,
-	create_credential: handleCreateCredential as MessageHandler,
-	update_credential: handleUpdateCredential as MessageHandler,
-	delete_credential: handleDeleteCredential as MessageHandler,
-	activate_credential: handleActivateCredential as MessageHandler,
-	nodecode_setup: handleNodecode as MessageHandler,
-	list_integrations: handleListIntegrations as MessageHandler,
-	integration_connect_key: handleIntegrationConnectKey as MessageHandler,
-	integration_connect_oauth: handleIntegrationConnectOAuth as MessageHandler,
-	integration_oauth_status: handleIntegrationOAuthStatus as MessageHandler,
-	integration_oauth_complete: handleIntegrationOAuthComplete as MessageHandler,
-	integration_cancel_oauth: handleIntegrationCancelOAuth as MessageHandler,
-	integration_connect_command:
-		handleIntegrationConnectCommand as MessageHandler,
-	integration_command_status: handleIntegrationCommandStatus as MessageHandler,
-	integration_cancel_command: handleIntegrationCancelCommand as MessageHandler,
-	list_plugins: handleListPlugins as MessageHandler,
-	check_plugins: handleCheckPlugins as MessageHandler,
-	update_plugins: handleUpdatePlugins as MessageHandler,
 	get_references: handleGetReferences as MessageHandler,
 	get_server_info: handleGetServerInfo as MessageHandler,
 	reload_config: handleReloadConfig as MessageHandler,

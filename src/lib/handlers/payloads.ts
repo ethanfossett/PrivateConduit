@@ -1,6 +1,4 @@
 import type {
-	CredentialCreateInput,
-	McpServerConfig,
 	PermissionId,
 	PromptFileAttachment,
 	RequestId,
@@ -31,16 +29,12 @@ export interface PayloadMap {
 		delivery?: "steer" | "queue";
 		/** Explicit one-time override for server-side outbound secret scanning. */
 		allowSecretsOnce?: boolean;
+		/** Optional pending Private Research search ID to attach to this turn. */
+		researchId?: string;
+		/** Selected source indices (unique integers 0..4) from the pending research search. */
+		researchSourceIndices?: number[];
 	};
 	cancel: { sessionId?: string };
-	rewind: {
-		messageId?: string;
-		uuid?: string;
-		/** "both" | "conversation" | "files" (legacy clients). */
-		mode?: string;
-		/** v2 revert semantics: true reverts file changes too. */
-		files?: boolean;
-	};
 	input_sync: { text: string; sessionId?: string };
 	permission_response: {
 		requestId: PermissionId;
@@ -77,7 +71,6 @@ export interface PayloadMap {
 	rename_session: { sessionId: string; title: string };
 	fork_session: { sessionId: string; messageId?: string };
 	summarize_session: { sessionId: string };
-	move_session: { sessionId: string; directory: string };
 	list_sessions: Record<string, never>;
 	search_sessions: {
 		query: string;
@@ -97,31 +90,9 @@ export interface PayloadMap {
 		/** Explicit one-time override for server-side outbound secret scanning. */
 		allowSecretsOnce?: boolean;
 	};
-	list_agent_library: Record<string, never>;
-	save_agent: { name: string; definition: Record<string, unknown> };
-	delete_agent: { name: string };
-	import_agents: { bundle: unknown; overwrite?: boolean };
-	export_agents: Record<string, never>;
-	apply_agents: { names: string[] };
-	remove_applied_agents: { names: string[] };
 	get_models: Record<string, never>;
 	switch_model: { modelId: string; providerId: string; sessionId?: string };
 	set_default_model: { provider: string; model: string };
-	set_subagent_model: { provider: string; model: string; variant?: string };
-	set_model_default: {
-		provider: string;
-		model: string;
-		variant: string | null;
-		sessionId?: string;
-	};
-	set_variant_lock: {
-		provider: string;
-		model: string;
-		scope: "prime" | "subagent";
-		locked: boolean;
-		variant?: string;
-		sessionId?: string;
-	};
 	switch_variant: { variant: string; sessionId?: string };
 	get_commands: Record<string, never>;
 	list_inbox: { sessionId?: string };
@@ -155,76 +126,11 @@ export interface PayloadMap {
 	pty_input: { ptyId: string; data: string };
 	pty_resize: { ptyId: string; cols?: number; rows?: number };
 	pty_close: { ptyId: string };
-	instance_add: {
-		name: string;
-		url?: string;
-		managed?: boolean;
-		port?: number;
-		env?: Record<string, string>;
-	};
-	instance_remove: { instanceId: string };
-	instance_start: { instanceId: string };
-	instance_stop: { instanceId: string };
-	instance_update: {
-		instanceId: string;
-		name?: string;
-		port?: number;
-		env?: Record<string, string>;
-	};
-	set_project_instance: { slug: string; instanceId: string };
-	instance_rename: { instanceId: string; name: string };
-	proxy_detect: Record<string, never>;
-	scan_now: Record<string, never>;
 	// ── MCP servers ──────────────────────────────────────────────────────────
 	list_mcp: Record<string, never>;
 	list_mcp_resources: Record<string, never>;
-	mcp_add: { server: string; config: McpServerConfig };
-	mcp_remove: { server: string };
 	mcp_connect: { server: string };
 	mcp_disconnect: { server: string };
-	// ── Integration credentials ───────────────────────────────────────────────
-	list_credentials: Record<string, never>;
-	create_credential: CredentialCreateInput;
-	update_credential: { credentialId: string; label: string };
-	delete_credential: { credentialId: string };
-	activate_credential: { credentialId: string };
-	// ── Integrations (connect flows) ──────────────────────────────────────────
-	nodecode_setup: {
-		action: import("../nodecode.js").NodecodeAction;
-		requestId: string;
-		key?: string;
-	};
-	list_integrations: Record<string, never>;
-	integration_connect_key: {
-		integrationID: string;
-		key: string;
-		label?: string;
-		answer?: Record<string, unknown>;
-	};
-	integration_connect_oauth: {
-		integrationID: string;
-		methodID: string;
-		label?: string;
-		answer?: Record<string, unknown>;
-	};
-	integration_oauth_status: { integrationID: string; attemptID: string };
-	integration_oauth_complete: {
-		integrationID: string;
-		attemptID: string;
-		code?: string;
-	};
-	integration_cancel_oauth: { integrationID: string; attemptID: string };
-	integration_connect_command: {
-		integrationID: string;
-		methodID: string;
-		label?: string;
-	};
-	integration_command_status: { integrationID: string; attemptID: string };
-	integration_cancel_command: { integrationID: string; attemptID: string };
-	// ── Plugins ───────────────────────────────────────────────────────────────
-	list_plugins: Record<string, never>;
-	check_plugins: { target?: string };
-	update_plugins: { targets: string[] };
 	// ── Server-provided references ────────────────────────────────────────────
 	get_references: Record<string, never>;
 	// ── Server info / config ──────────────────────────────────────────────────

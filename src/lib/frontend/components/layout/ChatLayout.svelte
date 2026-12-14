@@ -57,9 +57,6 @@
 	import { requestFileTree, clearFileTreeState } from "../../stores/file-tree.svelte.js";
 	import { clearReferenceState, requestReferences } from "../../stores/reference.svelte.js";
 	import { clearMcpState } from "../../stores/mcp.svelte.js";
-	import { clearPluginState } from "../../stores/plugin.svelte.js";
-	import { clearIntegrationState } from "../../stores/integration.svelte.js";
-	import { clearCredentialState } from "../../stores/credentials.svelte.js";
 	import { clearServerInfoState } from "../../stores/server-info.svelte.js";
 	import { clearInboxState } from "../../stores/inbox.svelte.js";
 	import { featureFlags, initFeatureFlags, toggleFeature } from "../../stores/feature-flags.svelte.js";
@@ -88,10 +85,6 @@
 		visible: boolean;
 		onClose?: () => void;
 	}> | null>(null);
-	let QrModalComp = $state.raw<Component<{
-		visible: boolean;
-		onClose?: () => void;
-	}> | null>(null);
 
 	// ─── Layout classes ────────────────────────────────────────────────────────
 
@@ -103,7 +96,6 @@
 
 	// ─── Local state ──────────────────────────────────────────────────────────
 
-	let qrVisible = $state(false);
 	let systemPromptVisible = $state(false);
 	let settingsVisible = $state(false);
 	let settingsInitialTab = $state("notifications");
@@ -145,13 +137,6 @@
 		if (featureFlags.debug && !DebugPanelComp) {
 			void import("../debug/DebugPanel.svelte").then((m) => {
 				DebugPanelComp = m.default;
-			});
-		}
-	});
-	$effect(() => {
-		if (qrVisible && !QrModalComp) {
-			void import("../overlays/QrModal.svelte").then((m) => {
-				QrModalComp = m.default;
 			});
 		}
 	});
@@ -408,12 +393,6 @@
 
 	const todoItems = $derived(todoState.items);
 
-	// ─── Handlers ──────────────────────────────────────────────────────────────
-
-	function handleQrClose() {
-		qrVisible = false;
-	}
-
 	// ─── Lifecycle: WebSocket connection ───────────────────────────────────────
 
 	$effect(() => {
@@ -431,11 +410,8 @@
 			clearTodoState();
 			clearFileTreeState();
 			clearReferenceState();
-			// Reset all 6 auxiliary project stores on project switch (H17)
+			// Reset auxiliary project stores on project switch (H17)
 			clearMcpState();
-			clearPluginState();
-			clearIntegrationState();
-			clearCredentialState();
 			clearServerInfoState();
 			clearInboxState();
 			resetProjectUI();
@@ -535,16 +511,6 @@
 		return observeVisualViewportHeight((next) => {
 			vvHeight = next;
 		});
-	});
-
-	// ─── QR modal event bridge (Header dispatches "qr:show") ─────────────────
-
-	$effect(() => {
-		function onQrShow() {
-			qrVisible = true;
-		}
-		window.addEventListener("qr:show", onQrShow);
-		return () => window.removeEventListener("qr:show", onQrShow);
 	});
 
 	// ─── Settings panel event bridge (Header dispatches "settings:open") ──────
@@ -755,9 +721,6 @@
 
 <!-- Global overlays (NotificationStack is mounted once in App.svelte) -->
 <ImageLightbox />
-{#if QrModalComp}
-	<QrModalComp visible={qrVisible} onClose={handleQrClose} />
-{/if}
 <SystemPromptModal
 	visible={systemPromptVisible}
 	onClose={() => (systemPromptVisible = false)}

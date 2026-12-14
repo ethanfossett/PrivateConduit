@@ -19,7 +19,6 @@
 	// ─── State ──────────────────────────────────────────────────────────────────
 
 	let variantDropdownOpen = $state(false);
-	let lockMenu = $state<null | "prime" | "subagent">(null);
 	let triggerEl: HTMLButtonElement | undefined = $state();
 	let dropdownPos = $state({ left: 12, bottom: 12 });
 
@@ -75,44 +74,6 @@
 		discoveryState.currentVariant = next;
 	}
 
-	/** Lock or unlock a scope at an explicit strength ("" = unlock). */
-	function chooseLock(
-		scope: "prime" | "subagent",
-		variant: string,
-		e: MouseEvent,
-	) {
-		e.stopPropagation();
-		if (!discoveryState.currentModelId || !discoveryState.currentProviderId) return;
-		wsSend({
-			type: "set_variant_lock",
-			provider: discoveryState.currentProviderId,
-			model: discoveryState.currentModelId,
-			scope,
-			locked: variant !== "",
-			variant,
-			...(scope === "prime" && sessionState.currentId
-				? { sessionId: sessionState.currentId }
-				: {}),
-		});
-		lockMenu = null;
-	}
-
-	/** Set/clear the model-level default strength (used for new chats). */
-	function setModelDefault(variant: string | null, e: MouseEvent) {
-		e.stopPropagation();
-		if (!discoveryState.currentModelId || !discoveryState.currentProviderId) return;
-		wsSend({
-			type: "set_model_default",
-			provider: discoveryState.currentProviderId,
-			model: discoveryState.currentModelId,
-			variant,
-			...(sessionState.currentId ? { sessionId: sessionState.currentId } : {}),
-		});
-		lockMenu = null;
-	}
-
-	/** Cycle the main variant (or lock menus are handled separately). */
-
 	function handleKeydown(e: KeyboardEvent) {
 		if (e.key === "Escape" && variantDropdownOpen) {
 			variantDropdownOpen = false;
@@ -157,14 +118,11 @@
 		<button
 			bind:this={triggerEl}
 			data-testid="variant-badge"
-			class="inline-flex items-center gap-1 h-6 px-2 ml-0.5 border border-border bg-bg-alt text-text-muted text-xs font-medium cursor-pointer whitespace-nowrap rounded-full transition-colors duration-100 hover:bg-bg hover:text-text-secondary font-brand"
-			title="Thinking level ({variantLabel}) — Ctrl+T to cycle{discoveryState.lockedPrimeVariant ? ' (locked)' : ''}"
+			class="inline-flex items-center gap-1 h-6 max-md:min-h-[44px] px-2 ml-0.5 border border-border bg-bg-alt text-text-muted text-xs font-medium cursor-pointer whitespace-nowrap rounded-full transition-colors duration-100 hover:bg-bg hover:text-text-secondary font-brand"
+			title="Thinking level ({variantLabel}) — Ctrl+T to cycle"
 			onclick={toggleVariantDropdown}
 		>
 			{variantLabel}
-			{#if discoveryState.lockedPrimeVariant}
-				<Icon name="lock" size={8} class="shrink-0 opacity-70" />
-			{/if}
 			<Icon name="chevron-down" size={8} class="shrink-0 opacity-50" />
 		</button>
 
@@ -178,7 +136,7 @@
 				<!-- Default option (clears variant) -->
 				<button
 					data-testid="variant-option-default"
-					class="flex items-center gap-2 w-full py-1.5 px-3 border-none bg-transparent text-text text-base text-left cursor-pointer transition-colors duration-100 hover:bg-bg {currentVariant === '' ? 'text-accent' : ''}"
+					class="flex items-center gap-2 w-full min-h-[44px] md:min-h-0 py-1.5 px-3 border-none bg-transparent text-text text-base text-left cursor-pointer transition-colors duration-100 hover:bg-bg {currentVariant === '' ? 'text-accent' : ''}"
 					onclick={(e) => selectVariant("", e)}
 				>
 					{#if currentVariant === ""}
@@ -193,7 +151,7 @@
 				{#each variants as v (v)}
 					<button
 						data-testid="variant-option-{v}"
-						class="flex items-center gap-2 w-full py-1.5 px-3 border-none bg-transparent text-text text-base text-left cursor-pointer transition-colors duration-100 hover:bg-bg {currentVariant === v ? 'text-accent' : ''}"
+						class="flex items-center gap-2 w-full min-h-[44px] md:min-h-0 py-1.5 px-3 border-none bg-transparent text-text text-base text-left cursor-pointer transition-colors duration-100 hover:bg-bg {currentVariant === v ? 'text-accent' : ''}"
 						onclick={(e) => selectVariant(v, e)}
 					>
 						{#if currentVariant === v}
@@ -205,74 +163,10 @@
 					</button>
 				{/each}
 
-				<!-- Footer: shortcut hint + independent prime/sub strength locks -->
-				<div class="border-t border-border mt-1 pt-1 px-2 pb-1 text-xs text-text-dimmer">
-					<div class="flex items-center justify-between gap-1">
-						<span>Ctrl+T</span>
-						<span class="flex items-center gap-1">
-							<button
-								data-testid="lock-prime"
-								class="inline-flex items-center gap-0.5 px-1 py-0.5 border-none bg-transparent cursor-pointer rounded transition-colors duration-100 hover:bg-bg {discoveryState.lockedPrimeVariant ? 'text-accent' : 'text-text-dimmer'}"
-								title="Set the prime strength lock for this model"
-								onclick={(e) => {
-									e.stopPropagation();
-									lockMenu = lockMenu === "prime" ? null : "prime";
-								}}
-							>
-								<Icon name={discoveryState.lockedPrimeVariant ? "lock" : "lock-open"} size={11} />
-								prime{discoveryState.lockedPrimeVariant ? `:${discoveryState.lockedPrimeVariant}` : ""}
-							</button>
-							<button
-								data-testid="lock-subagent"
-								class="inline-flex items-center gap-0.5 px-1 py-0.5 border-none bg-transparent cursor-pointer rounded transition-colors duration-100 hover:bg-bg {discoveryState.lockedSubagentVariant ? 'text-accent' : 'text-text-dimmer'}"
-								title="Set the subagent strength lock (applies to all chats in this project)"
-								onclick={(e) => {
-									e.stopPropagation();
-									lockMenu = lockMenu === "subagent" ? null : "subagent";
-								}}
-							>
-								<Icon name={discoveryState.lockedSubagentVariant ? "lock" : "lock-open"} size={11} />
-								sub{discoveryState.lockedSubagentVariant ? `:${discoveryState.lockedSubagentVariant}` : ""}
-							</button>
-						</span>
-					</div>
-					{#if lockMenu}
-						<div class="mt-1 flex flex-wrap items-center gap-1" data-testid="lock-menu-{lockMenu}">
-							<button
-								class="px-1.5 py-0.5 border border-border bg-bg-alt text-text-muted rounded cursor-pointer hover:text-text transition-colors duration-100"
-								onclick={(e) => chooseLock(lockMenu ?? "prime", "", e)}
-							>
-								unlock
-							</button>
-							{#each variants as v (v)}
-								<button
-									class="px-1.5 py-0.5 border border-border bg-bg-alt text-text-muted rounded cursor-pointer hover:text-text transition-colors duration-100 {(lockMenu === "prime" ? discoveryState.lockedPrimeVariant : discoveryState.lockedSubagentVariant) === v ? "text-accent" : ""}"
-									onclick={(e) => chooseLock(lockMenu ?? "prime", v, e)}
-								>
-									{v}
-								</button>
-							{/each}
-						</div>
-						<div class="mt-1 flex flex-wrap items-center gap-1 border-t border-border pt-1">
-							<span>model default: {discoveryState.modelDefaultVariant ?? "none"}</span>
-							<button
-								class="px-1.5 py-0.5 border border-border bg-bg-alt text-text-muted rounded cursor-pointer hover:text-text transition-colors duration-100"
-								title="Use the currently selected strength for new chats on this model"
-								onclick={(e) => setModelDefault(discoveryState.currentVariant || null, e)}
-							>
-								save current
-							</button>
-							{#if discoveryState.modelDefaultVariant}
-								<button
-									class="px-1.5 py-0.5 border border-border bg-bg-alt text-text-muted rounded cursor-pointer hover:text-text transition-colors duration-100"
-									title="Clear the model default strength"
-									onclick={(e) => setModelDefault(null, e)}
-								>
-									clear
-								</button>
-							{/if}
-						</div>
-					{/if}
+				<!-- Footer: keyboard shortcut hint -->
+				<div class="hidden md:flex items-center justify-between border-t border-border mt-1 pt-1 px-3 pb-1 text-xs text-text-dimmer">
+					<span>Cycle level</span>
+					<span>Ctrl+T</span>
 				</div>
 			</div>
 		{/if}

@@ -18,7 +18,6 @@
 		oncopyresume,
 		onfork,
 		oncompact,
-		onmove,
 		onclose,
 	}: {
 		session: SessionInfo;
@@ -28,7 +27,6 @@
 		oncopyresume: (id: string) => void;
 		onfork: (id: string) => void;
 		oncompact: (id: string) => void;
-		onmove: (id: string) => void;
 		onclose: () => void;
 	} = $props();
 
@@ -138,22 +136,9 @@
 			<span>Compact</span>
 		</button>
 
-		<!-- Move to directory -->
+		<!-- Copy resume command (desktop CLI only) -->
 		<button
-		class="session-ctx-item flex items-center gap-2 w-full py-2 px-3 border-none bg-transparent text-text-secondary text-base font-mono cursor-pointer text-left transition-colors duration-100 hover:bg-[rgba(var(--overlay-rgb),0.04)] hover:text-text"
-		onclick={(e) => {
-				e.stopPropagation();
-				onmove(session.id);
-				onclose();
-			}}
-		>
-			<Icon name="folder" size={14} />
-			<span>Move to…</span>
-		</button>
-
-		<!-- Copy resume command -->
-		<button
-		class="session-ctx-item flex items-center gap-2 w-full py-2 px-3 border-none bg-transparent text-text-secondary text-base font-mono cursor-pointer text-left transition-colors duration-100 hover:bg-[rgba(var(--overlay-rgb),0.04)] hover:text-text"
+		class="session-ctx-item hidden md:flex items-center gap-2 w-full py-2 px-3 border-none bg-transparent text-text-secondary text-base font-mono cursor-pointer text-left transition-colors duration-100 hover:bg-[rgba(var(--overlay-rgb),0.04)] hover:text-text"
 		onclick={handleCopyResume}
 		>
 			<Icon name="copy" size={14} />

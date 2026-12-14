@@ -53,12 +53,6 @@ describe("validatePayload", () => {
 		).toMatch(/answers/);
 	});
 
-	it("validates apply_agents names array", () => {
-		expect(validatePayload("apply_agents", { names: ["a", "b"] })).toBeNull();
-		expect(validatePayload("apply_agents", { names: "a" })).toMatch(/names/);
-		expect(validatePayload("apply_agents", { names: [1] })).toMatch(/names/);
-	});
-
 	it("enforces the inbox delivery enum", () => {
 		expect(
 			validatePayload("set_inbox_delivery", {
@@ -82,38 +76,8 @@ describe("validatePayload", () => {
 	it("validates MCP server payloads", () => {
 		expect(validatePayload("mcp_connect", { server: "github" })).toBeNull();
 		expect(validatePayload("mcp_connect", {})).toMatch(/server/);
-		expect(
-			validatePayload("mcp_add", {
-				server: "github",
-				config: { type: "remote", url: "https://x" },
-			}),
-		).toBeNull();
-		expect(validatePayload("mcp_add", { server: "github" })).toMatch(/config/);
-	});
-
-	it("validates credential payloads", () => {
-		expect(
-			validatePayload("create_credential", {
-				integrationID: "anthropic",
-				value: { type: "key", key: "sk-1" },
-			}),
-		).toBeNull();
-		expect(
-			validatePayload("create_credential", { integrationID: "anthropic" }),
-		).toMatch(/value/);
-		expect(
-			validatePayload("update_credential", {
-				credentialId: "cred-1",
-				label: "Work",
-			}),
-		).toBeNull();
-		expect(
-			validatePayload("update_credential", { credentialId: "cred-1" }),
-		).toMatch(/label/);
-		expect(
-			validatePayload("activate_credential", { credentialId: "cred-1" }),
-		).toBeNull();
-		expect(validatePayload("delete_credential", {})).toMatch(/credentialId/);
+		expect(validatePayload("mcp_disconnect", { server: "github" })).toBeNull();
+		expect(validatePayload("mcp_disconnect", {})).toMatch(/server/);
 	});
 
 	it("passes through handlers without a guard", () => {
@@ -149,94 +113,35 @@ describe("validatePayload", () => {
 		).toMatch(/name/);
 	});
 
-	it("validates integration connect payloads", () => {
+	it("validates message Private Research fields", () => {
 		expect(
-			validatePayload("integration_connect_key", {
-				integrationID: "anthropic",
-				key: "sk-1",
+			validatePayload("message", {
+				text: "hi",
+				researchId: "res_123",
+				researchSourceIndices: [0, 1, 4],
 			}),
 		).toBeNull();
-		expect(
-			validatePayload("integration_connect_key", {
-				integrationID: "anthropic",
-			}),
-		).toMatch(/key/);
-		expect(
-			validatePayload("integration_connect_oauth", {
-				integrationID: "anthropic",
-				methodID: "claude-pro",
-			}),
-		).toBeNull();
-		expect(
-			validatePayload("integration_connect_oauth", {
-				integrationID: "anthropic",
-			}),
-		).toMatch(/methodID/);
-		expect(
-			validatePayload("integration_connect_oauth", {
-				integrationID: "anthropic",
-				methodID: "m",
-				answer: "nope",
-			}),
-		).toMatch(/answer/);
-		expect(
-			validatePayload("integration_oauth_status", {
-				integrationID: "a",
-				attemptID: "att-1",
-			}),
-		).toBeNull();
-		expect(
-			validatePayload("integration_oauth_status", { integrationID: "a" }),
-		).toMatch(/attemptID/);
-		expect(
-			validatePayload("integration_oauth_complete", {
-				integrationID: "a",
-				attemptID: "att-1",
-				code: "123",
-			}),
-		).toBeNull();
-		expect(
-			validatePayload("integration_oauth_complete", {
-				integrationID: "a",
-				attemptID: "att-1",
-				code: 123,
-			}),
-		).toMatch(/code/);
-		expect(
-			validatePayload("integration_cancel_oauth", {
-				integrationID: "a",
-				attemptID: "att-1",
-			}),
-		).toBeNull();
-		expect(
-			validatePayload("integration_connect_command", {
-				integrationID: "a",
-				methodID: "cli",
-			}),
-		).toBeNull();
-		expect(
-			validatePayload("integration_command_status", {
-				integrationID: "a",
-				attemptID: "att-1",
-			}),
-		).toBeNull();
-		expect(
-			validatePayload("integration_cancel_command", { attemptID: "att-1" }),
-		).toMatch(/integrationID/);
-	});
-
-	it("validates plugin payloads", () => {
-		expect(validatePayload("list_plugins", {})).toBeNull();
-		expect(validatePayload("check_plugins", {})).toBeNull();
-		expect(validatePayload("check_plugins", { target: "x" })).toBeNull();
-		expect(validatePayload("check_plugins", { target: 1 })).toMatch(/target/);
-		expect(validatePayload("update_plugins", { targets: ["a"] })).toBeNull();
-		expect(validatePayload("update_plugins", { targets: [] })).toMatch(
-			/targets/,
+		expect(validatePayload("message", { text: "hi", researchId: "" })).toMatch(
+			/researchId/,
 		);
-		expect(validatePayload("update_plugins", { targets: "a" })).toMatch(
-			/targets/,
-		);
+		expect(
+			validatePayload("message", {
+				text: "hi",
+				researchSourceIndices: [0, 0],
+			}),
+		).toMatch(/duplicate/);
+		expect(
+			validatePayload("message", {
+				text: "hi",
+				researchSourceIndices: [5],
+			}),
+		).toMatch(/researchSourceIndices/);
+		expect(
+			validatePayload("message", {
+				text: "hi",
+				researchSourceIndices: [1.5],
+			}),
+		).toMatch(/researchSourceIndices/);
 	});
 
 	it("tolerates extra unknown fields", () => {

@@ -76,10 +76,9 @@ describe("bridges/client-init v2", () => {
 		);
 	});
 
-	it("delivers model_info, variant_info, and variant_lock_info with prime/subagent locks", async () => {
+	it("delivers model_info and variant_info from persisted session/default settings", async () => {
 		vi.mocked(loadRelaySettings).mockReturnValue({
-			lockedPrimeVariants: { "ses-1": "high" },
-			lockedSubagentVariants: { "anthropic/claude-sonnet": "low" },
+			sessionVariants: { "ses-1": "high" },
 			defaultVariants: { "anthropic/claude-sonnet": "medium" },
 		});
 		const deps = createMockClientInitDeps({ configDir: "/tmp/relay-cfg" });
@@ -124,16 +123,6 @@ describe("bridges/client-init v2", () => {
 			variant: "high",
 			variants: ["low", "medium", "high"],
 			sessionId: "ses-1",
-			locked: true,
-		});
-		expect(msgs).toContainEqual({
-			type: "variant_lock_info",
-			provider: "anthropic",
-			model: "claude-sonnet",
-			sessionId: "ses-1",
-			prime: "high",
-			subagent: "low",
-			modelDefault: "medium",
 		});
 	});
 

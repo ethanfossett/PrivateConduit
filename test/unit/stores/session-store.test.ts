@@ -19,7 +19,6 @@ import {
 	setCurrentSession,
 	setSearchQuery,
 } from "../../../src/lib/frontend/stores/session.svelte.js";
-import { uiState } from "../../../src/lib/frontend/stores/ui.svelte.js";
 import type {
 	RelayMessage,
 	SessionInfo,
@@ -301,45 +300,66 @@ describe("handleSessionForked (ticket 5.3)", () => {
 	});
 });
 
-// ─── getFilteredSessions — subagent toggle ──────────────────────────────────
+// ─── getFilteredSessions — user forks visible, Task subagents hidden ────────
 
-describe("getFilteredSessions — hideSubagentSessions toggle", () => {
-	beforeEach(() => {
-		uiState.hideSubagentSessions = true; // reset to default
-	});
+describe("getFilteredSessions — user forks vs ephemeral subagents", () => {
+	it("keeps top-level and user-forked sessions visible while hiding ephemeral Task subagents", () => {
+		handleSessionList({
+			type: "session_list",
+			roots: false,
+			sessions: [
+				makeSession({ id: "root", title: "Root", updatedAt: 1000 }),
+				makeSession({
+					id: "fork-msg",
+					title: "User Fork (msg)",
+					parentID: "root",
+					forkMessageId: "msg_1",
+					updatedAt: 2000,
+				}),
+				makeSession({
+					id: "fork-ts",
+					title: "User Fork (ts)",
+					parentID: "root",
+					forkPointTimestamp: 1500,
+					updatedAt: 2500,
+				}),
+				makeSession({
+					id: "task-sub",
+					title: "Ephemeral Subagent",
+					parentID: "root",
+					updatedAt: 3000,
+				}),
+			],
+		});
 
-	it("excludes subagent sessions when hideSubagentSessions is true", () => {
-		sessionState.rootSessions = [
-			makeSession({ id: "a", title: "Parent", updatedAt: 1000 }),
-		];
-		uiState.hideSubagentSessions = true;
-		expect(getFilteredSessions().map((s) => s.id)).toEqual(["a"]);
-	});
-
-	it("includes subagent sessions when hideSubagentSessions is false", () => {
-		sessionState.allSessions = [
-			makeSession({ id: "a", title: "Parent", updatedAt: 1000 }),
-			makeSession({ id: "b", title: "Child", parentID: "a", updatedAt: 2000 }),
-		];
-		uiState.hideSubagentSessions = false;
 		const ids = getFilteredSessions().map((s) => s.id);
-		expect(ids).toContain("a");
-		expect(ids).toContain("b");
+		expect(ids).toEqual(["root", "fork-msg", "fork-ts"]);
+		expect(sessionState.allSessions.map((s) => s.id)).toContain("task-sub");
 	});
 
-	it("still applies search filter when subagents are visible", () => {
-		sessionState.allSessions = [
-			makeSession({ id: "a", title: "Parent Session", updatedAt: 1000 }),
-			makeSession({
-				id: "b",
-				title: "Child Session",
-				parentID: "a",
-				updatedAt: 2000,
-			}),
-		];
-		uiState.hideSubagentSessions = false;
-		sessionState.searchQuery = "child";
-		expect(getFilteredSessions().map((s) => s.id)).toEqual(["b"]);
+	it("still applies search filter across top-level and user-forked sessions", () => {
+		handleSessionList({
+			type: "session_list",
+			roots: false,
+			sessions: [
+				makeSession({ id: "a", title: "Parent Session", updatedAt: 1000 }),
+				makeSession({
+					id: "f",
+					title: "Forked Experiment",
+					parentID: "a",
+					forkMessageId: "msg_2",
+					updatedAt: 2000,
+				}),
+				makeSession({
+					id: "b",
+					title: "Subagent Experiment",
+					parentID: "a",
+					updatedAt: 3000,
+				}),
+			],
+		});
+		sessionState.searchQuery = "experiment";
+		expect(getFilteredSessions().map((s) => s.id)).toEqual(["f"]);
 	});
 });
 

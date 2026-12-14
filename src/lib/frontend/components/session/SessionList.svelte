@@ -20,10 +20,9 @@
 	} from "../../stores/session.svelte.js";
 	import { getSessionHref } from "../../stores/router.svelte.js";
 	import { wsSend } from "../../stores/ws.svelte.js";
-	import { closeMobileSidebar, confirm, toggleHideSubagentSessions, uiState } from "../../stores/ui.svelte.js";
+	import { closeMobileSidebar, confirm } from "../../stores/ui.svelte.js";
 	import SessionItem from "./SessionItem.svelte";
 	import SessionContextMenu from "./SessionContextMenu.svelte";
-	import DirectoryAutocomplete from "../project/DirectoryAutocomplete.svelte";
 	import Icon from "../shared/Icon.svelte";
 	import BlockGrid from "../shared/BlockGrid.svelte";
 
@@ -45,10 +44,6 @@
 	// Cleanup mode state
 	let cleanupMode = $state(false);
 	let selectedForDeletion = $state<Set<string>>(new Set());
-
-	// Inline move session modal state
-	let moveModalSessionId = $state<string | null>(null);
-	let moveDirectory = $state("");
 
 	// ─── Derived ────────────────────────────────────────────────────────────────
 
@@ -99,19 +94,6 @@
 		}
 	});
 
-	// Re-send search when subagent toggle changes during active search
-	$effect(() => {
-		const _hide = uiState.hideSubagentSessions; // track dependency
-		if (localSearchValue.trim()) {
-			if (debounceTimer !== undefined) clearTimeout(debounceTimer);
-			wsSend({
-				type: "search_sessions",
-				query: localSearchValue,
-				...(_hide && { roots: true }),
-			});
-		}
-	});
-
 	// ─── Handlers ───────────────────────────────────────────────────────────────
 
 	function handleNewSession() {
@@ -147,7 +129,6 @@
 				wsSend({
 					type: "search_sessions",
 					query: localSearchValue,
-					...(uiState.hideSubagentSessions && { roots: true }),
 				});
 			}, 300);
 		}
@@ -211,41 +192,6 @@
 	function handleCtxCompact(id: string) {
 		wsSend({ type: "summarize_session", sessionId: id });
 	}
-
-	function handleCtxMove(id: string) {
-		moveModalSessionId = id;
-		moveDirectory = "";
-	}
-
-	function closeMoveModal() {
-		moveModalSessionId = null;
-		moveDirectory = "";
-	}
-
-	function submitMoveSession(e?: Event) {
-		e?.preventDefault();
-		const id = moveModalSessionId;
-		const directory = moveDirectory.trim();
-		if (!id || !directory) return;
-		wsSend({
-			type: "move_session",
-			sessionId: id,
-			directory,
-		});
-		closeMoveModal();
-	}
-
-	$effect(() => {
-		if (!moveModalSessionId) return;
-		const onKeyDown = (e: KeyboardEvent) => {
-			if (e.key === "Escape") {
-				e.preventDefault();
-				closeMoveModal();
-			}
-		};
-		document.addEventListener("keydown", onKeyDown);
-		return () => document.removeEventListener("keydown", onKeyDown);
-	});
 
 	function resetCleanupMode() {
 		cleanupMode = false;
@@ -371,15 +317,6 @@
 					onclick={handleToggleSearch}
 					>
 						<Icon name="search" size={14} />
-					</button>
-				<button
-					type="button"
-					data-testid="subagent-toggle"
-					title={uiState.hideSubagentSessions ? "Show subagent sessions" : "Hide subagent sessions"}
-					class="flex items-center justify-center w-6 h-6 border-none rounded-md bg-transparent cursor-pointer transition-[background,color] duration-100 p-0 hover:bg-[rgba(var(--overlay-rgb),0.04)] hover:text-text {uiState.hideSubagentSessions ? 'text-text-dimmer' : 'text-accent'}"
-					onclick={toggleHideSubagentSessions}
-					>
-						<Icon name="git-fork" size={14} />
 					</button>
 					<button
 						type="button"
@@ -514,55 +451,6 @@
 		oncopyresume={handleCtxCopyResume}
 		onfork={handleCtxFork}
 		oncompact={handleCtxCompact}
-		onmove={handleCtxMove}
 		onclose={handleCloseContextMenu}
 	/>
-{/if}
-
-{#if moveModalSessionId}
-	<!-- svelte-ignore a11y_click_events_have_key_events -->
-	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<div
-		class="fixed inset-0 z-[500] flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
-		onclick={closeMoveModal}
-	>
-		<div
-			role="dialog"
-			aria-modal="true"
-			aria-labelledby="move-session-dialog-title"
-			tabindex="-1"
-			class="w-full max-w-[420px] rounded-xl border border-border bg-bg-surface p-4 shadow-xl font-brand"
-			onclick={(e) => e.stopPropagation()}
-		>
-			<h2 id="move-session-dialog-title" class="text-sm font-semibold text-text mb-1">
-				Move session
-			</h2>
-			<p class="text-xs text-text-muted mb-3">
-				Choose a directory (absolute or relative path) to move this session to.
-			</p>
-			<form onsubmit={submitMoveSession} class="space-y-3">
-				<DirectoryAutocomplete
-					bind:value={moveDirectory}
-					placeholder="/path/to/directory"
-					onsubmit={submitMoveSession}
-				/>
-				<div class="flex items-center justify-end gap-2">
-					<button
-						type="button"
-						class="min-h-[44px] md:min-h-[34px] rounded-lg border border-border bg-transparent px-3.5 py-1.5 text-xs font-medium text-text-muted cursor-pointer hover:bg-bg-alt hover:text-text transition-colors"
-						onclick={closeMoveModal}
-					>
-						Cancel
-					</button>
-					<button
-						type="submit"
-						disabled={!moveDirectory.trim()}
-						class="min-h-[44px] md:min-h-[34px] rounded-lg border-none bg-accent px-3.5 py-1.5 text-xs font-medium text-bg cursor-pointer hover:opacity-90 disabled:opacity-40 disabled:cursor-default transition-opacity"
-					>
-						Move
-					</button>
-				</div>
-			</form>
-		</div>
-	</div>
 {/if}

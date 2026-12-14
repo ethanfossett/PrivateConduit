@@ -12,6 +12,8 @@ import type { PayloadMap } from "./payloads.js";
 
 const MAX_DATA_URI_LENGTH = 20 * 1024 * 1024;
 const MAX_PERSIST_PATTERN_LENGTH = 512;
+const MAX_RESEARCH_ID_LENGTH = 128;
+const MAX_RESEARCH_SOURCE_INDEX = 4;
 const MIN_PTY_DIM = 1;
 const MAX_PTY_DIM = 500;
 const TRAVERSAL_SEGMENT_RE =
@@ -101,10 +103,34 @@ function requireNumber(payload: Payload, key: string): string | null {
 	return null;
 }
 
-function requireStringArray(payload: Payload, key: string): string | null {
+/** Optional array of unique integer source indices in 0..4 for Private Research. */
+function optionalResearchSourceIndices(
+	payload: Payload,
+	key: string,
+): string | null {
 	const v = payload[key];
-	if (!Array.isArray(v) || !v.every(isString))
-		return `"${key}" must be an array of strings`;
+	if (v === undefined) return null;
+	if (!Array.isArray(v)) {
+		return `"${key}" must be an array of unique integers between 0 and ${MAX_RESEARCH_SOURCE_INDEX}`;
+	}
+	if (v.length > MAX_RESEARCH_SOURCE_INDEX + 1) {
+		return `"${key}" must contain at most ${MAX_RESEARCH_SOURCE_INDEX + 1} indices`;
+	}
+	const seen = new Set<number>();
+	for (const item of v) {
+		if (
+			!isNumber(item) ||
+			!Number.isInteger(item) ||
+			item < 0 ||
+			item > MAX_RESEARCH_SOURCE_INDEX
+		) {
+			return `"${key}" entries must be integers between 0 and ${MAX_RESEARCH_SOURCE_INDEX}`;
+		}
+		if (seen.has(item)) {
+			return `"${key}" must not contain duplicate indices`;
+		}
+		seen.add(item);
+	}
 	return null;
 }
 
@@ -158,13 +184,6 @@ function optionalFileAttachments(payload: Payload, key: string): string | null {
 			return `"${key}" entry "uri" must start with "data:" or "file:"`;
 		}
 	}
-	return null;
-}
-
-/** Optional plain object (used for form answers). */
-function optionalObject(payload: Payload, key: string): string | null {
-	const v = payload[key];
-	if (v !== undefined && !isObject(v)) return `"${key}" must be an object`;
 	return null;
 }
 
@@ -226,6 +245,9 @@ const VALIDATORS: Partial<Record<keyof PayloadMap | "set_log_level", Guard>> = {
 			(q) => optionalValidSessionId(q, "sessionId"),
 			(q) => optionalFileAttachments(q, "files"),
 			(q) => optionalBoolean(q, "allowSecretsOnce"),
+			(q) =>
+				optionalBoundedNonEmptyString(q, "researchId", MAX_RESEARCH_ID_LENGTH),
+			(q) => optionalResearchSourceIndices(q, "researchSourceIndices"),
 		),
 	run_command: (p) =>
 		first(
@@ -280,12 +302,6 @@ const VALIDATORS: Partial<Record<keyof PayloadMap | "set_log_level", Guard>> = {
 			(q) => optionalValidSessionId(q, "sessionId"),
 			(q) => optionalString(q, "messageId"),
 		),
-	move_session: (p) =>
-		first(
-			p,
-			(q) => requireValidSessionId(q, "sessionId"),
-			(q) => requireStringNoNul(q, "directory"),
-		),
 	list_sessions: () => null,
 	search_sessions: (p) => requireString(p, "query"),
 	load_more_history: (p) =>
@@ -317,27 +333,6 @@ const VALIDATORS: Partial<Record<keyof PayloadMap | "set_log_level", Guard>> = {
 			(q) => optionalValidSessionId(q, "sessionId"),
 			(q) => optionalBoolean(q, "allowSecretsOnce"),
 		),
-	list_agent_library: () => null,
-	save_agent: (p) =>
-		first(
-			p,
-			(q) => requireString(q, "name"),
-			(q) =>
-				isObject(q["definition"]) ? null : '"definition" must be an object',
-		),
-	delete_agent: (p) => requireString(p, "name"),
-	import_agents: (p) =>
-		first(
-			p,
-			(q) => (q["bundle"] !== undefined ? null : '"bundle" is required'),
-			(q) =>
-				q["overwrite"] === undefined || typeof q["overwrite"] === "boolean"
-					? null
-					: '"overwrite" must be a boolean',
-		),
-	export_agents: () => null,
-	apply_agents: (p) => requireStringArray(p, "names"),
-	remove_applied_agents: (p) => requireStringArray(p, "names"),
 	get_models: () => null,
 	switch_model: (p) =>
 		first(
@@ -351,33 +346,6 @@ const VALIDATORS: Partial<Record<keyof PayloadMap | "set_log_level", Guard>> = {
 			p,
 			(q) => requireString(q, "provider"),
 			(q) => requireString(q, "model"),
-		),
-	set_subagent_model: (p) =>
-		first(
-			p,
-			(q) => requireString(q, "provider"),
-			(q) => requireString(q, "model"),
-		),
-	set_model_default: (p) =>
-		first(
-			p,
-			(q) => requireString(q, "provider"),
-			(q) => requireString(q, "model"),
-			(q) =>
-				q["variant"] === null || isString(q["variant"])
-					? null
-					: '"variant" must be a string or null',
-			(q) => optionalValidSessionId(q, "sessionId"),
-		),
-	set_variant_lock: (p) =>
-		first(
-			p,
-			(q) => requireString(q, "provider"),
-			(q) => requireString(q, "model"),
-			(q) => requireOneOf(q, "scope", ["prime", "subagent"]),
-			(q) =>
-				typeof q["locked"] === "boolean" ? null : '"locked" must be a boolean',
-			(q) => optionalValidSessionId(q, "sessionId"),
 		),
 	switch_variant: (p) =>
 		first(
@@ -507,42 +475,12 @@ const VALIDATORS: Partial<Record<keyof PayloadMap | "set_log_level", Guard>> = {
 			(q) => optionalPtyDimension(q, "rows"),
 		),
 	pty_close: (p) => requireString(p, "ptyId"),
-	rewind: (p) =>
-		first(
-			p,
-			(q) => optionalString(q, "messageId"),
-			(q) => optionalString(q, "uuid"),
-			(q) => optionalString(q, "mode"),
-			(q) =>
-				q["files"] === undefined || typeof q["files"] === "boolean"
-					? null
-					: '"files" must be a boolean',
-		),
 	input_sync: (p) =>
 		first(
 			p,
 			(q) => requireString(q, "text"),
 			(q) => optionalValidSessionId(q, "sessionId"),
 		),
-	instance_add: (p) => requireString(p, "name"),
-	instance_remove: (p) => requireString(p, "instanceId"),
-	instance_start: (p) => requireString(p, "instanceId"),
-	instance_stop: (p) => requireString(p, "instanceId"),
-	instance_update: (p) => requireString(p, "instanceId"),
-	instance_rename: (p) =>
-		first(
-			p,
-			(q) => requireString(q, "instanceId"),
-			(q) => requireString(q, "name"),
-		),
-	set_project_instance: (p) =>
-		first(
-			p,
-			(q) => requireString(q, "slug"),
-			(q) => requireString(q, "instanceId"),
-		),
-	proxy_detect: () => null,
-	scan_now: () => null,
 	list_inbox: (p) => optionalValidSessionId(p, "sessionId"),
 	cancel_inbox: (p) =>
 		first(
@@ -566,108 +504,8 @@ const VALIDATORS: Partial<Record<keyof PayloadMap | "set_log_level", Guard>> = {
 		),
 	list_mcp: () => null,
 	list_mcp_resources: () => null,
-	mcp_add: (p) =>
-		first(
-			p,
-			(q) => requireString(q, "server"),
-			(q) => (isObject(q["config"]) ? null : '"config" must be an object'),
-		),
-	mcp_remove: (p) => requireString(p, "server"),
 	mcp_connect: (p) => requireString(p, "server"),
 	mcp_disconnect: (p) => requireString(p, "server"),
-	list_credentials: () => null,
-	create_credential: (p) =>
-		first(
-			p,
-			(q) => requireString(q, "integrationID"),
-			(q) => (isObject(q["value"]) ? null : '"value" must be an object'),
-		),
-	update_credential: (p) =>
-		first(
-			p,
-			(q) => requireString(q, "credentialId"),
-			(q) => requireString(q, "label"),
-		),
-	delete_credential: (p) => requireString(p, "credentialId"),
-	activate_credential: (p) => requireString(p, "credentialId"),
-	nodecode_setup: (p) => {
-		const action = p["action"];
-		if (action !== "status" && action !== "connect" && action !== "test") {
-			return '"action" must be status, connect, or test';
-		}
-		return (
-			requireString(p, "requestId") ??
-			(action === "connect"
-				? requireString(p, "key")
-				: optionalString(p, "key"))
-		);
-	},
-	list_integrations: () => null,
-	integration_connect_key: (p) =>
-		first(
-			p,
-			(q) => requireString(q, "integrationID"),
-			(q) => requireString(q, "key"),
-			(q) => optionalString(q, "label"),
-			(q) => optionalObject(q, "answer"),
-		),
-	integration_connect_oauth: (p) =>
-		first(
-			p,
-			(q) => requireString(q, "integrationID"),
-			(q) => requireString(q, "methodID"),
-			(q) => optionalString(q, "label"),
-			(q) => optionalObject(q, "answer"),
-		),
-	integration_oauth_status: (p) =>
-		first(
-			p,
-			(q) => requireString(q, "integrationID"),
-			(q) => requireString(q, "attemptID"),
-		),
-	integration_oauth_complete: (p) =>
-		first(
-			p,
-			(q) => requireString(q, "integrationID"),
-			(q) => requireString(q, "attemptID"),
-			(q) => optionalString(q, "code"),
-		),
-	integration_cancel_oauth: (p) =>
-		first(
-			p,
-			(q) => requireString(q, "integrationID"),
-			(q) => requireString(q, "attemptID"),
-		),
-	integration_connect_command: (p) =>
-		first(
-			p,
-			(q) => requireString(q, "integrationID"),
-			(q) => requireString(q, "methodID"),
-			(q) => optionalString(q, "label"),
-		),
-	integration_command_status: (p) =>
-		first(
-			p,
-			(q) => requireString(q, "integrationID"),
-			(q) => requireString(q, "attemptID"),
-		),
-	integration_cancel_command: (p) =>
-		first(
-			p,
-			(q) => requireString(q, "integrationID"),
-			(q) => requireString(q, "attemptID"),
-		),
-	list_plugins: () => null,
-	check_plugins: (p) => optionalString(p, "target"),
-	update_plugins: (p) =>
-		first(
-			p,
-			(q) => requireStringArray(q, "targets"),
-			(q) =>
-				Array.isArray(q["targets"]) && q["targets"].length > 0
-					? null
-					: '"targets" must not be empty',
-		),
 	get_references: () => null,
 	get_server_info: () => null,
 	reload_config: () => null,

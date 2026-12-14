@@ -22,14 +22,11 @@ const METADATA_TYPES: ReadonlySet<string> = new Set([
 	"client_count",
 	"instance_list",
 	"instance_status",
-	"instance_update",
 	"notification_event",
 	"input_sync",
 	"update_available",
 	"pty_list",
-	"scan_result",
 	"variant_info",
-	"proxy_detected",
 ]);
 
 /**

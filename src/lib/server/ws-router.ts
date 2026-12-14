@@ -19,7 +19,6 @@ export type IncomingMessageType =
 	| "rename_session"
 	| "fork_session"
 	| "summarize_session"
-	| "move_session"
 	| "list_sessions"
 	| "search_sessions"
 	| "load_more_history"
@@ -58,53 +57,13 @@ export type IncomingMessageType =
 	| "pty_resize"
 	| "pty_close"
 	| "cancel"
-	| "rewind"
-	| "instance_add"
-	| "instance_remove"
-	| "instance_start"
-	| "instance_stop"
-	| "instance_update"
-	| "instance_rename"
-	| "set_project_instance"
-	| "list_agent_library"
-	| "save_agent"
-	| "delete_agent"
-	| "import_agents"
-	| "export_agents"
-	| "apply_agents"
-	| "remove_applied_agents"
 	| "set_default_model"
-	| "set_subagent_model"
-	| "set_model_default"
-	| "set_variant_lock"
 	| "switch_variant"
 	| "view_session"
-	| "proxy_detect"
-	| "scan_now"
 	| "list_mcp"
 	| "list_mcp_resources"
-	| "mcp_add"
-	| "mcp_remove"
 	| "mcp_connect"
 	| "mcp_disconnect"
-	| "list_credentials"
-	| "create_credential"
-	| "update_credential"
-	| "delete_credential"
-	| "activate_credential"
-	| "nodecode_setup"
-	| "list_integrations"
-	| "integration_connect_key"
-	| "integration_connect_oauth"
-	| "integration_oauth_status"
-	| "integration_oauth_complete"
-	| "integration_cancel_oauth"
-	| "integration_connect_command"
-	| "integration_command_status"
-	| "integration_cancel_command"
-	| "list_plugins"
-	| "check_plugins"
-	| "update_plugins"
 	| "get_references"
 	| "get_server_info"
 	| "reload_config"
@@ -123,7 +82,6 @@ const VALID_MESSAGE_TYPES = new Set<string>([
 	"rename_session",
 	"fork_session",
 	"summarize_session",
-	"move_session",
 	"list_sessions",
 	"search_sessions",
 	"load_more_history",
@@ -162,53 +120,13 @@ const VALID_MESSAGE_TYPES = new Set<string>([
 	"pty_resize",
 	"pty_close",
 	"cancel",
-	"rewind",
-	"instance_add",
-	"instance_remove",
-	"instance_start",
-	"instance_stop",
-	"instance_update",
-	"instance_rename",
-	"set_project_instance",
-	"list_agent_library",
-	"save_agent",
-	"delete_agent",
-	"import_agents",
-	"export_agents",
-	"apply_agents",
-	"remove_applied_agents",
 	"set_default_model",
-	"set_subagent_model",
-	"set_model_default",
-	"set_variant_lock",
 	"switch_variant",
 	"view_session",
-	"proxy_detect",
-	"scan_now",
 	"list_mcp",
 	"list_mcp_resources",
-	"mcp_add",
-	"mcp_remove",
 	"mcp_connect",
 	"mcp_disconnect",
-	"list_credentials",
-	"create_credential",
-	"update_credential",
-	"delete_credential",
-	"activate_credential",
-	"nodecode_setup",
-	"list_integrations",
-	"integration_connect_key",
-	"integration_connect_oauth",
-	"integration_oauth_status",
-	"integration_oauth_complete",
-	"integration_cancel_oauth",
-	"integration_connect_command",
-	"integration_command_status",
-	"integration_cancel_command",
-	"list_plugins",
-	"check_plugins",
-	"update_plugins",
 	"get_references",
 	"get_server_info",
 	"reload_config",

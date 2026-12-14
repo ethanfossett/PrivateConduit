@@ -2,24 +2,22 @@
 <!-- Modal settings panel shell with tabbed navigation across domain tabs. -->
 
 <script lang="ts">
-	import { requestCredentials } from "../../stores/credentials.svelte.js";
-	import { startProxyDetection } from "../../stores/instance.svelte.js";
-	import { requestIntegrations } from "../../stores/integration.svelte.js";
+	import {
+		featureFlags,
+		toggleFeature,
+	} from "../../stores/feature-flags.svelte.js";
 	import { requestMcp } from "../../stores/mcp.svelte.js";
-	import { requestPlugins } from "../../stores/plugin.svelte.js";
 	import { requestServerInfo } from "../../stores/server-info.svelte.js";
 	import { uiState } from "../../stores/ui.svelte.js";
 	import { wsSend } from "../../stores/ws.svelte.js";
 	import Icon from "../shared/Icon.svelte";
-	import IntegrationsPanel from "./IntegrationsPanel.svelte";
-	import PluginsPanel from "./PluginsPanel.svelte";
+	import ToggleSetting from "../shared/ToggleSetting.svelte";
 	import SettingsAppearanceTab from "./settings/SettingsAppearanceTab.svelte";
-	import SettingsDebugTab from "./settings/SettingsDebugTab.svelte";
-	import SettingsInstancesTab from "./settings/SettingsInstancesTab.svelte";
 	import SettingsMcpTab from "./settings/SettingsMcpTab.svelte";
 	import SettingsNotificationsTab from "./settings/SettingsNotificationsTab.svelte";
-	import SettingsProvidersTab from "./settings/SettingsProvidersTab.svelte";
 	import SettingsServerTab from "./settings/SettingsServerTab.svelte";
+
+	type SettingsTabId = "notifications" | "appearance" | "advanced";
 
 	let {
 		visible = false,
@@ -27,39 +25,35 @@
 		onClose,
 	}: { visible: boolean; initialTab?: string; onClose?: () => void } = $props();
 
-	let activeTab = $state("notifications");
+	function normalizeTab(tab: string | undefined): SettingsTabId {
+		if (tab === "appearance") return "appearance";
+		if (tab === "advanced" || tab === "server" || tab === "mcp" || tab === "debug") {
+			return "advanced";
+		}
+		return "notifications";
+	}
+
+	let activeTab = $state<SettingsTabId>("notifications");
 
 	const TABS = [
 		{ id: "notifications", label: "Alerts" },
 		{ id: "appearance", label: "Theme" },
-		{ id: "instances", label: "Instances" },
-		{ id: "mcp", label: "MCP" },
-		{ id: "integrations", label: "Integrations" },
-		{ id: "plugins", label: "Plugins" },
-		{ id: "providers", label: "Providers" },
-		{ id: "server", label: "Server" },
-		{ id: "debug", label: "Debug" },
+		{ id: "advanced", label: "Advanced" },
 	] as const;
 
 	$effect(() => {
 		if (visible) {
-			activeTab = initialTab;
-			startProxyDetection(wsSend);
-			requestMcp(wsSend);
-			requestCredentials(wsSend);
-			requestServerInfo(wsSend);
+			activeTab = normalizeTab(initialTab);
 		}
 	});
 
-	// Refresh the active admin tab's data when it becomes visible.
+	// Lazily load server & MCP status only when the Advanced tab is viewed.
 	$effect(() => {
 		if (!visible) return;
-		const tab = activeTab;
-		if (tab === "mcp") requestMcp(wsSend);
-		else if (tab === "integrations") requestIntegrations(wsSend);
-		else if (tab === "plugins") requestPlugins(wsSend);
-		else if (tab === "providers") requestCredentials(wsSend);
-		else if (tab === "server") requestServerInfo(wsSend);
+		if (activeTab === "advanced") {
+			requestServerInfo(wsSend);
+			requestMcp(wsSend);
+		}
 	});
 
 	function handleBackdropClick(e: MouseEvent) {
@@ -133,20 +127,33 @@
 					<SettingsNotificationsTab />
 				{:else if activeTab === "appearance"}
 					<SettingsAppearanceTab />
-				{:else if activeTab === "instances"}
-					<SettingsInstancesTab />
-				{:else if activeTab === "mcp"}
-					<SettingsMcpTab />
-				{:else if activeTab === "integrations"}
-					<IntegrationsPanel {onClose} />
-				{:else if activeTab === "plugins"}
-					<PluginsPanel />
-				{:else if activeTab === "providers"}
-					<SettingsProvidersTab />
-				{:else if activeTab === "server"}
-					<SettingsServerTab />
-				{:else if activeTab === "debug"}
-					<SettingsDebugTab />
+				{:else if activeTab === "advanced"}
+					<div class="space-y-6">
+						<section class="space-y-2">
+							<h3 class="text-xs font-semibold uppercase tracking-wide text-text-muted font-brand">Server</h3>
+							<SettingsServerTab />
+						</section>
+
+						<section class="space-y-2 border-t border-border-subtle pt-4">
+							<h3 class="text-xs font-semibold uppercase tracking-wide text-text-muted font-brand">MCP Servers</h3>
+							<SettingsMcpTab />
+						</section>
+
+						<section class="space-y-2 border-t border-border-subtle pt-4">
+							<h3 class="text-xs font-semibold uppercase tracking-wide text-text-muted font-brand">Diagnostics</h3>
+							<ToggleSetting
+								label="Connection debug panel"
+								description="Shows WebSocket state transitions, timing, and lifecycle events."
+								checked={featureFlags.debug}
+								onchange={() => toggleFeature("debug")}
+								class="bg-bg-surface border border-border rounded-[10px] px-5 py-4 gap-4 font-brand"
+							/>
+							<div class="text-xs text-text-dimmer space-y-1.5 px-1 font-brand">
+								<div>URL param: <code class="px-1 py-0.5 bg-white/[0.08] rounded text-text-muted">?feats=debug</code></div>
+								<div>Keyboard: <kbd class="px-1.5 py-0.5 bg-white/[0.08] rounded text-text-muted border border-border/50">Ctrl+Shift+D</kbd></div>
+							</div>
+						</section>
+					</div>
 				{/if}
 			</div>
 		</div>

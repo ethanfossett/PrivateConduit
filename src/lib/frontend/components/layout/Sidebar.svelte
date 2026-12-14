@@ -25,11 +25,6 @@
 	import { projectState } from "../../stores/project.svelte.js";
 	import { sendNewSession, sessionCreation } from "../../stores/session.svelte.js";
 
-	// ─── Local state ──────────────────────────────────────────────────────────
-
-	let resumeModalOpen = $state(false);
-	let resumeSessionId = $state("");
-
 	// ─── Handlers ──────────────────────────────────────────────────────────────
 
 	function handleCloseSidebar() {
@@ -44,41 +39,6 @@
 		sendNewSession(wsSend);
 		closeMobileSidebar();
 	}
-
-	function handleResumeSession() {
-		resumeSessionId = "";
-		resumeModalOpen = true;
-	}
-
-	function closeResumeModal() {
-		resumeModalOpen = false;
-		resumeSessionId = "";
-	}
-
-	function submitResumeSession(e?: Event) {
-		e?.preventDefault();
-		const id = resumeSessionId.trim();
-		if (!id) return;
-		wsSend({ type: "switch_session", sessionId: id });
-		closeResumeModal();
-		closeMobileSidebar();
-	}
-
-	function focusOnMount(node: HTMLElement) {
-		node.focus();
-	}
-
-	$effect(() => {
-		if (!resumeModalOpen) return;
-		const onKeyDown = (e: KeyboardEvent) => {
-			if (e.key === "Escape") {
-				e.preventDefault();
-				closeResumeModal();
-			}
-		};
-		document.addEventListener("keydown", onKeyDown);
-		return () => document.removeEventListener("keydown", onKeyDown);
-	});
 
 	function handleFileBrowser() {
 		if (uiState.sidebarPanel === "files") {
@@ -234,16 +194,6 @@
 				>
 			</button>
 			<button
-				id="resume-session-btn"
-			class="session-action-btn flex items-center gap-2 w-full py-1.5 px-2.5 border-none rounded-md bg-transparent text-text-secondary text-base cursor-pointer transition-[background,color] duration-100 text-left hover:bg-sidebar-hover hover:text-text font-brand"
-			onclick={handleResumeSession}
-			>
-				<Icon name="link" size={16} class="shrink-0" />
-				<span class="overflow-hidden text-ellipsis whitespace-nowrap"
-					>Resume with ID</span
-				>
-			</button>
-			<button
 				id="file-browser-btn"
 			class="session-action-btn flex items-center gap-2 w-full py-1.5 px-2.5 border-none rounded-md bg-transparent text-text-secondary text-base cursor-pointer transition-[background,color] duration-100 text-left hover:bg-sidebar-hover hover:text-text font-brand"
 			onclick={handleFileBrowser}
@@ -316,56 +266,3 @@
 		</div>
 	{/if}
 </div>
-
-{#if resumeModalOpen}
-	<!-- svelte-ignore a11y_click_events_have_key_events -->
-	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<div
-		class="fixed inset-0 z-[500] flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
-		onclick={closeResumeModal}
-	>
-		<div
-			role="dialog"
-			aria-modal="true"
-			aria-labelledby="resume-session-dialog-title"
-			tabindex="-1"
-			class="w-full max-w-[400px] rounded-xl border border-border bg-bg-surface p-4 shadow-xl font-brand"
-			onclick={(e) => e.stopPropagation()}
-		>
-			<h2 id="resume-session-dialog-title" class="text-sm font-semibold text-text mb-1">
-				Resume session
-			</h2>
-			<p class="text-xs text-text-muted mb-3">
-				Enter a session ID to resume.
-			</p>
-			<form onsubmit={submitResumeSession} class="space-y-3">
-				<input
-					id="resume-session-input"
-					type="text"
-					placeholder="Session ID"
-					autocomplete="off"
-					spellcheck="false"
-					bind:value={resumeSessionId}
-					use:focusOnMount
-					class="w-full rounded-lg border border-border bg-input-bg px-3 py-2 text-[16px] md:text-sm text-text outline-none focus:border-accent placeholder:text-text-dimmer font-mono"
-				/>
-				<div class="flex items-center justify-end gap-2">
-					<button
-						type="button"
-						class="min-h-[44px] md:min-h-[34px] rounded-lg border border-border bg-transparent px-3.5 py-1.5 text-xs font-medium text-text-muted cursor-pointer hover:bg-bg-alt hover:text-text transition-colors"
-						onclick={closeResumeModal}
-					>
-						Cancel
-					</button>
-					<button
-						type="submit"
-						disabled={!resumeSessionId.trim()}
-						class="min-h-[44px] md:min-h-[34px] rounded-lg border-none bg-accent px-3.5 py-1.5 text-xs font-medium text-bg cursor-pointer hover:opacity-90 disabled:opacity-40 disabled:cursor-default transition-opacity"
-					>
-						Resume
-					</button>
-				</div>
-			</form>
-		</div>
-	</div>
-{/if}

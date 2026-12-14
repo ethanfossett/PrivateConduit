@@ -43,6 +43,8 @@ export type Base16Theme = {
 	name: string;
 	author?: string;
 	variant: "dark" | "light";
+	/** Optional surface style for Liquid Glass vs classic solid themes. */
+	surface?: "glass" | "solid";
 	/** Optional CSS variable overrides applied after Base16→CSS mapping. */
 	overrides?: Record<string, string>;
 } & Record<Base16Key, string>;
@@ -623,11 +625,6 @@ export type RelayMessage =
 			total?: number;
 	  }
 	| { type: "session_compacted"; sessionId: string }
-	| {
-			type: "session_moved";
-			sessionId: string;
-			directory: string;
-	  }
 	// ── Model / Agent / Commands ───────────────────────────────────────────
 	| { type: "model_info"; model: string; provider: string; sessionId?: string }
 	| {
@@ -647,44 +644,12 @@ export type RelayMessage =
 			sessionId?: string;
 	  }
 	| {
-			type: "variant_lock_info";
-			provider: string;
-			model: string;
-			prime: string | null;
-			subagent: string | null;
-			modelDefault?: string | null;
-			sessionId?: string;
-	  }
-	| {
 			type: "default_model_info";
 			model: string;
 			provider: string;
-			subagentModel?: string;
-			subagentProvider?: string;
-			subagentVariant?: string;
 	  }
 	| { type: "model_list"; providers: ProviderInfo[] }
 	| { type: "agent_list"; agents: AgentInfo[]; activeAgentId?: string }
-	| {
-			type: "agent_library";
-			agents: Array<{
-				name: string;
-				source: "library" | "default";
-				definition: Record<string, unknown>;
-			}>;
-			applied: string[];
-	  }
-	| { type: "agent_saved"; name: string }
-	| { type: "agent_deleted"; name: string; deleted: boolean }
-	| {
-			type: "agent_import_result";
-			imported: string[];
-			skipped: string[];
-			invalid: string[];
-	  }
-	| { type: "agent_export"; bundle: unknown }
-	| { type: "agents_applied"; names: string[] }
-	| { type: "agents_removed"; names: string[]; removed: string[] }
 	| { type: "command_list"; commands: CommandInfo[] }
 	| { type: "skill_list"; skills: SkillInfo[] }
 	// ── MCP servers ────────────────────────────────────────────────────────
@@ -696,42 +661,6 @@ export type RelayMessage =
 	  }
 	// ── Server-provided references (@-mentions) ────────────────────────────
 	| { type: "reference_list"; references: ReferenceInfo[] }
-	// ── Integrations (connect flows) ───────────────────────────────────────
-	| {
-			type: "nodecode_status";
-			requestId: string;
-			status: import("./nodecode.js").NodecodeStatus;
-			serverVersion?: string;
-			message?: string;
-	  }
-	| { type: "integration_list"; integrations: IntegrationInfo[] }
-	| {
-			type: "integration_attempt";
-			integrationID: string;
-			attemptID: string;
-			/** Which connect flow owns the attempt. */
-			kind: "oauth" | "command";
-			phase:
-				| "started"
-				| "pending"
-				| "complete"
-				| "failed"
-				| "expired"
-				| "cancelled";
-			url?: string;
-			instructions?: string;
-			message?: string;
-	  }
-	// ── Plugins ────────────────────────────────────────────────────────────
-	| { type: "plugin_list"; plugins: PluginInfo[] }
-	| {
-			type: "plugin_updated";
-			targets: string[];
-			ok: boolean;
-			message?: string;
-	  }
-	// ── Integration credentials ────────────────────────────────────────────
-	| { type: "credential_list"; credentials: CredentialSummary[] }
 	// ── Server info / config ───────────────────────────────────────────────
 	| { type: "server_info"; info: ServerInfo }
 	| { type: "config_reloaded"; ok: boolean }
@@ -800,27 +729,12 @@ export type RelayMessage =
 			instanceId: string;
 			status: InstanceStatus;
 	  }
-	| {
-			type: "instance_update";
-			instanceId: string;
-			name?: string;
-			env?: Record<string, string>;
-			port?: number;
-	  }
 	// ── Variant / thinking level ────────────────────────────────────────
 	| {
 			type: "variant_info";
 			variant?: string;
 			variants?: string[];
-			locked?: boolean;
 			sessionId?: string;
-	  }
-	| { type: "proxy_detected"; found: boolean; port: number }
-	| {
-			type: "scan_result";
-			discovered: number[];
-			lost: number[];
-			active: number[];
 	  }
 	// ── Cross-session notifications ──────────────────────────────────────
 	// Broadcast to ALL clients when a notification-worthy event (done, error)

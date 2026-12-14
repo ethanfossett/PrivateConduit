@@ -13,16 +13,13 @@ import {
 	prepareAtomicReplay,
 } from "./chat.svelte.js";
 import { completeChatHandoff } from "./chat-handoff.svelte.js";
-import { handleCredentialList } from "./credentials.svelte.js";
 import * as discovery from "./discovery.svelte.js";
 import { handleFileTree } from "./file-tree.svelte.js";
 import * as inbox from "./inbox.svelte.js";
 import * as instance from "./instance.svelte.js";
-import * as integration from "./integration.svelte.js";
 import * as mcp from "./mcp.svelte.js";
 import { dispatch } from "./notification-reducer.svelte.js";
 import * as permissions from "./permissions.svelte.js";
-import * as plugin from "./plugin.svelte.js";
 import { handleProjectList } from "./project.svelte.js";
 import { handleReferenceList } from "./reference.svelte.js";
 import { getCurrentSlug, replaceRoute } from "./router.svelte.js";
@@ -71,7 +68,6 @@ type DirectHandlerMap = {
 const DIRECT_HANDLERS: DirectHandlerMap = {
 	tool_content: handleToolContentResponse,
 	session_compacted: () => ui.showToast("Session compacted"),
-	session_moved: (msg) => ui.showToast(`Moved to ${msg.directory}`),
 	pty_list: terminal.handlePtyList,
 	pty_created: terminal.handlePtyCreated,
 	pty_output: terminal.handlePtyOutput,
@@ -81,7 +77,6 @@ const DIRECT_HANDLERS: DirectHandlerMap = {
 	agent_info: discovery.handleAgentInfo,
 	read_only_info: discovery.handleReadOnlyInfo,
 	system_prompt_info: discovery.handleSystemPromptInfo,
-	variant_lock_info: discovery.handleVariantLockInfo,
 	model_list: discovery.handleModelList,
 	model_info: discovery.handleModelInfo,
 	default_model_info: discovery.handleDefaultModelInfo,
@@ -92,13 +87,6 @@ const DIRECT_HANDLERS: DirectHandlerMap = {
 	mcp_list: mcp.handleMcpList,
 	mcp_resources: mcp.handleMcpResources,
 	reference_list: handleReferenceList,
-	nodecode_status: (msg) => {
-		integration.integrationState.nodecode = msg;
-	},
-	integration_list: integration.handleIntegrationList,
-	integration_attempt: integration.handleIntegrationAttempt,
-	plugin_list: plugin.handlePluginList,
-	credential_list: handleCredentialList,
 	server_info: handleServerInfo,
 	permission_resolved: permissions.handlePermissionResolved,
 	ask_user_resolved: permissions.handleAskUserResolved,
@@ -112,8 +100,6 @@ const DIRECT_HANDLERS: DirectHandlerMap = {
 	todo_state: handleTodoState,
 	instance_list: instance.handleInstanceList,
 	instance_status: instance.handleInstanceStatus,
-	proxy_detected: instance.handleProxyDetected,
-	scan_result: instance.handleScanResult,
 };
 
 /** Route an incoming WebSocket message to the appropriate store handler. */
@@ -170,14 +156,6 @@ export function handleMessage(msg: RelayMessage): void {
 			break;
 		case "session_switched":
 			handleSessionSwitchedFlow(msg);
-			break;
-		case "plugin_updated":
-			plugin.handlePluginUpdated(msg);
-			if (!msg.ok) {
-				ui.showToast(msg.message ?? "Plugin update failed", {
-					variant: "warn",
-				});
-			}
 			break;
 		case "config_reloaded":
 			ui.showToast(

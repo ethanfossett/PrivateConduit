@@ -20,7 +20,6 @@ import {
 	handleListSessions,
 	handleLoadMoreHistory,
 	handleMessage,
-	handleMoveSession,
 	handleNewSession,
 	handlePermissionResponse,
 	handlePtyClose,
@@ -29,7 +28,6 @@ import {
 	handlePtyResize,
 	handleQuestionReject,
 	handleRenameSession,
-	handleRewind,
 	handleSaveFile,
 	handleSearchSessions,
 	handleSummarizeSession,
@@ -1055,43 +1053,6 @@ describe("handleSummarizeSession", () => {
 	});
 });
 
-// ─── handleMoveSession ───────────────────────────────────────────────────────
-
-describe("handleMoveSession", () => {
-	it("moves the session and broadcasts the new directory", async () => {
-		const deps = createMockHandlerDeps();
-		await handleMoveSession(deps, "client-1", {
-			sessionId: "s1",
-			directory: "/test/project/sub",
-		});
-		expect(deps.client.moveSession).toHaveBeenCalledWith(
-			"s1",
-			"/test/project/sub",
-		);
-		expect(deps.wsHandler.broadcast).toHaveBeenCalledWith(
-			expect.objectContaining({
-				type: "session_moved",
-				sessionId: "s1",
-				directory: "/test/project/sub",
-			}),
-		);
-		expect(deps.sessionMgr.clearPaginationCursor).toHaveBeenCalledWith("s1");
-	});
-
-	it("rejects an empty directory", async () => {
-		const deps = createMockHandlerDeps();
-		await handleMoveSession(deps, "client-1", {
-			sessionId: "s1",
-			directory: "",
-		});
-		expect(deps.client.moveSession).not.toHaveBeenCalled();
-		expect(deps.wsHandler.sendTo).toHaveBeenCalledWith(
-			"client-1",
-			expect.objectContaining({ type: "error", code: "INVALID_REQUEST" }),
-		);
-	});
-});
-
 // ─── handleLoadMoreHistory ───────────────────────────────────────────────────
 
 describe("handleLoadMoreHistory", () => {
@@ -1447,38 +1408,6 @@ describe("handleGetVcsDiff", () => {
 	});
 });
 
-// ─── handleRewind ────────────────────────────────────────────────────────────
-
-describe("handleRewind", () => {
-	it("reverts session and invalidates cache", async () => {
-		const deps = createMockHandlerDeps();
-		vi.mocked(deps.wsHandler.getClientSession).mockReturnValue("session-1");
-		await handleRewind(deps, "client-1", { messageId: "msg-1" });
-		expect(deps.client.revertSession).toHaveBeenCalledWith(
-			"session-1",
-			"msg-1",
-		);
-		expect(deps.messageCache.remove).toHaveBeenCalledWith("session-1");
-	});
-
-	it("also supports uuid field (legacy)", async () => {
-		const deps = createMockHandlerDeps();
-		vi.mocked(deps.wsHandler.getClientSession).mockReturnValue("session-1");
-		await handleRewind(deps, "client-1", { uuid: "msg-2" });
-		expect(deps.client.revertSession).toHaveBeenCalledWith(
-			"session-1",
-			"msg-2",
-		);
-	});
-
-	it("does nothing when no messageId and no active session", async () => {
-		const deps = createMockHandlerDeps();
-		vi.mocked(deps.wsHandler.getClientSession).mockReturnValue(undefined);
-		await handleRewind(deps, "client-1", { messageId: "msg-1" });
-		expect(deps.client.revertSession).not.toHaveBeenCalled();
-	});
-});
-
 // ─── PTY handlers ────────────────────────────────────────────────────────────
 
 describe("handlePtyCreate", () => {
@@ -1757,26 +1686,15 @@ describe("dispatchMessage", () => {
 			"rename_session",
 			"fork_session",
 			"summarize_session",
-			"move_session",
 			"list_sessions",
 			"search_sessions",
 			"load_more_history",
 			"get_agents",
 			"switch_agent",
 			"set_system_prompt",
-			"list_agent_library",
-			"save_agent",
-			"delete_agent",
-			"import_agents",
-			"export_agents",
-			"apply_agents",
-			"remove_applied_agents",
 			"get_models",
 			"switch_model",
 			"set_default_model",
-			"set_model_default",
-			"set_subagent_model",
-			"set_variant_lock",
 			"switch_variant",
 			"get_commands",
 			"get_skills",
@@ -1807,41 +1725,11 @@ describe("dispatchMessage", () => {
 			"pty_resize",
 			"pty_close",
 			"cancel",
-			"rewind",
 			"input_sync",
-			"instance_add",
-			"instance_remove",
-			"instance_start",
-			"instance_stop",
-			"instance_update",
-			"instance_rename",
-			"set_project_instance",
-			"proxy_detect",
-			"scan_now",
 			"list_mcp",
 			"list_mcp_resources",
-			"mcp_add",
-			"mcp_remove",
 			"mcp_connect",
 			"mcp_disconnect",
-			"list_credentials",
-			"create_credential",
-			"update_credential",
-			"delete_credential",
-			"activate_credential",
-			"nodecode_setup",
-			"list_integrations",
-			"integration_connect_key",
-			"integration_connect_oauth",
-			"integration_oauth_status",
-			"integration_oauth_complete",
-			"integration_cancel_oauth",
-			"integration_connect_command",
-			"integration_command_status",
-			"integration_cancel_command",
-			"list_plugins",
-			"check_plugins",
-			"update_plugins",
 			"get_references",
 			"get_server_info",
 			"reload_config",

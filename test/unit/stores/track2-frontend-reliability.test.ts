@@ -311,10 +311,10 @@ describe("1. WS healthy preservation, wake liveness probe & offline queue", () =
 		expect(MockWebSocket.instances).toHaveLength(1);
 	});
 
-	it("clears offline queue on project switch and disconnect so Project A commands never replay onto Project B", () => {
+	it("does not queue or replay pruned instance commands while disconnected across project switches", () => {
 		connect("proj-a");
-		// Socket is still CONNECTING (not OPEN) -> instance command queues offline
-		expect(wsSend({ type: "instance_start", id: "inst-a" })).toBe(true);
+		// Socket is still CONNECTING (not OPEN) -> returns false, never queues
+		expect(wsSend({ type: "instance_start", id: "inst-a" })).toBe(false);
 
 		// Switch to Project B before Project A opens
 		connect("proj-b");
@@ -322,29 +322,18 @@ describe("1. WS healthy preservation, wake liveness probe & offline queue", () =
 		const wsB = MockWebSocket.instances[1]!;
 		wsB.simulateOpen();
 
-		// Project B MUST NOT receive Project A's queued command
+		// Project B MUST NOT receive anything from Project A
 		expect(wsB.sent).toEqual([]);
 
-		// Same-project reconnect SHOULD preserve offline queue
+		// Same-project reconnect also does not replay dropped commands
 		wsB.close();
-		expect(wsSend({ type: "instance_start", id: "inst-b" })).toBe(true);
-		window.dispatchEvent(new Event("online"));
+		expect(wsSend({ type: "instance_stop", id: "inst-b" })).toBe(false);
+		disconnect();
+		connect("proj-b");
 		// biome-ignore lint/style/noNonNullAssertion: third socket created
 		const wsB2 = MockWebSocket.instances[2]!;
 		wsB2.simulateOpen();
-		expect(wsB2.sent).toEqual([
-			JSON.stringify({ type: "instance_start", id: "inst-b" }),
-		]);
-
-		// Disconnect clears offline queue
-		wsB2.close();
-		expect(wsSend({ type: "instance_stop", id: "inst-b" })).toBe(true);
-		disconnect();
-		connect("proj-b");
-		// biome-ignore lint/style/noNonNullAssertion: fourth socket created
-		const wsB3 = MockWebSocket.instances[3]!;
-		wsB3.simulateOpen();
-		expect(wsB3.sent).toEqual([]);
+		expect(wsB2.sent).toEqual([]);
 	});
 });
 

@@ -12,7 +12,6 @@ import {
 	mcpState,
 	mcpStatusColor,
 	mcpStatusLabel,
-	removeMcp,
 	requestMcp,
 	requestMcpResources,
 } from "../../../src/lib/frontend/stores/mcp.svelte.js";
@@ -104,11 +103,10 @@ describe("actions", () => {
 		expect(send).toHaveBeenCalledWith({ type: "list_mcp_resources" });
 	});
 
-	it("connect/disconnect/remove send the right messages", () => {
+	it("connect/disconnect send the right messages", () => {
 		const send = vi.fn();
 		connectMcp(send, "github");
 		disconnectMcp(send, "github");
-		removeMcp(send, "github");
 		expect(send).toHaveBeenNthCalledWith(1, {
 			type: "mcp_connect",
 			server: "github",
@@ -117,17 +115,12 @@ describe("actions", () => {
 			type: "mcp_disconnect",
 			server: "github",
 		});
-		expect(send).toHaveBeenNthCalledWith(3, {
-			type: "mcp_remove",
-			server: "github",
-		});
 	});
 
 	it("ignores blank server names", () => {
 		const send = vi.fn();
 		connectMcp(send, "");
 		disconnectMcp(send, "");
-		removeMcp(send, "");
 		expect(send).not.toHaveBeenCalled();
 	});
 });

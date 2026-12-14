@@ -7,16 +7,10 @@
 // - Daemon minimal /health vs authenticated /api/status, AuthManager statePath,
 //   addProject hard-blocked/symlink rejection, sandbox posture metadata, and
 //   sanitized instance_list DTOs
-// - handleMoveSession / handleDeleteSession sessionId + workspace containment
+// - handleDeleteSession sessionId validation
 //   and always-pattern replay in session metadata
 
-import {
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	rmSync,
-	symlinkSync,
-} from "node:fs";
+import { existsSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -25,7 +19,6 @@ import { handleClientConnected } from "../../../src/lib/bridges/client-init.js";
 import { Daemon } from "../../../src/lib/daemon/daemon.js";
 import {
 	handleDeleteSession,
-	handleMoveSession,
 	handleViewSession,
 } from "../../../src/lib/handlers/session.js";
 import {
@@ -352,7 +345,7 @@ describe("Track 1 Wave 2: client-init & session handler boundaries", () => {
 		});
 	});
 
-	it("blocks invalid sessionId in handleDeleteSession and out-of-workspace dir in handleMoveSession", async () => {
+	it("blocks invalid sessionId in handleDeleteSession", async () => {
 		const deps = createMockHandlerDeps();
 
 		await handleDeleteSession(deps, "client-1", {
@@ -360,21 +353,5 @@ describe("Track 1 Wave 2: client-init & session handler boundaries", () => {
 		});
 		expect(deps.messageCache.remove).not.toHaveBeenCalled();
 		expect(deps.sessionMgr.deleteSession).not.toHaveBeenCalled();
-
-		const sub = makeTempDir("move-sess-");
-		mkdirSync(join(sub, "ok"), { recursive: true });
-		try {
-			await handleMoveSession(deps, "client-1", {
-				sessionId: "ses_1",
-				directory: "/etc",
-			});
-			expect(deps.client.moveSession).not.toHaveBeenCalled();
-			expect(deps.wsHandler.sendTo).toHaveBeenCalledWith(
-				"client-1",
-				expect.objectContaining({ type: "error", code: "FORBIDDEN_PATH" }),
-			);
-		} finally {
-			rmSync(sub, { recursive: true, force: true });
-		}
 	});
 });

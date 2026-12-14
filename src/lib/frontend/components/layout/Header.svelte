@@ -23,12 +23,6 @@
 	import { wsState, wsSend } from "../../stores/ws.svelte.js";
 	import { terminalState, togglePanel as toggleTerminalPanel } from "../../stores/terminal.svelte.js";
 	import { getCurrentSlug, navigate } from "../../stores/router.svelte.js";
-	import { projectState } from "../../stores/project.svelte.js";
-	import {
-		instanceState,
-		getInstanceById,
-		instanceStatusColor,
-	} from "../../stores/instance.svelte.js";
 	import { featureFlags } from "../../stores/feature-flags.svelte.js";
 	import { formatActiveProviderLabel } from "../input/composer-commands.js";
 	import PrivacySheet from "../privacy/PrivacySheet.svelte";
@@ -83,21 +77,8 @@
 	});
 	const showClientBadge = $derived(uiState.clientCount > 1);
 
-	const currentInstance = $derived.by(() => {
-		if (instanceState.instances.length <= 1) return undefined;
-		const slug = getCurrentSlug();
-		const project = slug
-			? projectState.projects.find((p) => p.slug === slug)
-			: undefined;
-		if (project?.instanceId) {
-			return getInstanceById(project.instanceId);
-		}
-		return undefined;
-	});
-
 	// ─── Local state ──────────────────────────────────────────────────────────
 
-	let instanceSelectorOpen = $state(false);
 	let moreMenuOpen = $state(false);
 	let moreMenuWrap: HTMLDivElement | undefined = $state();
 
@@ -138,11 +119,6 @@
 		}
 	}
 
-	function handleQrShare() {
-		moreMenuOpen = false;
-		window.dispatchEvent(new CustomEvent("qr:show"));
-	}
-
 	function handleVcsToggle() {
 		moreMenuOpen = false;
 		window.dispatchEvent(new CustomEvent("vcs:toggle"));
@@ -151,26 +127,6 @@
 	function handleDebugToggle() {
 		moreMenuOpen = false;
 		window.dispatchEvent(new CustomEvent("debug:toggle"));
-	}
-
-	function handleToggleInstanceSelector() {
-		instanceSelectorOpen = !instanceSelectorOpen;
-	}
-
-	function handleSelectInstance(instanceId: string) {
-		instanceSelectorOpen = false;
-		moreMenuOpen = false;
-		// Rebind the current project to the selected instance
-		const slug = getCurrentSlug();
-		if (slug) {
-			wsSend({ type: "set_project_instance", slug, instanceId });
-		}
-	}
-
-	function handleManageInstances() {
-		instanceSelectorOpen = false;
-		moreMenuOpen = false;
-		window.dispatchEvent(new CustomEvent("settings:open", { detail: { tab: "instances" } }));
 	}
 
 	function handleTerminalToggle() {
@@ -217,51 +173,6 @@
 			class="status-dot w-[7px] h-[7px] rounded-full shrink-0 {statusClass}"
 			title={statusTitle}
 		></span>
-		{#if currentInstance}
-			<div class="relative hidden md:block shrink-0">
-				<button
-					class="inline-flex items-center gap-1 ml-1 px-1.5 py-0.5 rounded text-xs font-medium text-text-muted bg-black/[0.06] hover:bg-black/[0.1] cursor-pointer"
-					title="{currentInstance.name} ({currentInstance.status})"
-					data-testid="instance-badge"
-					onclick={handleToggleInstanceSelector}
-				>
-					<span
-						class={"w-1.5 h-1.5 rounded-full shrink-0 " +
-							instanceStatusColor(currentInstance.status)}
-						data-testid="instance-status-dot"
-					></span>
-					{currentInstance.name}
-				</button>
-				{#if instanceSelectorOpen}
-					<div
-						id="instance-selector-dropdown"
-						class="absolute top-full left-0 mt-1 min-w-[180px] rounded-md border border-border bg-bg shadow-lg z-50 py-1 text-xs"
-					>
-						{#each instanceState.instances as inst}
-							<button
-								class="flex items-center gap-2 w-full px-3 py-1.5 text-left hover:bg-black/[0.06] text-text"
-								onclick={() => handleSelectInstance(inst.id)}
-							>
-								<span
-									class={"w-1.5 h-1.5 rounded-full shrink-0 " +
-										instanceStatusColor(inst.status)}
-									data-testid="instance-status-dot"
-								></span>
-								{inst.name}
-							</button>
-						{/each}
-						<div class="border-t border-border mt-1 pt-1">
-							<button
-								class="w-full px-3 py-1.5 text-left text-text-muted hover:bg-black/[0.06]"
-								onclick={handleManageInstances}
-							>
-								Manage Instances
-							</button>
-						</div>
-					</div>
-				{/if}
-			</div>
-		{/if}
 		<div class="hidden md:inline-flex shrink-0">
 			<PrivacyStatusPill
 				surface="code"
@@ -349,16 +260,6 @@
 			<Icon name="settings" size={15} />
 		</button>
 
-		<!-- QR share button — desktop top-level, mobile overflow -->
-		<button
-			id="qr-btn"
-			class="header-icon-btn hidden md:inline-flex"
-			title="Share"
-			onclick={handleQrShare}
-		>
-			<Icon name="share" size={15} />
-		</button>
-
 		<!-- Client count badge — desktop top-level, mobile overflow -->
 		<span
 			id="client-count-badge"
@@ -410,15 +311,6 @@
 						<Icon name="settings" size={16} class="text-text-muted shrink-0" />
 						<span>Settings</span>
 					</button>
-					<button
-						type="button"
-						role="menuitem"
-						class="flex min-h-[44px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-text hover:bg-bg-alt"
-						onclick={handleQrShare}
-					>
-						<Icon name="share" size={16} class="text-text-muted shrink-0" />
-						<span>Share / QR code</span>
-					</button>
 					{#if featureFlags.debug}
 						<button
 							type="button"
@@ -429,40 +321,6 @@
 							<Icon name="bug" size={16} class="text-text-muted shrink-0" />
 							<span>Toggle debug panel</span>
 						</button>
-					{/if}
-					{#if instanceState.instances.length > 1}
-						<div class="border-t border-border-subtle pt-1.5 mt-1">
-							<div class="px-3 py-1 text-xs font-medium text-text-muted">
-								Switch instance
-							</div>
-							{#each instanceState.instances as inst (inst.id)}
-								<button
-									type="button"
-									role="menuitem"
-									class="flex min-h-[44px] w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-sm text-text hover:bg-bg-alt"
-									onclick={() => handleSelectInstance(inst.id)}
-								>
-									<span class="flex items-center gap-2 min-w-0">
-										<span
-											class={"w-2 h-2 rounded-full shrink-0 " +
-												instanceStatusColor(inst.status)}
-										></span>
-										<span class="truncate">{inst.name}</span>
-									</span>
-									{#if currentInstance?.id === inst.id}
-										<Icon name="check" size={14} class="text-accent shrink-0" />
-									{/if}
-								</button>
-							{/each}
-							<button
-								type="button"
-								role="menuitem"
-								class="flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-text-muted hover:bg-bg-alt hover:text-text"
-								onclick={handleManageInstances}
-							>
-								Manage Instances
-							</button>
-						</div>
 					{/if}
 					<button
 						type="button"

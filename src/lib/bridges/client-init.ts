@@ -430,9 +430,6 @@ export async function handleClientConnected(
 		const initModelKey = initModel
 			? `${initModel.providerID}/${initModel.modelID}`
 			: "";
-		const initLocked = activeId
-			? initSettings.lockedPrimeVariants?.[activeId]
-			: undefined;
 		const storedVariant = activeId
 			? initSettings.sessionVariants?.[activeId]
 			: undefined;
@@ -447,7 +444,6 @@ export async function handleClientConnected(
 			overrides.setVariant(activeId, storedVariant);
 		}
 		const currentVariant =
-			initLocked ??
 			inMemoryVariant ??
 			storedVariant ??
 			(activeId
@@ -466,24 +462,7 @@ export async function handleClientConnected(
 			variant: currentVariant,
 			variants: availableVariants,
 			...(activeId ? { sessionId: activeId } : {}),
-			...(initLocked ? { locked: true } : {}),
 		});
-
-		if (activeId) {
-			wsHandler.sendTo(clientId, {
-				type: "variant_lock_info",
-				provider: initModel?.providerID ?? "",
-				model: initModel?.modelID ?? "",
-				sessionId: activeId,
-				prime: initSettings.lockedPrimeVariants?.[activeId] || null,
-				subagent: initModelKey
-					? initSettings.lockedSubagentVariants?.[initModelKey] || null
-					: null,
-				modelDefault: initModelKey
-					? initSettings.defaultVariants?.[initModelKey] || null
-					: null,
-			});
-		}
 
 		// Send default model info to new client
 		if (overrides.defaultModel) {

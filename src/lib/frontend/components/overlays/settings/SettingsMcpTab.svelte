@@ -1,5 +1,5 @@
 <!-- ─── Settings: MCP Servers Tab ─────────────────────────────────────────── -->
-<!-- MCP server status list, connect/disconnect/edit/remove actions, and add form. -->
+<!-- Read-only MCP server status list with connect/disconnect actions. -->
 
 <script lang="ts">
 	import {
@@ -10,16 +10,11 @@
 		mcpState,
 		mcpStatusColor,
 		mcpStatusLabel,
-		removeMcp,
 		requestMcp,
 	} from "../../../stores/mcp.svelte.js";
-	import { confirm } from "../../../stores/ui.svelte.js";
 	import { wsSend } from "../../../stores/ws.svelte.js";
 	import Icon from "../../shared/Icon.svelte";
-	import McpAddForm from "../McpAddForm.svelte";
 
-	/** MCP server being replaced via the add form (null = adding a new one). */
-	let editMcpName = $state<string | null>(null);
 	const mcpServers = $derived(mcpState.servers);
 
 	function handleMcpConnect(server: string) {
@@ -27,19 +22,6 @@
 	}
 	function handleMcpDisconnect(server: string) {
 		disconnectMcp(wsSend, server);
-	}
-	function handleMcpEdit(server: string) {
-		editMcpName = server;
-		document
-			.getElementById("mcp-add-form")
-			?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-	}
-	async function handleMcpRemove(server: string) {
-		const confirmed = await confirm(
-			`Remove MCP server "${server}"? This cannot be undone.`,
-		);
-		if (confirmed) removeMcp(wsSend, server);
-		if (editMcpName === server) editMcpName = null;
 	}
 </script>
 
@@ -73,41 +55,31 @@
 				{#if server.status?.status === "failed" || server.status?.status === "needs_auth"}
 					<div class="mt-1 text-xs text-error break-words">{server.status.error}</div>
 				{/if}
-				<div class="flex flex-wrap gap-2 mt-2">
-					{#if mcpCanConnect(server)}
-						<button
-							class="px-3 min-h-[44px] md:min-h-[36px] text-xs rounded border border-border text-text hover:bg-white/[0.05] cursor-pointer bg-transparent"
-							data-testid="mcp-connect-btn"
-							onclick={() => handleMcpConnect(server.name)}
-						>Connect</button>
-					{/if}
-					{#if mcpCanDisconnect(server)}
-						<button
-							class="px-3 min-h-[44px] md:min-h-[36px] text-xs rounded border border-border text-text hover:bg-white/[0.05] cursor-pointer bg-transparent"
-							data-testid="mcp-disconnect-btn"
-							onclick={() => handleMcpDisconnect(server.name)}
-						>Disconnect</button>
-					{/if}
-					<button
-						class="px-3 min-h-[44px] md:min-h-[36px] text-xs rounded border border-border text-accent hover:bg-accent/10 cursor-pointer bg-transparent"
-						data-testid="mcp-edit-btn"
-						onclick={() => handleMcpEdit(server.name)}
-					>Edit</button>
-					<button
-						class="px-3 min-h-[44px] md:min-h-[36px] text-xs rounded border border-red-700 text-red-500 hover:bg-red-500/10 cursor-pointer bg-transparent"
-						data-testid="mcp-remove-btn"
-						onclick={() => handleMcpRemove(server.name)}
-					>Remove</button>
-				</div>
+				{#if mcpCanConnect(server) || mcpCanDisconnect(server)}
+					<div class="flex flex-wrap gap-2 mt-2">
+						{#if mcpCanConnect(server)}
+							<button
+								type="button"
+								class="px-3 min-h-[44px] md:min-h-[36px] text-xs rounded border border-border text-text hover:bg-white/[0.05] cursor-pointer bg-transparent"
+								data-testid="mcp-connect-btn"
+								onclick={() => handleMcpConnect(server.name)}
+							>Connect</button>
+						{/if}
+						{#if mcpCanDisconnect(server)}
+							<button
+								type="button"
+								class="px-3 min-h-[44px] md:min-h-[36px] text-xs rounded border border-border text-text hover:bg-white/[0.05] cursor-pointer bg-transparent"
+								data-testid="mcp-disconnect-btn"
+								onclick={() => handleMcpDisconnect(server.name)}
+							>Disconnect</button>
+						{/if}
+					</div>
+				{/if}
 			</div>
 		{/each}
 	</div>
 {:else}
-	<div class="text-sm text-text-muted font-brand mb-4">
-		No MCP servers configured. Add one below, or configure servers in your OpenCode config.
+	<div class="text-sm text-text-muted font-brand">
+		No MCP servers configured. Configure servers in your OpenCode config.
 	</div>
 {/if}
-
-<div class="mt-3">
-	<McpAddForm editName={editMcpName} onDone={() => (editMcpName = null)} />
-</div>

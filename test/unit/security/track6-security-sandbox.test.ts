@@ -19,7 +19,6 @@ import type https from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { saveLibraryAgent } from "../../../src/lib/agents/library.js";
 import { AuthManager, hashPin } from "../../../src/lib/auth.js";
 import type { DaemonConfig } from "../../../src/lib/daemon/config-persistence.js";
 import { Daemon } from "../../../src/lib/daemon/daemon.js";
@@ -1054,20 +1053,7 @@ describe("H2/M6/L2: Web Push SSRF pinning, port 443, IPv6 transition blocks, cap
 
 // ─── L3: Explicit 0o600/0o700 File & Dir Modes ──────────────────────────────
 
-describe("L3: Explicit 0o600/0o700 permissions on agent library and project overlay", () => {
-	it("saveLibraryAgent writes agents dir with 0o700 and agent file with 0o600", async () => {
-		const cfgDir = makeTmpDir("agents-mode-");
-		const ok = await saveLibraryAgent(cfgDir, "reviewer", {
-			description: "Code reviewer",
-			prompt: "Review carefully",
-		});
-		expect(ok).toBe(true);
-		expect(statSync(join(cfgDir, "agents")).mode & 0o777).toBe(0o700);
-		expect(statSync(join(cfgDir, "agents", "reviewer.json")).mode & 0o777).toBe(
-			0o600,
-		);
-	});
-
+describe("L3: Explicit 0o600/0o700 permissions on project overlay", () => {
 	it("mergeProjectOverlay writes .opencode dir with 0o700 and opencode.json with 0o600", async () => {
 		const projDir = makeTmpDir("overlay-mode-");
 		await mergeProjectOverlay(projDir, { model: "local/qwen" });

@@ -15,6 +15,7 @@
 		VcsOutboundMessage,
 	} from "../../../vcs-types.js";
 	import { chatState } from "../../stores/chat.svelte.js";
+	import { isCurrentSessionReadOnly } from "../../stores/discovery.svelte.js";
 	import {
 		getLocalPermissions,
 		permissionsState,
@@ -249,16 +250,24 @@
 		}
 	}
 
+	const readOnly = $derived(isCurrentSessionReadOnly());
+
 	async function createWorktree() {
 		const slug = getCurrentSlug();
-		if (!slug || creatingWorktree) return;
+		if (!slug || creatingWorktree || readOnly) return;
 		creatingWorktree = true;
 		try {
+			const headers: Record<string, string> = {
+				"X-Conduit-Workstation": "1",
+			};
+			if (sessionState.currentId) {
+				headers["X-Conduit-Session-Id"] = sessionState.currentId;
+			}
 			const response = await fetch(
 				`/api/code/${encodeURIComponent(slug)}/worktree`,
 				{
 					method: "POST",
-					headers: { "X-Conduit-Workstation": "1" },
+					headers,
 				},
 			);
 			if (!response.ok) throw new Error("Worktree creation failed");
@@ -1043,14 +1052,14 @@
 						>
 							Open worktree and start a session
 						</a>
-					{:else if confirmingWorktree}
+					{:else if confirmingWorktree && !readOnly}
 						<p class="text-xs text-text-muted">
 							Create a new branch and worktree from the current commit. Existing checkout changes stay in place.
 						</p>
 						<button
 							type="button"
-							class="min-h-[44px] underline text-xs bg-transparent border-none text-text cursor-pointer"
-							disabled={creatingWorktree}
+							class="min-h-[44px] underline text-xs bg-transparent border-none text-text cursor-pointer disabled:opacity-50"
+							disabled={creatingWorktree || readOnly}
 							onclick={createWorktree}
 						>
 							{creatingWorktree ? "Creating…" : "Create worktree"}
@@ -1066,11 +1075,18 @@
 					{:else}
 						<button
 							type="button"
-							class="min-h-[44px] underline text-xs bg-transparent border-none text-text cursor-pointer"
+							class="min-h-[44px] underline text-xs bg-transparent border-none text-text cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
+							disabled={readOnly}
+							title={readOnly ? "Disable Read-Only mode to create a new worktree" : undefined}
 							onclick={() => { confirmingWorktree = true; }}
 						>
 							Start in a new worktree
 						</button>
+						{#if readOnly}
+							<p class="text-xs text-text-muted">
+								Disabled while Read-Only mode is active.
+							</p>
+						{/if}
 					{/if}
 				</div>
 			</details>

@@ -71,7 +71,6 @@ vi.mock("../../../src/lib/frontend/stores/ui.svelte.js", () => ({
 	setClientCount: vi.fn(),
 }));
 
-import { credentialState } from "../../../src/lib/frontend/stores/credentials.svelte.js";
 import { mcpState } from "../../../src/lib/frontend/stores/mcp.svelte.js";
 import { serverInfoState } from "../../../src/lib/frontend/stores/server-info.svelte.js";
 import { handleMessage } from "../../../src/lib/frontend/stores/ws.svelte.js";
@@ -80,8 +79,6 @@ beforeEach(() => {
 	showToastMock.mockClear();
 	mcpState.servers = [];
 	mcpState.loaded = false;
-	credentialState.credentials = [];
-	credentialState.loaded = false;
 	serverInfoState.info = null;
 	serverInfoState.loaded = false;
 });
@@ -103,11 +100,6 @@ describe("handleMessage admin routing", () => {
 			templates: [],
 		});
 		expect(mcpState.resources).toHaveLength(1);
-	});
-
-	it("routes credential_list into the credential store", () => {
-		handleMessage({ type: "credential_list", credentials: [] });
-		expect(credentialState.loaded).toBe(true);
 	});
 
 	it("routes server_info into the server-info store", () => {

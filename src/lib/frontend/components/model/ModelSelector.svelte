@@ -16,9 +16,7 @@
 		formatModelName,
 		isProviderConfigured,
 	} from "../../stores/discovery.svelte.js";
-	import { getProxyDetection } from "../../stores/instance.svelte.js";
 	import { sessionState } from "../../stores/session.svelte.js";
-	import { showToast } from "../../stores/ui.svelte.js";
 	import { wsSend } from "../../stores/ws.svelte.js";
 	import {
 		classifyProviderLocality,
@@ -75,7 +73,6 @@
 	});
 
 	function getGroupLocality(group: ProviderGroup): ProviderLocality {
-		const proxy = getProxyDetection();
 		const sampleModelId = group.models[0]?.id;
 		return classifyProviderLocality({
 			providerId: group.provider.id,
@@ -85,7 +82,6 @@
 				? { endpointPort: group.provider.endpointPort }
 				: {}),
 			...(sampleModelId ? { modelId: sampleModelId } : {}),
-			detectedProxyPort: proxy?.found ? proxy.port : null,
 		});
 	}
 
@@ -125,34 +121,6 @@
 			model.id === discoveryState.defaultModelId &&
 			model.provider === discoveryState.defaultProviderId
 		);
-	}
-
-	function isSubagentModel(model: ModelInfo): boolean {
-		return (
-			model.id === discoveryState.subagentModelId &&
-			model.provider === discoveryState.subagentProviderId
-		);
-	}
-
-	function handleSetSubagent(model: ModelInfo, e: MouseEvent) {
-		e.stopPropagation();
-		const variant =
-			model.id === discoveryState.currentModelId &&
-			model.provider === discoveryState.currentProviderId
-				? discoveryState.currentVariant
-				: "";
-		wsSend({
-			type: "set_subagent_model",
-			provider: model.provider,
-			model: model.id,
-			...(variant ? { variant } : {}),
-		});
-		discoveryState.subagentModelId = model.id;
-		discoveryState.subagentProviderId = model.provider;
-		discoveryState.subagentVariant = variant;
-		showToast("Subagent model set — restart OpenCode to apply", {
-			variant: "warn",
-		});
 	}
 
 	function providerSectionClass(group: ProviderGroup): string {
@@ -348,39 +316,10 @@
 										<Icon name="star" size={12} />
 									</span>
 								{/if}
-								{#if !isSubagentModel(model)}
-									<button
-										class="shrink-0 px-1.5 py-1 mr-1 text-xs text-text-dimmer bg-transparent border-none cursor-pointer rounded hover:bg-bg hover:text-text-secondary transition-colors duration-100"
-										title="Set as subagent model (applies after OpenCode restarts)"
-										onclick={(e) => handleSetSubagent(model, e)}
-									>
-										<Icon name="bot" size={12} />
-									</button>
-								{:else}
-									<span
-										class="shrink-0 px-1.5 py-1 mr-1 text-accent [&>svg]:fill-current"
-										title="Subagent model (applies after OpenCode restarts)"
-									>
-										<Icon name="bot" size={12} />
-									</span>
-								{/if}
 							</div>
 						{/each}
 					</div>
 				{/each}
-				{#if discoveryState.subagentModelId}
-					<div
-						class="border-t border-border mt-1 px-3.5 py-2 text-xs text-text-dimmer"
-					>
-						subagents:
-						<span class="text-text-muted"
-							>{discoveryState.subagentModelId}{discoveryState.subagentVariant
-								? `#${discoveryState.subagentVariant}`
-								: ""}</span
-						>
-						— applies after OpenCode restarts
-					</div>
-				{/if}
 			{/if}
 		</div>
 	{/if}

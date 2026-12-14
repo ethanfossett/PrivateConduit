@@ -13,7 +13,6 @@ import { handlePermissionResponse } from "../../../src/lib/handlers/permissions.
 import {
 	getSessionInputDraft,
 	handleInputSync,
-	handleRewind,
 	handleRunCommand,
 } from "../../../src/lib/handlers/prompt.js";
 import {
@@ -437,7 +436,7 @@ describe("handleSetReadOnly OpenCode ruleset sync & restore (C3)", () => {
 });
 
 describe("Read-Only gating of direct WS mutators & fork propagation (C3)", () => {
-	it("blocks save_file, vcs_*, runCommand, rewind(files:true), and pty_create/pty_input with READ_ONLY_BLOCKED", async () => {
+	it("blocks save_file, vcs_*, runCommand, and pty_create/pty_input with READ_ONLY_BLOCKED", async () => {
 		const { deps, overrides, sent } = createMockHandlerDeps();
 		overrides.setReadOnly("ses_main", true);
 
@@ -494,20 +493,6 @@ describe("Read-Only gating of direct WS mutators & fork propagation (C3)", () =>
 			),
 		).toBe(true);
 		expect(deps.client.runCommand).not.toHaveBeenCalled();
-
-		// rewind with files: true is blocked
-		await handleRewind(deps, "c1", { messageId: "m1", files: true });
-		expect(sent.at(-1)?.msg).toMatchObject({
-			type: "error",
-			code: "READ_ONLY_BLOCKED",
-		});
-		expect(deps.client.revertSession).not.toHaveBeenCalled();
-
-		// rewind with files: false (conversation only) is still permitted
-		await handleRewind(deps, "c1", { messageId: "m1", files: false });
-		expect(deps.client.revertSession).toHaveBeenCalledWith("ses_main", "m1", {
-			files: false,
-		});
 
 		// pty_create / terminal_command:create / pty_input
 		await handlePtyCreate(deps, "c1", {});
@@ -680,6 +665,39 @@ describe("Payload validation & per-relay isolation (C3, M9, L4)", () => {
 				allowSecretsOnce: "nope",
 			}),
 		).toContain("allowSecretsOnce");
+
+		// v2 message researchId + researchSourceIndices validation
+		expect(
+			validatePayload("message", {
+				text: "summarize docs",
+				researchId: "search-123",
+				researchSourceIndices: [0, 2, 4],
+			}),
+		).toBeNull();
+		expect(
+			validatePayload("message", {
+				text: "summarize docs",
+				researchId: "   ",
+			}),
+		).toContain("researchId");
+		expect(
+			validatePayload("message", {
+				text: "summarize docs",
+				researchSourceIndices: [0, 5],
+			}),
+		).toContain("researchSourceIndices");
+		expect(
+			validatePayload("message", {
+				text: "summarize docs",
+				researchSourceIndices: [1, 1],
+			}),
+		).toContain("duplicate");
+		expect(
+			validatePayload("message", {
+				text: "summarize docs",
+				researchSourceIndices: [-1],
+			}),
+		).toContain("researchSourceIndices");
 	});
 
 	it("isolates inputDrafts per relay and clears drafts + reaps persistent PTYs on handleDeleteSession", async () => {

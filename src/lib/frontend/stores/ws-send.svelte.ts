@@ -54,29 +54,10 @@ export function rawSend(data: Record<string, unknown>): boolean {
 			return false;
 		}
 	}
-	// WS not open — queue instance management commands for send-on-reconnect.
-	// These are the commands that users trigger from the ConnectOverlay or
-	// SettingsPanel while the connection is down.
-	const type = data["type"] as string;
-	if (
-		type === "instance_start" ||
-		type === "instance_stop" ||
-		type === "instance_add" ||
-		type === "instance_remove" ||
-		type === "instance_update" ||
-		type === "set_project_instance" ||
-		type === "scan_now" ||
-		type === "instance_rename"
-	) {
-		_offlineQueue.push(data);
-		return true;
-	}
 	return false;
 }
 
 // ─── Offline message queue ──────────────────────────────────────────────────
-// Instance management commands sent while WS is closed are queued here
-// and flushed when the connection is re-established.
 
 let _offlineQueue: Record<string, unknown>[] = [];
 

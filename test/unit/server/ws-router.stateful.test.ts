@@ -425,13 +425,6 @@ const validMessageTypes: IncomingMessageType[] = [
 	"pty_resize",
 	"pty_close",
 	"cancel",
-	"rewind",
-	"instance_add",
-	"instance_remove",
-	"instance_start",
-	"instance_stop",
-	"instance_update",
-	"set_project_instance",
 ];
 
 const arbInvalidType = fc

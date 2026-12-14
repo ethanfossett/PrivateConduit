@@ -8,10 +8,7 @@ import {
 	saveRelaySettings,
 } from "../relay/relay-settings.js";
 import { isReadOnlySafeTool, isSessionReadOnly } from "../relay/sse-wiring.js";
-import {
-	isValidSessionId,
-	validateWorkspaceDirectory,
-} from "../server/path-containment.js";
+import { isValidSessionId } from "../server/path-containment.js";
 import { SearchCancelledError } from "../session/session-manager.js";
 import { resolveSessionModel } from "../session/session-model.js";
 import {
@@ -136,38 +133,17 @@ async function sendSessionMetadata(
 					// best effort
 				}
 			}
-			const lockedPrime = settings.lockedPrimeVariants?.[id] || undefined;
 			const inMemory = deps.overrides.getSessionVariant(id);
 			const stored = settings.sessionVariants?.[id];
 			if (inMemory === undefined && stored !== undefined)
 				deps.overrides.setVariant(id, stored);
 			const variant =
-				lockedPrime ??
-				inMemory ??
-				stored ??
-				settings.defaultVariants?.[modelKey] ??
-				"";
+				inMemory ?? stored ?? settings.defaultVariants?.[modelKey] ?? "";
 			deps.wsHandler.sendTo(clientId, {
 				type: "variant_info",
 				variant,
 				variants,
-				...(lockedPrime ? { locked: true } : {}),
 				sessionId: id,
-			});
-			// Per-chat prime lock + project-wide subagent lock, so the indicators
-			// always match the chat being opened.
-			deps.wsHandler.sendTo(clientId, {
-				type: "variant_lock_info",
-				provider: sessionModel?.providerID ?? "",
-				model: sessionModel?.modelID ?? "",
-				sessionId: id,
-				prime: settings.lockedPrimeVariants?.[id] || null,
-				subagent: modelKey
-					? settings.lockedSubagentVariants?.[modelKey] || null
-					: null,
-				modelDefault: modelKey
-					? settings.defaultVariants?.[modelKey] || null
-					: null,
 			});
 		})().catch((err) =>
 			deps.log.warn(
@@ -621,76 +597,6 @@ export async function handleSummarizeSession(
 		deps.wsHandler.sendTo(
 			clientId,
 			RelayError.fromCaught(err, "COMPACT_FAILED").toMessage(),
-		);
-	}
-}
-
-/**
- * Move a session to another directory (v2 POST /session/{id}/move).
- * Subsequent turns run against the new location.
- */
-export async function handleMoveSession(
-	deps: HandlerDeps,
-	clientId: string,
-	payload: PayloadMap["move_session"],
-): Promise<void> {
-	const { sessionId: id, directory } = payload;
-	if (!id) return;
-	if (!isValidSessionId(id)) {
-		deps.wsHandler.sendTo(
-			clientId,
-			new RelayError("Invalid sessionId", {
-				code: "INVALID_REQUEST",
-			}).toMessage(),
-		);
-		return;
-	}
-	if (!directory || typeof directory !== "string") {
-		deps.wsHandler.sendTo(
-			clientId,
-			new RelayError("move_session requires a non-empty 'directory' field", {
-				code: "INVALID_REQUEST",
-			}).toMessage(),
-		);
-		return;
-	}
-	const registeredDirs = [
-		deps.config.projectDir,
-		...(deps.config.getProjects?.().map((p) => p.directory) ?? []),
-	].filter(Boolean);
-	const validation = validateWorkspaceDirectory(directory, {
-		registeredDirs,
-		mustExist: false,
-	});
-	if (!validation.ok) {
-		deps.wsHandler.sendTo(
-			clientId,
-			new RelayError(validation.reason, {
-				code: "FORBIDDEN_PATH",
-			}).toMessage(),
-		);
-		return;
-	}
-	const targetDirectory = validation.resolvedPath;
-	try {
-		await deps.client.moveSession(id, targetDirectory);
-		deps.overrides.clearSession(id);
-		deps.sessionMgr.clearPaginationCursor(id);
-		deps.wsHandler.broadcast({
-			type: "session_moved",
-			sessionId: id,
-			directory: targetDirectory,
-		});
-		// Refresh the session list so the moved session's location is current.
-		await deps.sessionMgr.sendDualSessionLists((msg) =>
-			deps.wsHandler.broadcast(msg),
-		);
-		deps.log.info(`client=${clientId} Moved: ${id} → ${targetDirectory}`);
-	} catch (err) {
-		deps.log.warn(`Move failed for ${id}: ${err}`);
-		deps.wsHandler.sendTo(
-			clientId,
-			RelayError.fromCaught(err, "MOVE_FAILED").toMessage(),
 		);
 	}
 }

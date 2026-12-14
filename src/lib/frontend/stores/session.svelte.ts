@@ -16,7 +16,7 @@ import {
 	stashSessionMessages,
 } from "./chat.svelte.js";
 import { getCurrentSlug, navigate } from "./router.svelte.js";
-import { uiState, updateContextPercent } from "./ui.svelte.js";
+import { updateContextPercent } from "./ui.svelte.js";
 
 // ─── State ──────────────────────────────────────────────────────────────────
 
@@ -180,27 +180,23 @@ export function findSession(id: string): SessionInfo | undefined {
 	);
 }
 
+/** True for top-level sessions and user-forked sessions (excludes ephemeral Task subagents). */
+export function isVisibleSidebarSession(s: SessionInfo): boolean {
+	return !s.parentID || Boolean(s.forkMessageId || s.forkPointTimestamp);
+}
+
 // ─── Derived getters ────────────────────────────────────────────────────────
 // Components should wrap in $derived() for reactive caching.
 
 /** Get sessions filtered by search query (case-insensitive title match).
- *  Subagent sessions (those with a parentID) are excluded when the
- *  hideSubagentSessions UI toggle is active (default). */
+ *  Top-level sessions and user-forked sessions stay visible by default while
+ *  ephemeral Task subagents stay hidden (reachable via ToolSubagentCard). */
 export function getFilteredSessions(): SessionInfo[] {
 	// Active search results take priority (already filtered by server)
 	if (sessionState.searchResults !== null) {
-		return sessionState.searchResults;
+		return sessionState.searchResults.filter(isVisibleSidebarSession);
 	}
-	let sessions: SessionInfo[];
-	if (uiState.hideSubagentSessions) {
-		sessions = sessionState.rootSessions;
-	} else {
-		// Fall back to rootSessions while allSessions hasn't loaded yet
-		sessions =
-			sessionState.allSessions.length > 0
-				? sessionState.allSessions
-				: sessionState.rootSessions;
-	}
+	const sessions = sessionState.rootSessions;
 	const query = sessionState.searchQuery.toLowerCase().trim();
 	if (!query) return sessions;
 	return sessions.filter((s) => s.title.toLowerCase().includes(query));
@@ -280,14 +276,16 @@ export function handleSessionList(
 	}
 
 	if (roots === true) {
-		sessionState.rootSessions = sessions;
+		sessionState.rootSessions = sessions.filter(isVisibleSidebarSession);
 	} else if (roots === false) {
 		sessionState.allSessions = sessions;
+		// Keep top-level sessions AND user-forked sessions visible in the sidebar
+		// while ephemeral Task subagents remain hidden behind ToolSubagentCard.
+		sessionState.rootSessions = sessions.filter(isVisibleSidebarSession);
 	} else {
 		// Backward-compat: untagged session_list (no `roots` field) contains
-		// a mixed bag of sessions. Populate both arrays so the sidebar works
-		// regardless of the subagent toggle state.
-		sessionState.rootSessions = sessions.filter((s) => !s.parentID);
+		// a mixed bag of sessions. Populate both arrays so the sidebar works.
+		sessionState.rootSessions = sessions.filter(isVisibleSidebarSession);
 		sessionState.allSessions = sessions;
 	}
 }
@@ -308,16 +306,16 @@ export function handleSessionSwitched(
 	}
 }
 
-/** Handle a session_forked message — add the new session to the list. */
+/** Handle a session_forked message — add the new user-forked session to both lists. */
 export function handleSessionForked(
 	msg: Extract<RelayMessage, { type: "session_forked" }>,
 ): void {
 	const { session } = msg;
-	// Forked sessions always have parentID (the fork source), so they only
-	// go into allSessions. The next session_list broadcast will update both
-	// arrays authoritatively.
 	if (!sessionState.allSessions.some((s) => s.id === session.id)) {
 		sessionState.allSessions = [session, ...sessionState.allSessions];
+	}
+	if (!sessionState.rootSessions.some((s) => s.id === session.id)) {
+		sessionState.rootSessions = [session, ...sessionState.rootSessions];
 	}
 }
 
@@ -342,7 +340,6 @@ export function requestMoreSearchResults(
 		type: "search_sessions",
 		query,
 		cursor: sessionState.searchCursor,
-		...(uiState.hideSubagentSessions && { roots: true }),
 	});
 }
 

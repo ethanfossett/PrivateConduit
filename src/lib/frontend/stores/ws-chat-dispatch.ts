@@ -23,7 +23,6 @@ import {
 	handleToolStart,
 } from "./chat.svelte.js";
 import { requestInbox } from "./inbox.svelte.js";
-import { clearScanInFlight } from "./instance.svelte.js";
 import { failNewSession, findSession, sessionState } from "./session.svelte.js";
 import { handlePtyError } from "./terminal.svelte.js";
 import { updateTodosFromToolResult } from "./todo.svelte.js";
@@ -247,7 +246,6 @@ export function handleChatError(
 	}
 
 	if (code === "INSTANCE_ERROR") {
-		clearScanInFlight();
 		showToast(msg.message ?? "Instance operation failed", {
 			variant: "warn",
 		});

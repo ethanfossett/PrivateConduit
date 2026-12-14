@@ -733,8 +733,8 @@ describe("ModelSelector viewport-bounded popover", () => {
 
 // ─── 7. Sidebar & SessionList Inline Modals (Zero window.prompt) ─────────────
 
-describe("Sidebar & SessionList inline modals and mobile auto-close", () => {
-	it("Sidebar uses inline dialog instead of window.prompt for Resume with ID", async () => {
+describe("Sidebar & SessionList pruned dialogs and mobile auto-close", () => {
+	it("Sidebar omits Resume with ID and never uses window.prompt", async () => {
 		const sidebarSource = readFileSync(
 			resolve(
 				process.cwd(),
@@ -744,42 +744,15 @@ describe("Sidebar & SessionList inline modals and mobile auto-close", () => {
 		);
 		expect(sidebarSource).not.toMatch(/\bprompt\s*\(/);
 
-		const promptSpy = vi
-			.spyOn(window, "prompt")
-			.mockReturnValue("should-not-be-called");
 		render(Sidebar);
 		flushSync();
 		await tick();
 
-		await fireEvent.click(
-			document.getElementById("resume-session-btn") as HTMLButtonElement,
-		);
-		flushSync();
-		await tick();
-
-		expect(promptSpy).not.toHaveBeenCalled();
-		const dialog = screen.getByRole("dialog");
-		expect(dialog).toBeTruthy();
-
-		const input = document.getElementById(
-			"resume-session-input",
-		) as HTMLInputElement;
-		expect(input.className).toContain("text-[16px]");
-		await fireEvent.input(input, { target: { value: "ses_resume_42" } });
-		flushSync();
-
-		await fireEvent.click(screen.getByRole("button", { name: /^Resume$/i }));
-		flushSync();
-
-		expect(wsSendSpy).toHaveBeenCalledWith({
-			type: "switch_session",
-			sessionId: "ses_resume_42",
-		});
-		expect(screen.queryByRole("dialog")).toBeNull();
-		promptSpy.mockRestore();
+		expect(document.getElementById("resume-session-btn")).toBeNull();
+		expect(document.getElementById("resume-session-input")).toBeNull();
 	});
 
-	it("SessionList uses inline dialog for Move, 16px mobile search input, and closes mobile sidebar on Needs attention click", async () => {
+	it("SessionList has 16px mobile search input, closes mobile sidebar on Needs attention click, and omits Move", async () => {
 		const listSource = readFileSync(
 			resolve(
 				process.cwd(),
@@ -813,6 +786,11 @@ describe("Sidebar & SessionList inline modals and mobile auto-close", () => {
 		flushSync();
 		await tick();
 
+		// Subagent toggle button was pruned from header
+		expect(
+			document.querySelector('[data-testid="subagent-toggle"]'),
+		).toBeNull();
+
 		// Search input uses text-[16px] md:text-sm
 		await fireEvent.click(
 			document.getElementById("search-session-btn") as HTMLButtonElement,
@@ -832,10 +810,7 @@ describe("Sidebar & SessionList inline modals and mobile auto-close", () => {
 		flushSync();
 		expect(uiState.mobileSidebarOpen).toBe(false);
 
-		// Open context menu -> Move opens inline modal (zero window.prompt)
-		const promptSpy = vi
-			.spyOn(window, "prompt")
-			.mockReturnValue("should-not-be-called");
+		// Context menu omits Move and hides Copy resume command on mobile
 		const moreBtn = document.querySelector(
 			'[data-session-id="ses_1"] .session-more-btn',
 		) as HTMLButtonElement;
@@ -843,31 +818,12 @@ describe("Sidebar & SessionList inline modals and mobile auto-close", () => {
 		flushSync();
 		await tick();
 
-		const moveMenuItem = screen.getByRole("button", { name: /Move/i });
-		await fireEvent.click(moveMenuItem);
-		flushSync();
-		await tick();
-
-		expect(promptSpy).not.toHaveBeenCalled();
-		const dialog = screen.getByRole("dialog");
-		expect(dialog).toBeTruthy();
-
-		const dirInput = screen.getByPlaceholderText(
-			"/path/to/directory",
-		) as HTMLInputElement;
-		await fireEvent.input(dirInput, { target: { value: "/tmp/target-dir" } });
-		flushSync();
-
-		await fireEvent.click(screen.getByRole("button", { name: /^Move$/i }));
-		flushSync();
-
-		expect(wsSendSpy).toHaveBeenCalledWith({
-			type: "move_session",
-			sessionId: "ses_1",
-			directory: "/tmp/target-dir",
+		expect(screen.queryByRole("button", { name: /Move/i })).toBeNull();
+		const copyBtn = screen.getByRole("button", {
+			name: /Copy resume command/i,
 		});
-		expect(screen.queryByRole("dialog")).toBeNull();
-		promptSpy.mockRestore();
+		expect(copyBtn.className).toContain("hidden");
+		expect(copyBtn.className).toContain("md:flex");
 	});
 });
 

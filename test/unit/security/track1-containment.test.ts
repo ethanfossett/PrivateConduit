@@ -432,12 +432,6 @@ describe("validation.ts security guards", () => {
 				title: "x",
 			}),
 		).toMatch(/sessionId/);
-		expect(
-			validatePayload("move_session", {
-				sessionId: "..",
-				directory: "/tmp",
-			}),
-		).toMatch(/sessionId/);
 	});
 
 	it("validates get_file_list, get_vcs_diff, and set_log_level", () => {

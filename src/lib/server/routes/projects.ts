@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { loadRelaySettings } from "../../relay/relay-settings.js";
 import type {
 	ApiError,
 	DashboardProjectResponse,
@@ -7,6 +8,7 @@ import type {
 } from "../../shared-types.js";
 import { getVersion } from "../../version.js";
 import { BodyTooLargeError, readBody } from "../http-utils.js";
+import { isValidSessionId } from "../path-containment.js";
 import { matchRoute } from "../route-match.js";
 import { serveStaticFile } from "../static-files.js";
 
@@ -32,6 +34,10 @@ export interface ProjectRouteDeps {
 	removeProject?: ((slug: string) => Promise<void>) | undefined;
 	codeReview?: ((slug: string) => Promise<object>) | undefined;
 	createWorktree?: ((slug: string) => Promise<object>) | undefined;
+	configDir?: string | undefined;
+	isSessionReadOnly?:
+		| ((slug: string, sessionId: string) => boolean)
+		| undefined;
 	hasPin: () => boolean;
 	checkAuth: (req: IncomingMessage) => boolean;
 	onProjectApiRequest?:
@@ -82,6 +88,34 @@ export async function handleProjectApiRoutes(
 			res.writeHead(404);
 			res.end();
 			return true;
+		}
+		if (workstation.op === "worktree") {
+			const rawSessionHeader = req.headers["x-conduit-session-id"];
+			const sessionId =
+				typeof rawSessionHeader === "string" ? rawSessionHeader.trim() : "";
+			if (sessionId && isValidSessionId(sessionId)) {
+				const readOnly =
+					deps.isSessionReadOnly?.(slug, sessionId) ??
+					Boolean(
+						loadRelaySettings(deps.configDir).sessionReadOnly?.[sessionId],
+					);
+				if (readOnly) {
+					res.writeHead(403, {
+						"Content-Type": "application/json",
+						"Cache-Control": "no-store",
+					});
+					res.end(
+						JSON.stringify({
+							error: {
+								code: "READ_ONLY_BLOCKED",
+								message:
+									"Read-Only mode is active for this session. Disable Read-Only mode to create a worktree.",
+							},
+						} satisfies ApiError),
+					);
+					return true;
+				}
+			}
 		}
 		try {
 			const data = await operation(slug);
