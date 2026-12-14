@@ -243,6 +243,21 @@ describe("handlers/prompt Code private research attachment", () => {
 			}),
 		);
 
+		// Retrying with allowSecretsOnce preserves pending research (no 409 RESEARCH_EXPIRED)
+		sendToCalls = [];
+		await handleMessage(deps, "client-1", {
+			text: "Review this documentation",
+			researchId: searchResult.id,
+			researchSourceIndices: [0],
+			allowSecretsOnce: true,
+		});
+		expect(deps.client.sendMessageAsync).toHaveBeenCalledTimes(1);
+		expect(sendToCalls).not.toContainEqual(
+			expect.objectContaining({
+				msg: expect.objectContaining({ code: "RESEARCH_EXPIRED" }),
+			}),
+		);
+
 		// Local model allows the same research excerpt without blocking
 		sendToCalls = [];
 		vi.mocked(backend.readPage).mockResolvedValueOnce(
@@ -263,7 +278,7 @@ describe("handlers/prompt Code private research attachment", () => {
 			researchId: localSearch.id,
 			researchSourceIndices: [0],
 		});
-		expect(deps.client.sendMessageAsync).toHaveBeenCalledTimes(1);
+		expect(deps.client.sendMessageAsync).toHaveBeenCalledTimes(2);
 	});
 
 	it("works identically in Read-Only / Plan mode", async () => {

@@ -52,6 +52,8 @@ export interface RequestRouterDeps {
 	removeProject?: (slug: string) => Promise<void>;
 	codeReview?: (slug: string) => Promise<object>;
 	createWorktree?: (slug: string) => Promise<object>;
+	configDir?: string;
+	isSessionReadOnly?: (slug: string, sessionId: string) => boolean;
 	port: number;
 	isTls: boolean;
 	pushManager?: PushNotificationManager;
@@ -101,6 +103,8 @@ export class RequestRouter {
 	private readonly removeProject?: (slug: string) => Promise<void>;
 	private readonly codeReview: RequestRouterDeps["codeReview"];
 	private readonly createWorktree: RequestRouterDeps["createWorktree"];
+	private readonly configDir?: string;
+	private readonly isSessionReadOnly?: RequestRouterDeps["isSessionReadOnly"];
 	private readonly port: number;
 	private readonly isTls: boolean;
 	private readonly pushManager?: PushNotificationManager;
@@ -122,6 +126,9 @@ export class RequestRouter {
 		if (deps.removeProject) this.removeProject = deps.removeProject;
 		this.codeReview = deps.codeReview;
 		this.createWorktree = deps.createWorktree;
+		if (deps.configDir !== undefined) this.configDir = deps.configDir;
+		if (deps.isSessionReadOnly !== undefined)
+			this.isSessionReadOnly = deps.isSessionReadOnly;
 		this.port = deps.port;
 		this.isTls = deps.isTls;
 		if (deps.pushManager != null) this.pushManager = deps.pushManager;
@@ -379,6 +386,8 @@ export class RequestRouter {
 				removeProject: this.removeProject,
 				codeReview: this.codeReview,
 				createWorktree: this.createWorktree,
+				configDir: this.configDir,
+				isSessionReadOnly: this.isSessionReadOnly,
 				hasPin: () => this.auth.hasPin(),
 				checkAuth: (r: IncomingMessage) => this.checkAuth(r),
 				onProjectApiRequest: this.onProjectApiRequest,

@@ -78,6 +78,11 @@ export async function handleSystemRoutes(
 
 	// Status API (/api/status)
 	if (pathname === "/api/status") {
+		const mullvadHealth = deps.mullvadSearch
+			? await deps.mullvadSearch.getHealthStatus({
+					force: url.searchParams.get("fresh") === "1",
+				})
+			: undefined;
 		const baseBody = deps.getStatusResponse
 			? deps.getStatusResponse()
 			: deps.getHealthResponse
@@ -87,12 +92,10 @@ export async function handleSystemRoutes(
 						projects: deps.projectCount(),
 						uptime: process.uptime(),
 					} satisfies HealthResponse);
-		const body = deps.mullvadSearch
+		const body = mullvadHealth
 			? {
 					...baseBody,
-					mullvad: await deps.mullvadSearch.getHealthStatus({
-						force: url.searchParams.get("fresh") === "1",
-					}),
+					mullvad: mullvadHealth,
 				}
 			: baseBody;
 		res.writeHead(200, { "Content-Type": "application/json" });

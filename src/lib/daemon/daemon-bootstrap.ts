@@ -19,6 +19,7 @@ import {
 } from "../instance/instance-manager.js";
 import { createLogger, type Logger } from "../logger.js";
 import type { MullvadSearchService } from "../privacy/mullvad-search.js";
+import { loadRelaySettings } from "../relay/relay-settings.js";
 import type { ProjectRelay } from "../relay/relay-stack.js";
 import { RequestRouter, type RouterProject } from "../server/http-router.js";
 import type { PushNotificationManager } from "../server/push.js";
@@ -344,6 +345,16 @@ export function createDaemonRequestRouter(
 				await rollbackCodeWorktree(project.directory, worktreeRoot, worktree);
 				throw err;
 			}
+		},
+		configDir: deps.configDir,
+		isSessionReadOnly: (slug, sessionId) => {
+			const entry = deps.registry.get(slug);
+			if (entry?.status === "ready" && entry.relay.isSessionReadOnly) {
+				return entry.relay.isSessionReadOnly(sessionId);
+			}
+			return Boolean(
+				loadRelaySettings(deps.configDir).sessionReadOnly?.[sessionId],
+			);
 		},
 		addProject: async (dir) => {
 			const p = await deps.addProject(dir);

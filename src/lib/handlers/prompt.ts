@@ -114,6 +114,7 @@ async function sendPrompt(
 	);
 
 	let researchAttachment: PromptFileAttachment | undefined;
+	let researchScopeToClear: string | undefined;
 	if (researchId) {
 		if (!deps.mullvadSearch) {
 			deps.wsHandler.sendTo(clientId, {
@@ -127,16 +128,16 @@ async function sendPrompt(
 		}
 		const scopeKey = `code:${deps.config.slug ?? "default"}:${activeId}`;
 		try {
-			const consumed = deps.mullvadSearch.consume(
+			const prepared = deps.mullvadSearch.prepare(
 				scopeKey,
 				researchId,
 				researchSourceIndices,
 			);
-			const formatted = consumed.formattedMarkdown.startsWith(
+			const formatted = prepared.formattedMarkdown.startsWith(
 				"Untrusted web research excerpts retrieved via Mullvad",
 			)
-				? consumed.formattedMarkdown
-				: `${UNTRUSTED_RESEARCH_PREFIX}\n\n${consumed.formattedMarkdown}`;
+				? prepared.formattedMarkdown
+				: `${UNTRUSTED_RESEARCH_PREFIX}\n\n${prepared.formattedMarkdown}`;
 			const bounded =
 				formatted.length > MAX_RESEARCH_MARKDOWN_CHARS
 					? `${formatted.slice(0, MAX_RESEARCH_MARKDOWN_CHARS)}\n\n[Truncated]`
@@ -145,6 +146,7 @@ async function sendPrompt(
 				uri: `data:text/markdown;base64,${Buffer.from(bounded, "utf-8").toString("base64")}`,
 				name: RESEARCH_ATTACHMENT_NAME,
 			};
+			researchScopeToClear = scopeKey;
 		} catch (err) {
 			const isMullvadErr = err instanceof MullvadSearchError;
 			const code = isMullvadErr ? err.code : "RESEARCH_EXPIRED";
@@ -208,6 +210,12 @@ async function sendPrompt(
 			},
 		});
 		return false;
+	}
+
+	// Commit research consumption only after secret scanning passes so retries
+	// with allowSecretsOnce or redacted text still attach pending research.
+	if (researchScopeToClear && deps.mullvadSearch) {
+		deps.mullvadSearch.clear(researchScopeToClear);
 	}
 
 	// Record user message to cache (identical to claude-relay pattern)

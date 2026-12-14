@@ -37,6 +37,7 @@ import { PtyManager } from "./pty-manager.js";
 import type { PtyUpstreamDeps } from "./pty-upstream.js";
 import { loadRelaySettings, parseDefaultModel } from "./relay-settings.js";
 import { wireSessionLifecycle } from "./session-lifecycle-wiring.js";
+import { isSessionReadOnly as checkSessionReadOnly } from "./sse-bridge-handlers.js";
 import { SSEConsumer } from "./sse-consumer.js";
 import { wireSSEConsumer } from "./sse-wiring.js";
 import { wireTimers } from "./timer-wiring.js";
@@ -58,6 +59,8 @@ export interface ProjectRelay {
 	messageCache: MessageCache;
 	/** True when at least one session in this project is busy or retrying. */
 	isAnySessionProcessing(): boolean;
+	/** Cycle-safe Read-Only check across `sessionId` and its parent-map ancestors. */
+	isSessionReadOnly?(sessionId: string): boolean;
 	/** Gracefully stop relay components (SSE + WebSocket). Does NOT stop the HTTP server. */
 	stop(): Promise<void>;
 }
@@ -486,6 +489,12 @@ export async function createProjectRelay(
 			isAnySessionProcessing() {
 				const statuses = statusPoller.getCurrentStatuses();
 				return Object.values(statuses).some((s) => s.type === "busy");
+			},
+
+			isSessionReadOnly(sessionId: string) {
+				return checkSessionReadOnly(sessionId, overrides, () =>
+					sessionMgr.getSessionParentMap(),
+				);
 			},
 
 			async stop() {

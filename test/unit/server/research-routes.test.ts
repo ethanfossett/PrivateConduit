@@ -327,7 +327,7 @@ describe("Research HTTP routes & /api/status Mullvad health", () => {
 		).toBe(404);
 	});
 
-	it("includes mullvad health posture in GET /api/status and Daemon.getStatus()", async () => {
+	it("includes mullvad health posture in GET /api/status atomically and enforces router isSessionReadOnly on worktree", async () => {
 		const verifyMullvad = vi.fn(async () => true);
 		const mullvadSearch = new MullvadSearchService({
 			backend: {
@@ -336,23 +336,51 @@ describe("Research HTTP routes & /api/status Mullvad health", () => {
 				verifyMullvad,
 			},
 		});
+		const createWorktree = vi.fn(async () => ({ slug: "wt-1" }));
+		const isSessionReadOnly = vi.fn(
+			(slug: string, sessionId: string) =>
+				slug === "my-app" && sessionId === "ses_child_ro",
+		);
 
 		const app = await startRouterServer({
 			mullvadSearch,
-			getStatusResponse: () => ({ ok: true, port: 2633 }),
+			createWorktree,
+			isSessionReadOnly,
+			// Reads cached health synchronously (mirrors Daemon.getStatus)
+			getStatusResponse: () => ({
+				ok: true,
+				port: 2633,
+				cachedMullvadStatus: mullvadSearch.getCachedHealthStatus().status,
+			}),
 		});
 		server = app.server;
 
-		const statusRes = await fetch(app.url("/api/status"));
+		const statusRes = await fetch(app.url("/api/status?fresh=1"));
 		expect(statusRes.status).toBe(200);
 		expect(await statusRes.json()).toMatchObject({
 			ok: true,
 			port: 2633,
+			cachedMullvadStatus: "verified",
 			mullvad: {
 				configured: true,
 				status: "verified",
 			},
 		});
+
+		// RequestRouter forwards isSessionReadOnly (covering child subagents) to POST /api/code/:slug/worktree
+		const roWorktreeRes = await fetch(app.url("/api/code/my-app/worktree"), {
+			method: "POST",
+			headers: {
+				"x-conduit-workstation": "1",
+				"x-conduit-session-id": "ses_child_ro",
+			},
+		});
+		expect(roWorktreeRes.status).toBe(403);
+		expect(await roWorktreeRes.json()).toMatchObject({
+			error: { code: "READ_ONLY_BLOCKED" },
+		});
+		expect(isSessionReadOnly).toHaveBeenCalledWith("my-app", "ses_child_ro");
+		expect(createWorktree).not.toHaveBeenCalled();
 
 		const daemon = new Daemon({ port: 4567 });
 		const daemonStatus = daemon.getStatus();

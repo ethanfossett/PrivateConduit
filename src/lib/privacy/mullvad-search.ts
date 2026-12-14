@@ -619,10 +619,11 @@ export class MullvadSearchService {
 	}
 
 	/**
-	 * Atomically validate and consume a pending research search for turn
-	 * attachment, returning untrusted-data formatted markdown.
+	 * Validate and format a pending research search WITHOUT deleting it from the
+	 * pending store (allows outbound secret-guard checks to run before committing
+	 * consumption via `clear(scopeKey)`).
 	 */
-	consume(
+	prepare(
 		scopeKey: string,
 		searchId: string,
 		sourceIndices?: readonly number[],
@@ -669,8 +670,6 @@ export class MullvadSearchService {
 			selectedSources = result.sources.map((src) => ({ ...src }));
 		}
 
-		this.clear(scopeKey);
-
 		return {
 			id: result.id,
 			query: result.query,
@@ -680,6 +679,20 @@ export class MullvadSearchService {
 				sources: selectedSources,
 			}),
 		};
+	}
+
+	/**
+	 * Atomically validate and consume a pending research search for turn
+	 * attachment, returning untrusted-data formatted markdown.
+	 */
+	consume(
+		scopeKey: string,
+		searchId: string,
+		sourceIndices?: readonly number[],
+	): ConsumedResearch {
+		const prepared = this.prepare(scopeKey, searchId, sourceIndices);
+		this.clear(scopeKey);
+		return prepared;
 	}
 
 	/**
