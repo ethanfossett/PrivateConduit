@@ -8,7 +8,7 @@
  * refactor works: the process WILL exit after stop().
  */
 
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -114,37 +114,49 @@ describe("Daemon lifecycle (real services, real timers)", () => {
 
 	it("stop() with a registered project cleans up relay services too", async () => {
 		tmpDir = mkdtempSync(join(tmpdir(), "daemon-lifecycle-"));
+		const projectDir = join(tmpDir, "project");
+		mkdirSync(projectDir);
+		const prevAllowedRoots = process.env["CONDUIT_ALLOWED_ROOTS"];
+		process.env["CONDUIT_ALLOWED_ROOTS"] = tmpDir;
 
-		daemon = new Daemon({
-			configDir: tmpDir,
-			socketPath: join(tmpDir, "relay.sock"),
-			pidPath: join(tmpDir, "daemon.pid"),
-			logPath: join(tmpDir, "daemon.log"),
-			port: 0,
-			keepAwake: false,
-			smartDefault: false,
-		});
+		try {
+			daemon = new Daemon({
+				configDir: tmpDir,
+				socketPath: join(tmpDir, "relay.sock"),
+				pidPath: join(tmpDir, "daemon.pid"),
+				logPath: join(tmpDir, "daemon.log"),
+				port: 0,
+				keepAwake: false,
+				smartDefault: false,
+			});
 
-		await daemon.start();
-		const port = daemon.getStatus().port;
+			await daemon.start();
+			const port = daemon.getStatus().port;
 
-		// Add a project — creates a relay stack with its own services
-		await daemon.addProject(process.cwd());
+			// Add a project — creates a relay stack with its own services
+			await daemon.addProject(projectDir);
 
-		// Let relay services start
-		await new Promise((r) => setTimeout(r, 500));
+			// Let relay services start
+			await new Promise((r) => setTimeout(r, 500));
 
-		// Verify relay is serving
-		const statusBefore = await httpStatus(`http://127.0.0.1:${port}/health`);
-		expect(statusBefore).toBe(200);
+			// Verify relay is serving
+			const statusBefore = await httpStatus(`http://127.0.0.1:${port}/health`);
+			expect(statusBefore).toBe(200);
 
-		// Stop everything — daemon + all relay services
-		await daemon.stop();
-		daemon = null;
-		await new Promise((r) => setTimeout(r, 300));
+			// Stop everything — daemon + all relay services
+			await daemon.stop();
+			daemon = null;
+			await new Promise((r) => setTimeout(r, 300));
 
-		// Everything is gone — expect a connection error
-		const statusAfter = await httpStatus(`http://127.0.0.1:${port}/health`);
-		expect(typeof statusAfter).toBe("string"); // error code, not a status number
+			// Everything is gone — expect a connection error
+			const statusAfter = await httpStatus(`http://127.0.0.1:${port}/health`);
+			expect(typeof statusAfter).toBe("string"); // error code, not a status number
+		} finally {
+			if (prevAllowedRoots === undefined) {
+				delete process.env["CONDUIT_ALLOWED_ROOTS"];
+			} else {
+				process.env["CONDUIT_ALLOWED_ROOTS"] = prevAllowedRoots;
+			}
+		}
 	}, 15_000);
 });
