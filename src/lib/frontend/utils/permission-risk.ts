@@ -2,15 +2,38 @@
 // Pure utilities (no Svelte runtime dependency) for rendering OpenCode v2 and
 // legacy v1 permission payloads cleanly and flagging high-risk operations.
 
+import { scanTextForSecrets } from "../../privacy/secret-scanner.js";
+
+export const PRIVATE_MULLVAD_BADGE = "Via Mullvad VPN" as const;
+
+const PRIVATE_MULLVAD_PREFIX = "private_mullvad__";
+const PRIVATE_MULLVAD_SEARCH_TOOL = "private_mullvad__private_web_search";
+const PRIVATE_MULLVAD_FETCH_TOOL = "private_mullvad__private_web_fetch";
+
 export interface FormattedPermissionDetails {
 	summary: string;
 	fullText: string;
 	truncated: boolean;
+	/** Set to `true` when this permission targets a Private Conduit Mullvad MCP tool. */
+	viaMullvadVpn?: boolean;
+	/** Display badge label (e.g. `"Via Mullvad VPN"`) when applicable. */
+	badge?: string;
 }
 
 export interface PermissionRiskAssessment {
 	level: "high" | "normal";
 	reasons: string[];
+	/** Set to `true` when this permission targets a Private Conduit Mullvad MCP tool. */
+	viaMullvadVpn?: boolean;
+	/** Display badge label (e.g. `"Via Mullvad VPN"`) when applicable. */
+	badge?: string;
+}
+
+export interface MullvadPermissionMetadata {
+	viaMullvadVpn: boolean;
+	badge?: string;
+	allowWildcardPersist: boolean;
+	allowSingleHostPersist: boolean;
 }
 
 const SUMMARY_MAX_CHARS = 300;
@@ -22,6 +45,29 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function formatScalar(value: unknown): string {
 	return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+export function isPrivateMullvadTool(toolName: string): boolean {
+	return toolName.trim().toLowerCase().startsWith(PRIVATE_MULLVAD_PREFIX);
+}
+
+export function getMullvadPermissionMeta(
+	toolName: string,
+): MullvadPermissionMetadata {
+	const normalized = toolName.trim().toLowerCase();
+	if (!normalized.startsWith(PRIVATE_MULLVAD_PREFIX)) {
+		return {
+			viaMullvadVpn: false,
+			allowWildcardPersist: true,
+			allowSingleHostPersist: false,
+		};
+	}
+	return {
+		viaMullvadVpn: true,
+		badge: PRIVATE_MULLVAD_BADGE,
+		allowWildcardPersist: false,
+		allowSingleHostPersist: normalized === PRIVATE_MULLVAD_FETCH_TOOL,
+	};
 }
 
 function buildSummary(fullText: string): FormattedPermissionDetails {
@@ -51,15 +97,114 @@ function buildSummary(fullText: string): FormattedPermissionDetails {
 	};
 }
 
+function pickNestedString(
+	toolInput: Record<string, unknown> | undefined,
+	keys: readonly string[],
+): string | undefined {
+	if (!toolInput) return undefined;
+
+	const containers: Record<string, unknown>[] = [];
+	const meta = isRecord(toolInput["metadata"])
+		? toolInput["metadata"]
+		: undefined;
+	if (meta) {
+		containers.push(meta);
+		for (const nestedKey of ["input", "arguments", "args"]) {
+			const nested = meta[nestedKey];
+			if (isRecord(nested)) containers.push(nested);
+		}
+	}
+	containers.push(toolInput);
+	for (const nestedKey of ["input", "arguments", "args"]) {
+		const nested = toolInput[nestedKey];
+		if (isRecord(nested)) containers.push(nested);
+	}
+
+	for (const container of containers) {
+		for (const key of keys) {
+			const val = container[key];
+			if (typeof val === "string" && val.trim().length > 0) {
+				return val.trim();
+			}
+		}
+	}
+
+	if (Array.isArray(toolInput["patterns"])) {
+		for (const p of toolInput["patterns"]) {
+			if (typeof p === "string" && p.trim().length > 0 && p.trim() !== "*") {
+				return p.trim();
+			}
+		}
+	}
+
+	return undefined;
+}
+
+function extractDisplayHostname(rawUrl: string): string {
+	try {
+		const parsed = new URL(rawUrl);
+		if (parsed.hostname) return parsed.hostname.toLowerCase();
+	} catch {
+		// Fall back to raw value if not a full URL (e.g. hostname pattern)
+	}
+	return rawUrl;
+}
+
+function formatPrivateMullvadDetails(
+	toolName: string,
+	toolInput: Record<string, unknown> | undefined,
+): FormattedPermissionDetails {
+	const normalized = toolName.trim().toLowerCase();
+
+	if (normalized === PRIVATE_MULLVAD_SEARCH_TOOL) {
+		const query = pickNestedString(toolInput, ["query", "q"]);
+		const headline = query
+			? `Mullvad Web Search: ${query}`
+			: "Mullvad Web Search";
+		return {
+			...buildSummary(headline),
+			viaMullvadVpn: true,
+			badge: PRIVATE_MULLVAD_BADGE,
+		};
+	}
+
+	if (normalized === PRIVATE_MULLVAD_FETCH_TOOL) {
+		const rawUrl = pickNestedString(toolInput, ["url", "href", "uri"]);
+		const hostname = rawUrl ? extractDisplayHostname(rawUrl) : undefined;
+		const headline = hostname
+			? `Mullvad Web Fetch: ${hostname}`
+			: "Mullvad Web Fetch";
+		const fullText =
+			rawUrl && hostname && rawUrl !== hostname
+				? `${headline}\n${rawUrl}`
+				: headline;
+		return {
+			...buildSummary(fullText),
+			viaMullvadVpn: true,
+			badge: PRIVATE_MULLVAD_BADGE,
+		};
+	}
+
+	return {
+		...buildSummary(toolName),
+		viaMullvadVpn: true,
+		badge: PRIVATE_MULLVAD_BADGE,
+	};
+}
+
 /**
  * Format permission request details for display.
- * Supports both OpenCode v2 `{ patterns, metadata }` payloads and legacy v1
- * flat tool inputs without silently clipping `fullText`.
+ * Supports Private Conduit Mullvad MCP tools, OpenCode v2 `{ patterns, metadata }`
+ * payloads, and legacy v1 flat tool inputs without silently clipping `fullText`.
  */
 export function formatPermissionDetails(
 	toolName: string,
 	toolInput: Record<string, unknown> | undefined,
 ): FormattedPermissionDetails {
+	if (isPrivateMullvadTool(toolName)) {
+		return formatPrivateMullvadDetails(toolName, toolInput);
+	}
+
 	if (!toolInput) {
 		return { summary: "", fullText: "", truncated: false };
 	}
@@ -264,9 +409,64 @@ function collectStrings(value: unknown, out: string[], depth = 0): void {
 	}
 }
 
+function safeDecodePreview(value: string): string {
+	try {
+		return decodeURIComponent(value);
+	} catch {
+		return value.replace(/%(?:[0-9A-Fa-f]{2})+/g, (seq) => {
+			try {
+				return decodeURIComponent(seq);
+			} catch {
+				return seq;
+			}
+		});
+	}
+}
+
+function hasSecretInStrings(strings: readonly string[]): boolean {
+	const combined = strings.join("\n");
+	if (scanTextForSecrets(combined, "Permission Preview").length > 0) {
+		return true;
+	}
+	for (const raw of strings) {
+		const decoded = safeDecodePreview(raw);
+		if (
+			decoded !== raw &&
+			scanTextForSecrets(decoded, "Permission Preview").length > 0
+		) {
+			return true;
+		}
+		if (raw.includes("?")) {
+			try {
+				const parsed = new URL(raw);
+				const lines: string[] = [];
+				for (const [k, v] of parsed.searchParams.entries()) {
+					lines.push(`${k}=${v}`);
+					const dv = safeDecodePreview(v);
+					if (dv !== v) lines.push(`${k}=${dv}`);
+				}
+				if (
+					lines.length > 0 &&
+					scanTextForSecrets(lines.join("\n"), "Permission Preview").length > 0
+				) {
+					return true;
+				}
+			} catch {
+				// Ignore non-URL strings
+			}
+		}
+	}
+	return false;
+}
+
 function isWildcardPattern(pattern: string): boolean {
 	const trimmed = pattern.trim();
 	return trimmed === "*" || trimmed === "**";
+}
+
+function isMullvadWildcardPattern(pattern: string): boolean {
+	const trimmed = pattern.trim();
+	return trimmed === "*" || trimmed === "**" || trimmed.includes("*");
 }
 
 /**
@@ -277,6 +477,7 @@ export function assessPermissionRisk(
 	toolInput: Record<string, unknown> | undefined,
 	alwaysPatterns?: string[],
 ): PermissionRiskAssessment {
+	const isMullvad = isPrivateMullvadTool(toolName);
 	const strings: string[] = [];
 	if (toolName) strings.push(toolName);
 	collectStrings(toolInput, strings);
@@ -304,6 +505,10 @@ export function assessPermissionRisk(
 		reasons.push("Sensitive or out-of-repo path");
 	}
 
+	if (hasSecretInStrings(strings)) {
+		reasons.push("Potential secret in request");
+	}
+
 	const candidatePatterns: string[] = [];
 	if (alwaysPatterns) candidatePatterns.push(...alwaysPatterns);
 	if (toolInput && Array.isArray(toolInput["patterns"])) {
@@ -311,12 +516,20 @@ export function assessPermissionRisk(
 			if (typeof p === "string") candidatePatterns.push(p);
 		}
 	}
-	if (candidatePatterns.some(isWildcardPattern)) {
+	if (
+		candidatePatterns.some(
+			isMullvad ? isMullvadWildcardPattern : isWildcardPattern,
+		)
+	) {
 		reasons.push("Wildcard approval (*)");
 	}
 
 	return {
 		level: reasons.length > 0 ? "high" : "normal",
 		reasons,
+		...(isMullvad && {
+			viaMullvadVpn: true,
+			badge: PRIVATE_MULLVAD_BADGE,
+		}),
 	};
 }

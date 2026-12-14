@@ -1,0 +1,8 @@
+{
+	"websearch": false,
+	"permission": {
+		"webfetch": "deny",
+		"websearch": "deny",
+		"private_mullvad__*": "ask"
+	}
+}

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
 	assessPermissionRisk,
 	formatPermissionDetails,
+	getMullvadPermissionMeta,
+	PRIVATE_MULLVAD_BADGE,
 } from "../../../src/lib/frontend/utils/permission-risk.js";
 
 describe("formatPermissionDetails", () => {
@@ -220,5 +222,107 @@ describe("assessPermissionRisk", () => {
 			"Sensitive or out-of-repo path",
 			"Wildcard approval (*)",
 		]);
+	});
+});
+
+describe("Private Conduit Mullvad MCP permission formatting & risk", () => {
+	it("formats private_web_search and private_web_fetch with Via Mullvad VPN badge metadata", () => {
+		const search = formatPermissionDetails(
+			"private_mullvad__private_web_search",
+			{
+				metadata: { query: "svelte 5 runes documentation" },
+				patterns: ["svelte 5 runes documentation"],
+			},
+		);
+		expect(search.summary).toBe(
+			"Mullvad Web Search: svelte 5 runes documentation",
+		);
+		expect(search.viaMullvadVpn).toBe(true);
+		expect(search.badge).toBe(PRIVATE_MULLVAD_BADGE);
+
+		const fetched = formatPermissionDetails(
+			"private_mullvad__private_web_fetch",
+			{
+				metadata: { url: "https://docs.svelte.dev/docs/svelte/overview" },
+				patterns: ["docs.svelte.dev"],
+			},
+		);
+		expect(fetched.summary).toContain("Mullvad Web Fetch: docs.svelte.dev");
+		expect(fetched.fullText).toContain(
+			"https://docs.svelte.dev/docs/svelte/overview",
+		);
+		expect(fetched.viaMullvadVpn).toBe(true);
+		expect(fetched.badge).toBe(PRIVATE_MULLVAD_BADGE);
+
+		expect(
+			getMullvadPermissionMeta("private_mullvad__private_web_search"),
+		).toEqual({
+			viaMullvadVpn: true,
+			badge: PRIVATE_MULLVAD_BADGE,
+			allowWildcardPersist: false,
+			allowSingleHostPersist: false,
+		});
+		expect(
+			getMullvadPermissionMeta("private_mullvad__private_web_fetch"),
+		).toEqual({
+			viaMullvadVpn: true,
+			badge: PRIVATE_MULLVAD_BADGE,
+			allowWildcardPersist: false,
+			allowSingleHostPersist: true,
+		});
+	});
+
+	it("returns normal risk with Mullvad badge for clean queries/URLs, and flags high risk on secrets or wildcards", () => {
+		const clean = assessPermissionRisk(
+			"private_mullvad__private_web_fetch",
+			{ metadata: { url: "https://docs.svelte.dev/docs/svelte/overview" } },
+			["docs.svelte.dev"],
+		);
+		expect(clean).toEqual({
+			level: "normal",
+			reasons: [],
+			viaMullvadVpn: true,
+			badge: PRIVATE_MULLVAD_BADGE,
+		});
+
+		const withSecret = assessPermissionRisk(
+			"private_mullvad__private_web_search",
+			{
+				metadata: {
+					query: "debug sk-ant-api03-secretvalue1234567890abcdef",
+				},
+			},
+		);
+		expect(withSecret.level).toBe("high");
+		expect(withSecret.reasons).toContain("Potential secret in request");
+		expect(withSecret.viaMullvadVpn).toBe(true);
+		expect(withSecret.badge).toBe(PRIVATE_MULLVAD_BADGE);
+
+		const withEncodedSecret = assessPermissionRisk(
+			"private_mullvad__private_web_fetch",
+			{
+				metadata: {
+					url: "https://example.com/check?token=sk%2Dant%2Dapi03%2Dsecretvalue1234567890abcdef",
+				},
+			},
+		);
+		expect(withEncodedSecret.level).toBe("high");
+		expect(withEncodedSecret.reasons).toContain("Potential secret in request");
+
+		const withWildcard = assessPermissionRisk(
+			"private_mullvad__private_web_fetch",
+			{ metadata: { url: "https://docs.svelte.dev/" } },
+			["*"],
+		);
+		expect(withWildcard.level).toBe("high");
+		expect(withWildcard.reasons).toContain("Wildcard approval (*)");
+
+		const withSubdomainWildcard = assessPermissionRisk(
+			"private_mullvad__private_web_fetch",
+			{ metadata: { url: "https://docs.svelte.dev/" } },
+			["*.svelte.dev"],
+		);
+		expect(withSubdomainWildcard.level).toBe("high");
+		expect(withSubdomainWildcard.reasons).toContain("Wildcard approval (*)");
 	});
 });

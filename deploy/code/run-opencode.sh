@@ -13,10 +13,18 @@ set -euo pipefail
 #     listeners (e.g. relay daemon, Chat OpenCode, private search, or voice
 #     workers). Ensure all sibling loopback services enforce authentication
 #     (PIN/Basic/Bearer) and do not trust X-Forwarded-For from loopback.
-#   - For untrusted repositories or strictly local/offline work, set
-#     CONDUIT_SANDBOX_NO_NET=1 to enable --unshare-net; only the OpenCode server
-#     port is bridged out to 127.0.0.1 via a private mode-0600 socat Unix socket,
-#     preventing sandboxed code from reaching any other loopback or LAN service.
+#   - For untrusted repositories or Mullvad-only agent web egress, set
+#     CONDUIT_SANDBOX_NO_NET=1 to enable --unshare-net with synthetic DNS
+#     (/etc/hosts + hosts: files, omitting host /etc/resolv.conf):
+#       * /bridge/code.sock bridges OpenCode to 127.0.0.1:$CONDUIT_CODE_PORT.
+#       * Optional CONDUIT_SANDBOX_LLM_TARGET bridges a single LLM upstream
+#         (127.0.0.1:<port> or <hostname>:443) via /bridge/llm.sock.
+#       * Optional CONDUIT_MULLVAD_MCP_SOCK bind-mounts the host Private Conduit
+#         Mullvad MCP UDS read-only at /bridge/mullvad-mcp.sock and exposes it
+#         inside the netns on 127.0.0.1:${CONDUIT_MULLVAD_MCP_PORT:-8755}.
+#       * Read-only OPENCODE_CONFIG=/code-opencode.json denies native
+#         webfetch/websearch and sets private_mullvad__* to "ask" with zero
+#         writes into $workspace/.opencode/opencode.json.
 
 dry_run="${CONDUIT_SANDBOX_DRY_RUN:-0}"
 positional_workspace=""
@@ -55,11 +63,18 @@ contains_newline() {
   [[ "$val" == *$'\n'* || "$val" == *$'\r'* ]]
 }
 
+validate_unprivileged_port() {
+  local val="$1"
+  [[ "$val" =~ ^[1-9][0-9]{3,4}$ ]] && ((10#$val >= 1024 && 10#$val <= 65535))
+}
+
 is_same_or_subpath() {
   local candidate="$1"
   local prefix="$2"
   [[ -n "$prefix" && ("$candidate" == "$prefix" || "$candidate" == "$prefix"/*) ]]
 }
+
+script_dir="$(dirname "$(realpath -- "$0")")"
 
 host_home_raw="${HOME:-}"
 host_home_real=""
@@ -184,7 +199,7 @@ fi
 
 # 2. Validate port
 code_port="${CONDUIT_CODE_PORT:-4097}"
-if [[ ! "$code_port" =~ ^[1-9][0-9]{3,4}$ ]] || ((10#$code_port < 1024 || 10#$code_port > 65535)); then
+if ! validate_unprivileged_port "$code_port"; then
   echo "Error: CONDUIT_CODE_PORT must be an integer from 1024 to 65535." >&2
   exit 1
 fi
@@ -226,14 +241,136 @@ if [[ -n "${OPENCODE_SERVER_PASSWORD:-}" ]]; then
   has_password=1
 fi
 
-# 5. Validate network isolation setting
+# 5. Validate network isolation & read-only policy settings
 # When CONDUIT_SANDBOX_NO_NET=0 (default), the host network namespace (including
 # 127.0.0.1 loopback services) is shared with the sandbox. Set
 # CONDUIT_SANDBOX_NO_NET=1 to isolate the network namespace (--unshare-net) and
-# bridge only CONDUIT_CODE_PORT via a private Unix socket.
+# bridge only explicitly configured Unix sockets.
 no_net=0
 if [[ "${CONDUIT_SANDBOX_NO_NET:-0}" == "1" ]]; then
   no_net=1
+fi
+
+mullvad_only=0
+if [[ "${CONDUIT_SANDBOX_MULLVAD_ONLY:-0}" == "1" ]]; then
+  mullvad_only=1
+fi
+
+use_policy=0
+policy_file=""
+if ((mullvad_only)) || ((no_net)) && [[ "${CONDUIT_SANDBOX_DISABLE_POLICY:-0}" != "1" ]]; then
+  use_policy=1
+  raw_policy="${CONDUIT_CODE_OPENCODE_POLICY:-$script_dir/opencode-policy.json}"
+  if contains_newline "$raw_policy"; then
+    echo "Error: CONDUIT_CODE_OPENCODE_POLICY must not contain newlines." >&2
+    exit 1
+  fi
+  if [[ ! -f "$raw_policy" ]]; then
+    echo "Error: OpenCode policy file does not exist: $raw_policy" >&2
+    exit 1
+  fi
+  policy_file="$(realpath -- "$raw_policy")"
+  if is_blocked_ro_bind "$policy_file"; then
+    echo "Error: CONDUIT_CODE_OPENCODE_POLICY rejects sensitive path: $raw_policy" >&2
+    exit 1
+  fi
+fi
+
+# 5a. Validate optional single-destination LLM bridge (only active under --unshare-net)
+has_llm_bridge=0
+llm_target=""
+llm_remote_host=""
+llm_local_bind=""
+llm_local_port=""
+
+if ((no_net)) && [[ -n "${CONDUIT_SANDBOX_LLM_TARGET:-}" ]]; then
+  raw_llm_target="$CONDUIT_SANDBOX_LLM_TARGET"
+  if contains_newline "$raw_llm_target"; then
+    echo "Error: CONDUIT_SANDBOX_LLM_TARGET must not contain newlines." >&2
+    exit 1
+  fi
+
+  if [[ "$raw_llm_target" =~ ^127\.0\.0\.1:([1-9][0-9]{0,4})$ ]]; then
+    target_port="${BASH_REMATCH[1]}"
+    if ((10#$target_port < 1 || 10#$target_port > 65535)); then
+      echo "Error: CONDUIT_SANDBOX_LLM_TARGET loopback port must be 1-65535." >&2
+      exit 1
+    fi
+    has_llm_bridge=1
+    llm_target="127.0.0.1:$target_port"
+    llm_local_bind="127.0.0.1"
+    llm_local_port="${CONDUIT_SANDBOX_LLM_LOCAL_PORT:-$target_port}"
+  elif [[ "$raw_llm_target" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+):443$ ]]; then
+    candidate_host="${BASH_REMATCH[1]}"
+    # Reject numeric-only dotted strings (IPv4 literals)
+    if [[ "$candidate_host" =~ ^[0-9.]+$ ]]; then
+      echo "Error: CONDUIT_SANDBOX_LLM_TARGET remote host must be a valid hostname, not an IP literal." >&2
+      exit 1
+    fi
+    has_llm_bridge=1
+    llm_remote_host="$candidate_host"
+    llm_target="${candidate_host}:443"
+    llm_local_bind="127.0.0.2"
+    llm_local_port="${CONDUIT_SANDBOX_LLM_LOCAL_PORT:-8443}"
+  else
+    echo "Error: CONDUIT_SANDBOX_LLM_TARGET must be '127.0.0.1:<port>' or '<hostname>:443'." >&2
+    exit 1
+  fi
+
+  if ! validate_unprivileged_port "$llm_local_port"; then
+    echo "Error: CONDUIT_SANDBOX_LLM_LOCAL_PORT must be an integer from 1024 to 65535." >&2
+    exit 1
+  fi
+  if [[ "$llm_local_bind" == "127.0.0.1" && "$llm_local_port" == "$code_port" ]]; then
+    echo "Error: CONDUIT_SANDBOX_LLM_LOCAL_PORT must not collide with CONDUIT_CODE_PORT." >&2
+    exit 1
+  fi
+fi
+
+# 5b. Validate optional Mullvad MCP UDS bridge (only active under --unshare-net)
+has_mullvad_mcp=0
+mullvad_mcp_sock=""
+mullvad_mcp_port="${CONDUIT_MULLVAD_MCP_PORT:-8755}"
+
+if ((no_net)) && [[ -n "${CONDUIT_MULLVAD_MCP_SOCK:-}" ]]; then
+  raw_mcp_sock="$CONDUIT_MULLVAD_MCP_SOCK"
+  if contains_newline "$raw_mcp_sock"; then
+    echo "Error: CONDUIT_MULLVAD_MCP_SOCK must not contain newlines." >&2
+    exit 1
+  fi
+  if ! validate_unprivileged_port "$mullvad_mcp_port"; then
+    echo "Error: CONDUIT_MULLVAD_MCP_PORT must be an integer from 1024 to 65535." >&2
+    exit 1
+  fi
+  if [[ "$mullvad_mcp_port" == "$code_port" ]]; then
+    echo "Error: CONDUIT_MULLVAD_MCP_PORT must not collide with CONDUIT_CODE_PORT." >&2
+    exit 1
+  fi
+  if ((has_llm_bridge)) && [[ "$llm_local_bind" == "127.0.0.1" && "$mullvad_mcp_port" == "$llm_local_port" ]]; then
+    echo "Error: CONDUIT_MULLVAD_MCP_PORT must not collide with CONDUIT_SANDBOX_LLM_LOCAL_PORT." >&2
+    exit 1
+  fi
+
+  norm_mcp_sock="$(realpath -m -- "$raw_mcp_sock")"
+  if is_blocked_ro_bind "$norm_mcp_sock"; then
+    echo "Error: CONDUIT_MULLVAD_MCP_SOCK rejects sensitive path: $raw_mcp_sock" >&2
+    exit 1
+  fi
+
+  if [[ "$dry_run" == "1" ]]; then
+    mullvad_mcp_sock="$norm_mcp_sock"
+  else
+    if [[ ! -S "$raw_mcp_sock" ]]; then
+      echo "Error: CONDUIT_MULLVAD_MCP_SOCK must be an existing Unix socket: $raw_mcp_sock" >&2
+      exit 1
+    fi
+    mullvad_mcp_sock="$(realpath -- "$raw_mcp_sock")"
+    if is_blocked_ro_bind "$mullvad_mcp_sock"; then
+      echo "Error: CONDUIT_MULLVAD_MCP_SOCK rejects sensitive path: $mullvad_mcp_sock" >&2
+      exit 1
+    fi
+  fi
+  has_mullvad_mcp=1
 fi
 
 # 6. Validate opt-in read-only toolchain binds
@@ -326,17 +463,32 @@ for sys_path in /bin /sbin /lib /lib64; do
   fi
 done
 
-for etc_path in \
-  /etc/ssl \
-  /etc/ca-certificates \
-  /etc/resolv.conf \
-  /etc/hosts \
-  /etc/nsswitch.conf \
-  /etc/passwd \
-  /etc/group \
-  /etc/localtime \
-  /etc/alternatives
-do
+if ((no_net)); then
+  # Under --unshare-net, never mount host /etc/resolv.conf, /etc/hosts, or
+  # /etc/nsswitch.conf; synthetic DNS hygiene files are mounted below.
+  etc_paths=(
+    /etc/ssl
+    /etc/ca-certificates
+    /etc/passwd
+    /etc/group
+    /etc/localtime
+    /etc/alternatives
+  )
+else
+  etc_paths=(
+    /etc/ssl
+    /etc/ca-certificates
+    /etc/resolv.conf
+    /etc/hosts
+    /etc/nsswitch.conf
+    /etc/passwd
+    /etc/group
+    /etc/localtime
+    /etc/alternatives
+  )
+fi
+
+for etc_path in "${etc_paths[@]}"; do
   if [[ -e "$etc_path" ]]; then
     bwrap_args+=(--ro-bind "$(realpath -- "$etc_path")" "$etc_path")
   fi
@@ -354,6 +506,10 @@ bwrap_args+=(
   --bind "$workspace" "$workspace"
   --chdir "$workspace"
 )
+
+if ((use_policy)); then
+  bwrap_args+=(--ro-bind "$policy_file" /code-opencode.json)
+fi
 
 if ((${#ro_bind_args[@]} > 0)); then
   bwrap_args+=("${ro_bind_args[@]}")
@@ -387,8 +543,24 @@ if ((no_net)); then
     trap cleanup EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
+
+    if [[ -n "$llm_remote_host" ]]; then
+      printf '127.0.0.1 localhost\n127.0.0.2 %s\n' "$llm_remote_host" > "$code_bridge/hosts"
+    else
+      printf '127.0.0.1 localhost\n' > "$code_bridge/hosts"
+    fi
+    printf 'hosts: files\n' > "$code_bridge/nsswitch.conf"
   fi
-  bwrap_args+=(--bind "$code_bridge" /bridge)
+
+  bwrap_args+=(
+    --bind "$code_bridge" /bridge
+    --ro-bind "$code_bridge/hosts" /etc/hosts
+    --ro-bind "$code_bridge/nsswitch.conf" /etc/nsswitch.conf
+  )
+
+  if ((has_mullvad_mcp)); then
+    bwrap_args+=(--ro-bind "$mullvad_mcp_sock" /bridge/mullvad-mcp.sock)
+  fi
 fi
 
 bwrap_args+=(
@@ -400,20 +572,40 @@ bwrap_args+=(
   --setenv CONDUIT_SANDBOX_NO_NET "$no_net"
 )
 
-if ((no_net)); then
-  bwrap_args+=(--setenv OPENCODE_DISABLE_MODELS_FETCH 1)
+if ((use_policy)); then
+  bwrap_args+=(--setenv OPENCODE_CONFIG /code-opencode.json)
 fi
 
-if ((no_net && has_password)); then
+if ((no_net)); then
+  bwrap_args+=(--setenv OPENCODE_DISABLE_MODELS_FETCH 1)
+  if [[ -n "$llm_remote_host" && -e /etc/ssl/certs/ca-certificates.crt ]]; then
+    bwrap_args+=(--setenv NODE_EXTRA_CA_CERTS /etc/ssl/certs/ca-certificates.crt)
+  fi
+  if ((has_mullvad_mcp)); then
+    bwrap_args+=(
+      --setenv CONDUIT_MULLVAD_MCP_BRIDGE 1
+      --setenv CONDUIT_MULLVAD_MCP_PORT "$mullvad_mcp_port"
+    )
+  fi
+fi
+
+if ((no_net)); then
+  inner_cmd=""
+  if ((has_password)); then
+    inner_cmd+='IFS= read -r OPENCODE_SERVER_PASSWORD; export OPENCODE_SERVER_PASSWORD; '
+  fi
+  inner_cmd+='socat "UNIX-LISTEN:/bridge/code.sock,mode=0600,fork" "TCP4:127.0.0.1:$1" & '
+  if ((has_llm_bridge)); then
+    inner_cmd+="socat \"TCP4-LISTEN:${llm_local_port},bind=${llm_local_bind},reuseaddr,fork\" \"UNIX-CONNECT:/bridge/llm.sock\" & "
+  fi
+  if ((has_mullvad_mcp)); then
+    inner_cmd+="socat \"TCP4-LISTEN:${mullvad_mcp_port},bind=127.0.0.1,reuseaddr,fork\" \"UNIX-CONNECT:/bridge/mullvad-mcp.sock\" & "
+  fi
+  inner_cmd+='exec /usr/local/bin/opencode serve --hostname 127.0.0.1 --port "$1" </dev/null'
+
   bwrap_args+=(
     -- /bin/sh -eu -c
-    'IFS= read -r OPENCODE_SERVER_PASSWORD; export OPENCODE_SERVER_PASSWORD; socat "UNIX-LISTEN:/bridge/code.sock,mode=0600,fork" "TCP4:127.0.0.1:$1" & exec /usr/local/bin/opencode serve --hostname 127.0.0.1 --port "$1" </dev/null'
-    code-opencode "$code_port"
-  )
-elif ((no_net)); then
-  bwrap_args+=(
-    -- /bin/sh -eu -c
-    'socat "UNIX-LISTEN:/bridge/code.sock,mode=0600,fork" "TCP4:127.0.0.1:$1" & exec /usr/local/bin/opencode serve --hostname 127.0.0.1 --port "$1" </dev/null'
+    "$inner_cmd"
     code-opencode "$code_port"
   )
 elif ((has_password)); then
@@ -443,6 +635,13 @@ if ((no_net)); then
     "TCP4-LISTEN:$code_port,bind=127.0.0.1,reuseaddr,fork" \
     "UNIX-CONNECT:$code_bridge/code.sock" &
   code_pids+=("$!")
+
+  if ((has_llm_bridge)); then
+    env -u OPENCODE_SERVER_PASSWORD "$code_socat" \
+      "UNIX-LISTEN:$code_bridge/llm.sock,mode=0600,fork" \
+      "TCP4:$llm_target,connect-timeout=10" &
+    code_pids+=("$!")
+  fi
 
   if ((has_password)); then
     bwrap "${bwrap_args[@]}" < <(printf '%s\n' "$OPENCODE_SERVER_PASSWORD") &

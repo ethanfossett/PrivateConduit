@@ -17,28 +17,73 @@ import type { SSEWiringDeps } from "./sse-wiring.js";
 
 // ─── Read-Only Safe Tools ────────────────────────────────────────────────────
 
-const READ_ONLY_SAFE_TOOLS: ReadonlySet<string> = new Set([
+const BASE_READ_ONLY_SAFE_TOOLS: ReadonlySet<string> = new Set([
 	"read",
 	"glob",
 	"grep",
 	"list",
 	"ls",
 	"lsp",
-	"webfetch",
-	"websearch",
 	"todoread",
 	"question",
 	"ask_user",
+	"private_mullvad__private_web_search",
+	"private_mullvad__private_web_fetch",
 ]);
+
+const NATIVE_WEB_TOOLS: ReadonlySet<string> = new Set([
+	"webfetch",
+	"websearch",
+]);
+
+export interface ReadOnlyToolOptions {
+	/**
+	 * When true, native `webfetch` and `websearch` are excluded from
+	 * Read-Only safe tools so only Mullvad MCP web tools may reach
+	 * PermissionBridge. Defaults to `isMullvadOnlyEgressActive()`.
+	 */
+	mullvadOnly?: boolean;
+}
+
+/**
+ * Returns true when Mullvad-only egress isolation is active via environment
+ * flags (`CONDUIT_SANDBOX_MULLVAD_ONLY=1`, `CONDUIT_SANDBOX_NO_NET=1`, or
+ * `CONDUIT_MULLVAD_MCP_BRIDGE=1`).
+ */
+export function isMullvadOnlyEgressActive(
+	env: NodeJS.ProcessEnv = process.env,
+): boolean {
+	return (
+		env["CONDUIT_SANDBOX_MULLVAD_ONLY"] === "1" ||
+		env["CONDUIT_SANDBOX_NO_NET"] === "1" ||
+		env["CONDUIT_MULLVAD_MCP_BRIDGE"] === "1"
+	);
+}
 
 const MAX_READ_ONLY_ANCESTOR_DEPTH = 32;
 
 /**
- * Returns true ONLY for read-only inspection/question tools that are permitted
- * while Read-Only / Plan Safety Mode is enabled on a session.
+ * Returns true ONLY for read-only inspection/question tools (and Private
+ * Conduit Mullvad read-only web tools, which still require `permission: "ask"`)
+ * that are permitted to reach `PermissionBridge` while Read-Only / Plan Safety
+ * Mode is enabled on a session.
+ *
+ * When Mullvad-only egress is active, native `webfetch` and `websearch` are
+ * excluded and auto-rejected in Read-Only mode as well.
  */
-export function isReadOnlySafeTool(toolName: string): boolean {
-	return READ_ONLY_SAFE_TOOLS.has(toolName.trim().toLowerCase());
+export function isReadOnlySafeTool(
+	toolName: string,
+	options?: ReadOnlyToolOptions,
+): boolean {
+	const normalized = toolName.trim().toLowerCase();
+	if (BASE_READ_ONLY_SAFE_TOOLS.has(normalized)) {
+		return true;
+	}
+	const mullvadOnly = options?.mullvadOnly ?? isMullvadOnlyEgressActive();
+	if (!mullvadOnly && NATIVE_WEB_TOOLS.has(normalized)) {
+		return true;
+	}
+	return false;
 }
 
 /**

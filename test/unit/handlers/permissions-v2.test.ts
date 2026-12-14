@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +6,7 @@ import {
 	handleAskUserResponse,
 	handlePermissionResponse,
 	handleQuestionReject,
+	isValidSinglePublicHostname,
 } from "../../../src/lib/handlers/permissions.js";
 import type { PermissionId } from "../../../src/lib/shared-types.js";
 import { createMockHandlerDeps } from "../../helpers/mock-factories.js";
@@ -416,6 +417,210 @@ describe("handlers/permissions v2", () => {
 			await handleQuestionReject(deps, "c1", { toolId: "" });
 
 			expect(deps.client.rejectQuestion).not.toHaveBeenCalled();
+		});
+	});
+
+	// ─── Private Conduit Mullvad MCP permission guardrails ───────────────────
+
+	describe("private_mullvad__* permission guardrails", () => {
+		it("validates single public hostnames strictly (blocks wildcards, IPs, internal/Tailnet suffixes)", () => {
+			expect(isValidSinglePublicHostname("docs.svelte.dev")).toBe(true);
+			expect(isValidSinglePublicHostname("developer.mozilla.org")).toBe(true);
+
+			for (const invalid of [
+				"*",
+				"**",
+				"*.svelte.dev",
+				"https://docs.svelte.dev",
+				"docs.svelte.dev/path",
+				"docs.svelte.dev:443",
+				"127.0.0.1",
+				"10.0.0.1",
+				"8.8.8.8",
+				"::1",
+				"localhost",
+				"printer.local",
+				"api.internal",
+				"node.tailnet.ts.net",
+				"hidden.onion",
+			]) {
+				expect(isValidSinglePublicHostname(invalid), invalid).toBe(false);
+			}
+		});
+
+		it("allows 'Allow Once' on both private_web_search and private_web_fetch", async () => {
+			for (const toolName of [
+				"private_mullvad__private_web_search",
+				"private_mullvad__private_web_fetch",
+			]) {
+				const deps = makeDeps();
+				vi.mocked(deps.permissionBridge.onPermissionResponse).mockReturnValue({
+					requestId: pid(`perm-once-${toolName}`),
+					sessionId: "ses-1",
+					toolName,
+					mapped: "once",
+				} as never);
+
+				await handlePermissionResponse(deps, "c1", {
+					requestId: pid(`perm-once-${toolName}`),
+					decision: "allow",
+				});
+
+				expect(deps.client.replyPermission).toHaveBeenCalledWith({
+					id: `perm-once-${toolName}`,
+					sessionId: "ses-1",
+					decision: "once",
+				});
+				const addSessionPermission = (
+					deps.client as unknown as {
+						addSessionPermission: ReturnType<typeof vi.fn>;
+					}
+				).addSessionPermission;
+				expect(addSessionPermission).not.toHaveBeenCalled();
+			}
+		});
+
+		it("blocks wildcard '*' and tool-wide persistence on private_mullvad__* (downgrades to once, zero persist)", async () => {
+			const cases: Array<{
+				toolName: string;
+				persistScope: "tool" | "pattern";
+				persistPattern?: string;
+			}> = [
+				{
+					toolName: "private_mullvad__private_web_fetch",
+					persistScope: "pattern",
+					persistPattern: "*",
+				},
+				{
+					toolName: "private_mullvad__private_web_fetch",
+					persistScope: "pattern",
+					persistPattern: "*.svelte.dev",
+				},
+				{
+					toolName: "private_mullvad__private_web_fetch",
+					persistScope: "tool",
+				},
+				{
+					toolName: "private_mullvad__private_web_fetch",
+					persistScope: "pattern",
+					persistPattern: "127.0.0.1",
+				},
+				{
+					toolName: "private_mullvad__private_web_fetch",
+					persistScope: "pattern",
+					persistPattern: "box.tailnet.ts.net",
+				},
+				{
+					toolName: "private_mullvad__private_web_search",
+					persistScope: "pattern",
+					persistPattern: "docs.svelte.dev",
+				},
+				{
+					toolName: "private_mullvad__private_web_search",
+					persistScope: "tool",
+				},
+			];
+
+			for (const [idx, c] of cases.entries()) {
+				const deps = makeDeps();
+				const reqId = pid(`perm-mullvad-block-${idx}`);
+				vi.mocked(deps.permissionBridge.onPermissionResponse).mockReturnValue({
+					requestId: reqId,
+					sessionId: "ses-1",
+					toolName: c.toolName,
+					mapped: "always",
+				} as never);
+
+				await handlePermissionResponse(deps, "c1", {
+					requestId: reqId,
+					decision: "allow_always",
+					persistScope: c.persistScope,
+					...(c.persistPattern !== undefined && {
+						persistPattern: c.persistPattern,
+					}),
+				});
+
+				expect(deps.client.replyPermission).toHaveBeenCalledWith({
+					id: reqId,
+					sessionId: "ses-1",
+					decision: "once",
+				});
+				expect(deps.wsHandler.broadcast).toHaveBeenCalledWith({
+					type: "permission_resolved",
+					requestId: reqId,
+					decision: "once",
+				});
+				const addSessionPermission = (
+					deps.client as unknown as {
+						addSessionPermission: ReturnType<typeof vi.fn>;
+					}
+				).addSessionPermission;
+				expect(addSessionPermission).not.toHaveBeenCalled();
+				expect(existsSync(join(tempDir, ".opencode", "opencode.json"))).toBe(
+					false,
+				);
+			}
+		});
+
+		it("permits single public FQDN session persistence ONLY for private_web_fetch and never pollutes .opencode/opencode.json", async () => {
+			const deps = makeDeps();
+			const reqId = pid("perm-mullvad-host-ok");
+			vi.mocked(deps.permissionBridge.onPermissionResponse).mockReturnValue({
+				requestId: reqId,
+				sessionId: "ses-1",
+				toolName: "private_mullvad__private_web_fetch",
+				mapped: "always",
+			} as never);
+
+			await handlePermissionResponse(deps, "c1", {
+				requestId: reqId,
+				decision: "allow_always",
+				persistScope: "pattern",
+				persistPattern: "Docs.Svelte.Dev",
+			});
+
+			expect(deps.client.replyPermission).toHaveBeenCalledWith({
+				id: reqId,
+				sessionId: "ses-1",
+				decision: "once",
+			});
+			const addSessionPermission = (
+				deps.client as unknown as {
+					addSessionPermission: ReturnType<typeof vi.fn>;
+				}
+			).addSessionPermission;
+			expect(addSessionPermission).toHaveBeenCalledWith("ses-1", {
+				action: "private_mullvad__private_web_fetch",
+				resource: "docs.svelte.dev",
+				effect: "allow",
+			});
+
+			// Even if addSessionPermission rejects, never write .opencode/opencode.json
+			const depsFail = makeDeps();
+			const reqId2 = pid("perm-mullvad-host-nofallback");
+			vi.mocked(depsFail.permissionBridge.onPermissionResponse).mockReturnValue(
+				{
+					requestId: reqId2,
+					sessionId: "ses-1",
+					toolName: "private_mullvad__private_web_fetch",
+					mapped: "always",
+				} as never,
+			);
+			(
+				depsFail.client as unknown as {
+					addSessionPermission: ReturnType<typeof vi.fn>;
+				}
+			).addSessionPermission.mockRejectedValue(new Error("404"));
+
+			await handlePermissionResponse(depsFail, "c1", {
+				requestId: reqId2,
+				decision: "allow_always",
+				persistScope: "pattern",
+				persistPattern: "docs.svelte.dev",
+			});
+			expect(existsSync(join(tempDir, ".opencode", "opencode.json"))).toBe(
+				false,
+			);
 		});
 	});
 });

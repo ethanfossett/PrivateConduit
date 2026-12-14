@@ -6,7 +6,12 @@ WorkingDirectory=%h/Projects/PrivateConduit-Testing
 Environment=CONDUIT_CODE_PORT=4097
 Environment=CONDUIT_CODE_OPENCODE_BINARY=%h/.opencode/bin/opencode
 Environment=CONDUIT_CODE_WORKSPACE=%h/Projects/PrivateConduit-Testing
-EnvironmentFile=%h/.config/privateconduit/testing-code.env
+# Optional env file for secrets & sandbox profile. Supports both:
+#   - CONDUIT_SANDBOX_NO_NET=0 (default shared network namespace)
+#   - CONDUIT_SANDBOX_NO_NET=1 (--unshare-net + read-only OPENCODE_CONFIG)
+#     with optional CONDUIT_SANDBOX_LLM_TARGET, CONDUIT_SANDBOX_LLM_LOCAL_PORT,
+#     CONDUIT_MULLVAD_MCP_SOCK, and CONDUIT_MULLVAD_MCP_PORT (default 8755).
+EnvironmentFile=-%h/.config/privateconduit/testing-code.env
 ExecStart=%h/Projects/PrivateConduit-Testing/deploy/code/run-opencode.sh
 Restart=on-failure
 RestartSec=3

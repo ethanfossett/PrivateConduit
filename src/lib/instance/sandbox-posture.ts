@@ -4,6 +4,22 @@ import { isLoopbackUrl } from "./instance-manager.js";
 
 export type SandboxPostureSource = "process" | "env" | "unknown";
 
+export type WebEgressMode =
+	| "mullvad_verified"
+	| "offline"
+	| "mullvad_blocked"
+	| "direct_host";
+
+export type WebBridgeKind = "mullvad-mcp" | "none";
+
+export interface MullvadHealthPosture {
+	status: "verified" | "blocked" | "unconfigured";
+	checkedAt?: number;
+	exitCountry?: string;
+	exitCity?: string;
+	error?: string;
+}
+
 export interface InstanceSandboxPosture {
 	sandboxed: boolean;
 	sandboxMode: "bwrap" | "host";
@@ -11,6 +27,13 @@ export interface InstanceSandboxPosture {
 	source: SandboxPostureSource;
 	pid?: number;
 	port?: number;
+	webBridge?: WebBridgeKind;
+	egressMode?: WebEgressMode;
+}
+
+export interface ResolvedInstanceSandboxPosture extends InstanceSandboxPosture {
+	webBridge: WebBridgeKind;
+	egressMode: WebEgressMode;
 }
 
 export interface SandboxPosture {
@@ -18,6 +41,9 @@ export interface SandboxPosture {
 	sandboxMode: "bwrap" | "host";
 	networkIsolated: boolean;
 	source?: SandboxPostureSource;
+	webBridge?: WebBridgeKind;
+	egressMode?: WebEgressMode;
+	mullvad?: MullvadHealthPosture;
 	instances?: Record<string, InstanceSandboxPosture>;
 }
 
@@ -28,6 +54,8 @@ export interface InstanceSandboxDescriptor {
 	status?: string;
 	pid?: number;
 	url?: string;
+	/** Optional per-instance override indicating active host Mullvad MCP registration. */
+	mullvadMcpRegistered?: boolean;
 }
 
 export interface SandboxInspectionOptions {
@@ -37,6 +65,23 @@ export interface SandboxInspectionOptions {
 	noCache?: boolean;
 	/** Optional UID filter override for procfs FD scanning. */
 	uid?: number;
+	/**
+	 * Whether the host daemon has actively registered `private_mullvad` MCP
+	 * against this OpenCode instance. Fail-closed: `webBridge` is `"mullvad-mcp"`
+	 * ONLY when `/proc` confirms the bridge inside an isolated netns AND this
+	 * flag is `true`.
+	 */
+	mullvadMcpRegistered?: boolean;
+	/**
+	 * Optional live/TTL-cached Mullvad health posture used to derive
+	 * `egressMode` fail-closed.
+	 */
+	mullvad?: MullvadHealthPosture;
+	/**
+	 * Force `inspectPidSandboxPosture` to include `webBridge` & `egressMode`
+	 * even when neither `mullvad` nor `mullvadMcpRegistered` is passed.
+	 */
+	includeEgress?: boolean;
 }
 
 const PORT_PID_CACHE_TTL_MS = 1_000;
@@ -46,9 +91,50 @@ const portPidCache = new Map<
 >();
 
 /**
+ * Pure fail-closed derivation of Code `WebEgressMode` matching Section 3.4:
+ * - `!sandboxed || !networkIsolated` -> `"direct_host"`
+ * - `networkIsolated && webBridge === "mullvad-mcp" && mullvad.status === "verified"` -> `"mullvad_verified"`
+ * - `networkIsolated && webBridge === "mullvad-mcp" && mullvad.status !== "verified"` -> `"mullvad_blocked"`
+ * - `networkIsolated && webBridge === "none"` -> `"offline"`
+ */
+export function deriveCodeWebEgressMode(
+	posture: Pick<
+		InstanceSandboxPosture,
+		"sandboxed" | "networkIsolated" | "webBridge"
+	>,
+	mullvad?: MullvadHealthPosture | null,
+): WebEgressMode {
+	if (!posture.sandboxed || !posture.networkIsolated) {
+		return "direct_host";
+	}
+	if (posture.webBridge === "mullvad-mcp") {
+		return mullvad?.status === "verified"
+			? "mullvad_verified"
+			: "mullvad_blocked";
+	}
+	return "offline";
+}
+
+/**
+ * Pure fail-closed derivation of Chat `WebEgressMode` from Mullvad health:
+ * - `status === "verified"` -> `"mullvad_verified"`
+ * - `status === "blocked"` -> `"mullvad_blocked"`
+ * - `unconfigured` / omitted -> `"offline"`
+ */
+export function deriveChatWebEgressMode(
+	mullvad?: MullvadHealthPosture | null,
+): WebEgressMode {
+	if (!mullvad || mullvad.status === "unconfigured") {
+		return "offline";
+	}
+	return mullvad.status === "verified" ? "mullvad_verified" : "mullvad_blocked";
+}
+
+/**
  * Legacy helper inspecting an explicit environment map (e.g. a process environ).
  * Callers inspecting live OpenCode instances should prefer
- * `detectInstanceSandboxPosture` / `detectAllInstancesSandboxPosture`.
+ * `inspectLocalOpencodeSandboxPosture` / `detectInstanceSandboxPosture` /
+ * `detectAllInstancesSandboxPosture`.
  */
 export function detectSandboxPosture(
 	env: NodeJS.ProcessEnv = process.env,
@@ -131,6 +217,26 @@ function readProcComm(procRoot: string, pid: number): string {
 	}
 }
 
+function cmdlineHasMullvadBridge(cmdline: readonly string[]): boolean {
+	for (let i = 0; i < cmdline.length; i++) {
+		const arg = cmdline[i] ?? "";
+		if (
+			arg === "/bridge/mullvad-mcp.sock" ||
+			arg.includes("mullvad-mcp.sock")
+		) {
+			return true;
+		}
+		if (
+			arg === "--setenv" &&
+			cmdline[i + 1] === "CONDUIT_MULLVAD_MCP_BRIDGE" &&
+			cmdline[i + 2] === "1"
+		) {
+			return true;
+		}
+	}
+	return false;
+}
+
 function hasDifferentNetNamespace(procRoot: string, pid: number): boolean {
 	try {
 		const selfNet = readlinkSync(join(procRoot, "self", "ns", "net"));
@@ -145,7 +251,7 @@ function hasBwrapAncestor(
 	procRoot: string,
 	startPpid: number | undefined,
 	maxHops = 4,
-): { found: boolean; noNet: boolean } {
+): { found: boolean; noNet: boolean; hasMullvadBridge: boolean } {
 	let current = startPpid;
 	for (let hop = 0; hop < maxHops && current && current > 1; hop++) {
 		const comm = readProcComm(procRoot, current);
@@ -158,32 +264,108 @@ function hasBwrapAncestor(
 			return {
 				found: true,
 				noNet: cmdline.includes("--unshare-net"),
+				hasMullvadBridge: cmdlineHasMullvadBridge(cmdline),
 			};
 		}
 		const status = readProcStatus(procRoot, current);
 		if (!status || status.ppid === current) break;
 		current = status.ppid;
 	}
-	return { found: false, noNet: false };
+	return { found: false, noNet: false, hasMullvadBridge: false };
 }
 
 /**
- * Inspect a single PID's `/proc/<pid>` metadata to determine whether the target
- * OpenCode runtime is running inside Bubblewrap (`bwrap`) and whether its
- * network namespace is isolated.
+ * When the port listener is the host-side `socat` bridge forwarding into
+ * `<bridgeDir>/code.sock`, check sibling `bwrap` processes in `procRoot`
+ * sharing that exact bridge directory (or launcher `ppid`) for a verified
+ * `/bridge/mullvad-mcp.sock` or `CONDUIT_MULLVAD_MCP_BRIDGE=1` mount.
  */
-export function inspectPidSandboxPosture(
+function findSiblingBwrapMullvadBridge(
+	procRoot: string,
+	bridgeDir: string | undefined,
+	socatPpid: number | undefined,
+): boolean {
+	if (!bridgeDir && !socatPpid) return false;
+
+	let entries: string[];
+	try {
+		entries = readdirSync(procRoot);
+	} catch {
+		return false;
+	}
+
+	for (const entry of entries) {
+		if (!/^\d+$/.test(entry)) continue;
+		const candidatePid = Number.parseInt(entry, 10);
+		const comm = readProcComm(procRoot, candidatePid);
+		const cmdline = readProcCmdline(procRoot, candidatePid);
+		const isBwrap =
+			comm === "bwrap" ||
+			cmdline[0]?.endsWith("/bwrap") ||
+			cmdline[0] === "bwrap";
+		if (!isBwrap) continue;
+
+		const matchesBridge = Boolean(bridgeDir && cmdline.includes(bridgeDir));
+		const matchesParent = Boolean(
+			socatPpid &&
+				socatPpid > 1 &&
+				readProcStatus(procRoot, candidatePid)?.ppid === socatPpid,
+		);
+		if (
+			(matchesBridge || matchesParent) &&
+			cmdline.includes("--unshare-net") &&
+			cmdlineHasMullvadBridge(cmdline)
+		) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function inspectPidCore(
 	pid: number,
 	options: SandboxInspectionOptions = {},
-): InstanceSandboxPosture {
+): ResolvedInstanceSandboxPosture {
 	const procRoot = options.procRoot ?? "/proc";
-	if (!Number.isInteger(pid) || pid <= 0) {
+	const finalize = (
+		base: Omit<InstanceSandboxPosture, "webBridge" | "egressMode">,
+		procHasMullvadBridge: boolean,
+	): ResolvedInstanceSandboxPosture => {
+		// Fail-closed: `webBridge` is "mullvad-mcp" ONLY when sandboxed AND
+		// network-isolated AND `/proc` confirms the bridge AND the host daemon
+		// has actively registered `private_mullvad` MCP.
+		const webBridge: WebBridgeKind =
+			base.sandboxed &&
+			base.networkIsolated &&
+			procHasMullvadBridge &&
+			options.mullvadMcpRegistered === true
+				? "mullvad-mcp"
+				: "none";
+		const egressMode = deriveCodeWebEgressMode(
+			{
+				sandboxed: base.sandboxed,
+				networkIsolated: base.networkIsolated,
+				webBridge,
+			},
+			options.mullvad,
+		);
 		return {
-			sandboxed: false,
-			sandboxMode: "host",
-			networkIsolated: false,
-			source: "unknown",
+			...base,
+			webBridge,
+			egressMode,
 		};
+	};
+
+	if (!Number.isInteger(pid) || pid <= 0) {
+		return finalize(
+			{
+				sandboxed: false,
+				sandboxMode: "host",
+				networkIsolated: false,
+				source: "unknown",
+			},
+			false,
+		);
 	}
 
 	let inspectedAny = false;
@@ -207,29 +389,45 @@ export function inspectPidSandboxPosture(
 	if (comm) inspectedAny = true;
 
 	if (!inspectedAny) {
-		return {
-			sandboxed: false,
-			sandboxMode: "host",
-			networkIsolated: false,
-			source: "unknown",
-			pid,
-		};
+		return finalize(
+			{
+				sandboxed: false,
+				sandboxMode: "host",
+				networkIsolated: false,
+				source: "unknown",
+				pid,
+			},
+			false,
+		);
 	}
 
 	// 1. Check `deploy/code/run-opencode.sh` --unshare-net host-side socat bridge:
 	//    When CONDUIT_SANDBOX_NO_NET=1, the listener on 127.0.0.1:<port> is a host
 	//    socat forwarding into /tmp/conduit-code-*/code.sock inside the bwrap netns.
-	if (
-		comm === "socat" &&
-		cmdline.some((arg) => /UNIX-CONNECT:.*conduit-code-.*code\.sock/.test(arg))
-	) {
-		return {
-			sandboxed: true,
-			sandboxMode: "bwrap",
-			networkIsolated: true,
-			source: "process",
-			pid,
-		};
+	const codeSockArg =
+		comm === "socat"
+			? cmdline.find((arg) =>
+					/UNIX-CONNECT:.*conduit-code-.*code\.sock/.test(arg),
+				)
+			: undefined;
+	if (codeSockArg) {
+		const bridgeMatch = /UNIX-CONNECT:(.+)\/code\.sock/.exec(codeSockArg);
+		const bridgeDir = bridgeMatch?.[1];
+		const siblingBridge = findSiblingBwrapMullvadBridge(
+			procRoot,
+			bridgeDir,
+			status?.ppid,
+		);
+		return finalize(
+			{
+				sandboxed: true,
+				sandboxMode: "bwrap",
+				networkIsolated: true,
+				source: "process",
+				pid,
+			},
+			siblingBridge,
+		);
 	}
 
 	// 2. Check process environ markers exported by run-opencode.sh
@@ -237,37 +435,86 @@ export function inspectPidSandboxPosture(
 	const ancestor = hasBwrapAncestor(procRoot, status?.ppid);
 	const inNestedPidNs = (status?.nsPidDepth ?? 1) > 1;
 	const differentNetNs = hasDifferentNetNamespace(procRoot, pid);
+	const procHasMullvadBridge =
+		env?.["CONDUIT_MULLVAD_MCP_BRIDGE"] === "1" ||
+		ancestor.hasMullvadBridge ||
+		cmdlineHasMullvadBridge(cmdline);
 
 	if (envPosture?.sandboxed) {
-		return {
-			sandboxed: true,
-			sandboxMode: "bwrap",
-			networkIsolated:
-				envPosture.networkIsolated || ancestor.noNet || differentNetNs,
-			source: "process",
-			pid,
-		};
+		return finalize(
+			{
+				sandboxed: true,
+				sandboxMode: "bwrap",
+				networkIsolated:
+					envPosture.networkIsolated || ancestor.noNet || differentNetNs,
+				source: "process",
+				pid,
+			},
+			procHasMullvadBridge,
+		);
 	}
 
 	// 3. Check bwrap parent process / PID namespace indicators
 	if (ancestor.found || (inNestedPidNs && differentNetNs)) {
-		return {
-			sandboxed: true,
-			sandboxMode: "bwrap",
-			networkIsolated: ancestor.noNet || differentNetNs,
-			source: "process",
-			pid,
-		};
+		return finalize(
+			{
+				sandboxed: true,
+				sandboxMode: "bwrap",
+				networkIsolated: ancestor.noNet || differentNetNs,
+				source: "process",
+				pid,
+			},
+			procHasMullvadBridge,
+		);
 	}
 
 	// 4. Process was readable and shows no sandbox indicators -> host runtime
-	return {
-		sandboxed: false,
-		sandboxMode: "host",
-		networkIsolated: false,
-		source: "process",
-		pid,
-	};
+	return finalize(
+		{
+			sandboxed: false,
+			sandboxMode: "host",
+			networkIsolated: false,
+			source: "process",
+			pid,
+		},
+		false,
+	);
+}
+
+/**
+ * Inspect a local OpenCode PID via `/proc/<pid>` and honestly compute its
+ * sandbox posture, Mullvad MCP bridge status (`webBridge`), and fail-closed
+ * `egressMode`.
+ */
+export function inspectLocalOpencodeSandboxPosture(
+	pid: number,
+	options: SandboxInspectionOptions = {},
+): ResolvedInstanceSandboxPosture {
+	return inspectPidCore(pid, options);
+}
+
+/**
+ * Inspect a single PID's `/proc/<pid>` metadata to determine whether the target
+ * OpenCode runtime is running inside Bubblewrap (`bwrap`) and whether its
+ * network namespace is isolated.
+ *
+ * Includes `webBridge` and `egressMode` whenever `mullvad`,
+ * `mullvadMcpRegistered`, or `includeEgress` is supplied in `options`.
+ */
+export function inspectPidSandboxPosture(
+	pid: number,
+	options: SandboxInspectionOptions = {},
+): InstanceSandboxPosture {
+	const resolved = inspectPidCore(pid, options);
+	const wantsEgress =
+		options.includeEgress === true ||
+		options.mullvad !== undefined ||
+		options.mullvadMcpRegistered !== undefined;
+	if (wantsEgress) {
+		return resolved;
+	}
+	const { webBridge: _wb, egressMode: _em, ...legacy } = resolved;
+	return legacy;
 }
 
 function findListeningSocketInodes(
@@ -391,7 +638,7 @@ export function findListeningPidForPort(
 export function detectInstanceSandboxPosture(
 	instance: InstanceSandboxDescriptor,
 	options: SandboxInspectionOptions = {},
-): InstanceSandboxPosture {
+): ResolvedInstanceSandboxPosture {
 	// Remote unmanaged instances cannot be inspected via local procfs
 	if (instance.url && !isLoopbackUrl(instance.url)) {
 		return {
@@ -400,6 +647,8 @@ export function detectInstanceSandboxPosture(
 			networkIsolated: false,
 			source: "unknown",
 			port: instance.port,
+			webBridge: "none",
+			egressMode: "direct_host",
 		};
 	}
 
@@ -415,10 +664,19 @@ export function detectInstanceSandboxPosture(
 			networkIsolated: false,
 			source: "unknown",
 			port: instance.port,
+			webBridge: "none",
+			egressMode: "direct_host",
 		};
 	}
 
-	const inspected = inspectPidSandboxPosture(pid, options);
+	const instanceOptions: SandboxInspectionOptions = {
+		...options,
+		...(instance.mullvadMcpRegistered !== undefined && {
+			mullvadMcpRegistered: instance.mullvadMcpRegistered,
+		}),
+	};
+
+	const inspected = inspectLocalOpencodeSandboxPosture(pid, instanceOptions);
 	return {
 		...inspected,
 		port: instance.port,
@@ -440,11 +698,14 @@ export function detectAllInstancesSandboxPosture(
 			sandboxMode: "host",
 			networkIsolated: false,
 			source: "unknown",
+			webBridge: "none",
+			egressMode: "direct_host",
+			...(options.mullvad !== undefined && { mullvad: options.mullvad }),
 			instances: {},
 		};
 	}
 
-	const perInstance: Record<string, InstanceSandboxPosture> = {};
+	const perInstance: Record<string, ResolvedInstanceSandboxPosture> = {};
 	for (const inst of instances) {
 		perInstance[inst.id] = detectInstanceSandboxPosture(inst, options);
 	}
@@ -464,12 +725,23 @@ export function detectAllInstancesSandboxPosture(
 
 	const relevant = relevantIds
 		.map((id) => perInstance[id])
-		.filter((p): p is InstanceSandboxPosture => p !== undefined);
+		.filter((p): p is ResolvedInstanceSandboxPosture => p !== undefined);
 
 	const allSandboxed =
 		relevant.length > 0 && relevant.every((p) => p.sandboxed);
 	const allNetworkIsolated =
 		allSandboxed && relevant.every((p) => p.networkIsolated);
+	const anyMullvadBridge =
+		allNetworkIsolated && relevant.some((p) => p.webBridge === "mullvad-mcp");
+	const webBridge: WebBridgeKind = anyMullvadBridge ? "mullvad-mcp" : "none";
+	const egressMode = deriveCodeWebEgressMode(
+		{
+			sandboxed: allSandboxed,
+			networkIsolated: allNetworkIsolated,
+			webBridge,
+		},
+		options.mullvad,
+	);
 	const source: SandboxPostureSource = relevant.some(
 		(p) => p.source === "process",
 	)
@@ -481,6 +753,9 @@ export function detectAllInstancesSandboxPosture(
 		sandboxMode: allSandboxed ? "bwrap" : "host",
 		networkIsolated: allNetworkIsolated,
 		source,
+		webBridge,
+		egressMode,
+		...(options.mullvad !== undefined && { mullvad: options.mullvad }),
 		instances: perInstance,
 	};
 }

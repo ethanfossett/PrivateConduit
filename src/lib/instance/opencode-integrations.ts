@@ -68,6 +68,72 @@ export async function disconnectMcpServer(
 	);
 }
 
+export const PRIVATE_MULLVAD_MCP_NAME = "private_mullvad" as const;
+export const DEFAULT_MULLVAD_MCP_PORT = 8755;
+const MULLVAD_TOKEN_HEX_RE = /^[a-f0-9]{64}$/i;
+
+export interface RegisterPrivateMullvadMcpOptions {
+	/** Loopback port exposed inside the sandbox netns (default 8755). */
+	port?: number;
+	/** Ephemeral 64-character hex Bearer token owned by the host MCP server. */
+	token: string;
+}
+
+export type MullvadMcpRegistrar =
+	| Pick<OpenCodeTransportContext, "put">
+	| { addMcpServer(name: string, config: McpServerConfig): Promise<void> };
+
+/**
+ * Register the host-side Private Conduit Mullvad MCP server with an OpenCode v2
+ * runtime via `PUT /api/experimental/mcp/private_mullvad`.
+ *
+ * OpenCode holds remote MCP `headers` strictly in memory and never exports them
+ * to `bash` subprocesses, keeping the ephemeral Bearer token isolated from
+ * sandboxed repo commands.
+ */
+export async function registerPrivateMullvadMcp(
+	client: MullvadMcpRegistrar,
+	options: RegisterPrivateMullvadMcpOptions,
+): Promise<void> {
+	const port = options.port ?? DEFAULT_MULLVAD_MCP_PORT;
+	if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+		throw new RangeError(
+			"registerPrivateMullvadMcp port must be an integer between 1024 and 65535.",
+		);
+	}
+	if (
+		typeof options.token !== "string" ||
+		!MULLVAD_TOKEN_HEX_RE.test(options.token)
+	) {
+		throw new Error(
+			"registerPrivateMullvadMcp requires a 64-character hexadecimal Bearer token.",
+		);
+	}
+
+	const config: McpServerConfig = {
+		type: "remote",
+		url: `http://127.0.0.1:${port}/mcp`,
+		headers: {
+			Authorization: `Bearer ${options.token}`,
+		},
+		oauth: false,
+	};
+
+	if ("addMcpServer" in client && typeof client.addMcpServer === "function") {
+		await client.addMcpServer(PRIVATE_MULLVAD_MCP_NAME, config);
+		return;
+	}
+	if ("put" in client && typeof client.put === "function") {
+		await client.put(`/experimental/mcp/${PRIVATE_MULLVAD_MCP_NAME}`, {
+			config,
+		});
+		return;
+	}
+	throw new TypeError(
+		"registerPrivateMullvadMcp requires a client with addMcpServer() or put().",
+	);
+}
+
 // ─── Integration Credentials ─────────────────────────────────────────────────
 
 export async function listCredentials(

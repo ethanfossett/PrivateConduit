@@ -5,6 +5,7 @@
 // answer. The handler calls the OpenCode REST API directly — no in-memory
 // bridge state is needed, so questions survive relay restarts.
 
+import { isIP } from "node:net";
 import { getPermissionReplyLockSet } from "../bridges/permission-bridge.js";
 import { RelayError } from "../errors.js";
 import type { OpenCodeClient } from "../instance/opencode-client.js";
@@ -18,6 +19,71 @@ import type { PayloadMap } from "./payloads.js";
 import { mergeProjectOverlay } from "./project-overlay.js";
 import { resolveSession } from "./resolve-session.js";
 import type { HandlerDeps } from "./types.js";
+
+const PRIVATE_MULLVAD_PREFIX = "private_mullvad__";
+const PRIVATE_MULLVAD_FETCH_TOOL = "private_mullvad__private_web_fetch";
+const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const NUMERIC_OR_HEX_LABEL_RE = /^(?:0x[0-9a-f]+|\d+)$/i;
+const BLOCKED_MULLVAD_HOST_SUFFIXES = [
+	".local",
+	".internal",
+	".localhost",
+	".home",
+	".test",
+	".invalid",
+	".onion",
+	".ts.net",
+	".home.arpa",
+	".lan",
+	".arpa",
+] as const;
+
+function isPrivateMullvadTool(toolName: string): boolean {
+	return toolName.trim().toLowerCase().startsWith(PRIVATE_MULLVAD_PREFIX);
+}
+
+function isPrivateMullvadFetchTool(toolName: string): boolean {
+	return toolName.trim().toLowerCase() === PRIVATE_MULLVAD_FETCH_TOOL;
+}
+
+/**
+ * Validate that a persistence pattern for `private_mullvad__private_web_fetch`
+ * is strictly a single public FQDN (no wildcards, no IP literals, no scheme,
+ * no path/port, no internal/Tailnet suffixes).
+ */
+export function isValidSinglePublicHostname(pattern: string): boolean {
+	if (typeof pattern !== "string") return false;
+	const normalized = pattern.trim().toLowerCase();
+	if (normalized.length < 3 || normalized.length > 253) return false;
+	if (/[\s*?/:@\\[\]]/.test(normalized)) return false;
+	if (
+		normalized.startsWith(".") ||
+		normalized.endsWith(".") ||
+		normalized.includes("..")
+	) {
+		return false;
+	}
+	if (isIP(normalized) !== 0) return false;
+
+	const labels = normalized.split(".");
+	if (labels.length < 2) return false;
+	if (labels.every((label) => NUMERIC_OR_HEX_LABEL_RE.test(label))) {
+		return false;
+	}
+	for (const label of labels) {
+		if (!DNS_LABEL_RE.test(label)) return false;
+	}
+	const tld = labels[labels.length - 1] ?? "";
+	if (/^\d+$/.test(tld)) return false;
+
+	if (
+		normalized === "localhost" ||
+		BLOCKED_MULLVAD_HOST_SUFFIXES.some((suffix) => normalized.endsWith(suffix))
+	) {
+		return false;
+	}
+	return true;
+}
 
 /**
  * After a question is answered or rejected, the model resumes processing.
@@ -78,6 +144,17 @@ export async function handlePermissionResponse(
 				!isReadOnlySafeTool(result.toolName),
 		);
 
+		const isMullvadTool = isPrivateMullvadTool(result.toolName);
+		const normalizedMullvadHost =
+			isMullvadTool &&
+			decision === "allow_always" &&
+			isPrivateMullvadFetchTool(result.toolName) &&
+			persistScope === "pattern" &&
+			typeof persistPattern === "string" &&
+			isValidSinglePublicHostname(persistPattern)
+				? persistPattern.trim().toLowerCase()
+				: undefined;
+
 		// Narrow pattern-scoped approvals must NOT send "always" to OpenCode,
 		// because OpenCode's "always" reply persists ALL `save` resources
 		// project-wide. Reply "once" for this request and persist only the exact
@@ -87,21 +164,41 @@ export async function handlePermissionResponse(
 			persistScope === "pattern" &&
 			Boolean(persistPattern);
 
-		let upstreamDecision: "once" | "always" | "reject" = isNarrowPatternPersist
-			? "once"
-			: result.mapped;
+		let upstreamDecision: "once" | "always" | "reject" =
+			isNarrowPatternPersist || (isMullvadTool && result.mapped === "always")
+				? "once"
+				: result.mapped;
 		let resolvedDecision: string = result.mapped;
+		let allowPersist = decision === "allow_always" && Boolean(persistScope);
+		let effectivePersistPattern = persistPattern;
+
+		if (isMullvadTool && decision === "allow_always") {
+			if (normalizedMullvadHost) {
+				effectivePersistPattern = normalizedMullvadHost;
+			} else {
+				// Block wildcard `*` / tool-wide / non-FQDN persistence on private_mullvad__*
+				// and downgrade cleanly to a one-time approval.
+				upstreamDecision = "once";
+				resolvedDecision = "once";
+				allowPersist = false;
+				deps.log.warn(
+					`client=${clientId} session=${sessionId} Blocked broad/wildcard persistence for ${result.toolName} (scope=${persistScope ?? "none"}, pattern=${persistPattern ?? "*"}) — downgraded to once`,
+				);
+			}
+		}
 
 		if (readOnlyRestricted) {
 			if (result.mapped !== "reject" && overrideReadOnly !== true) {
 				upstreamDecision = "reject";
 				resolvedDecision = "reject";
+				allowPersist = false;
 				deps.log.info(
 					`client=${clientId} session=${sessionId} Read-Only mode blocked mutating permission for ${result.toolName}`,
 				);
 			} else if (upstreamDecision === "always") {
 				// Never persist allow_always rules while Read-Only is active.
 				upstreamDecision = "once";
+				allowPersist = false;
 			}
 		}
 
@@ -137,13 +234,13 @@ export async function handlePermissionResponse(
 		});
 
 		// Persist to OpenCode when the user chose "Always Allow" (never while Read-Only is active on mutating tools)
-		if (decision === "allow_always" && persistScope && !readOnlyRestricted) {
+		if (allowPersist && persistScope && !readOnlyRestricted) {
 			await persistPermissionRule(
 				deps,
 				sessionId,
 				result.toolName,
 				persistScope,
-				persistPattern,
+				effectivePersistPattern,
 			);
 		}
 	} finally {
@@ -158,7 +255,30 @@ async function persistPermissionRule(
 	scope: "tool" | "pattern",
 	pattern?: string,
 ): Promise<void> {
-	const resource = scope === "pattern" && pattern ? pattern : "*";
+	// Defense-in-depth: never persist wildcard/tool-wide rules or repo-overlay
+	// entries for private_mullvad__* tools; only session-scoped single-hostname
+	// rules for private_web_fetch are permitted.
+	const isMullvadTool = isPrivateMullvadTool(toolName);
+	if (isMullvadTool) {
+		if (
+			!isPrivateMullvadFetchTool(toolName) ||
+			scope !== "pattern" ||
+			!pattern ||
+			!isValidSinglePublicHostname(pattern)
+		) {
+			deps.log.warn(
+				`Refused disallowed persistence for ${toolName} (scope=${scope}, pattern=${pattern ?? "*"})`,
+			);
+			return;
+		}
+	}
+
+	const resource =
+		scope === "pattern" && pattern
+			? isMullvadTool
+				? pattern.trim().toLowerCase()
+				: pattern
+			: "*";
 
 	// Preferred (v2): add a session-scoped allow rule via
 	// PATCH /api/session/{id} { permissions: [...] }. This never writes the
@@ -183,6 +303,12 @@ async function persistPermissionRule(
 				`Session permission persist failed, falling back to project config: ${err}`,
 			);
 		}
+	}
+
+	// Zero-repo-pollution: never fall back to writing `.opencode/opencode.json`
+	// for private_mullvad__* tools.
+	if (isMullvadTool) {
+		return;
 	}
 
 	// Legacy fallback: write the project overlay for clients that don't expose

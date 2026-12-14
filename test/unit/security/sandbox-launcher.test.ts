@@ -251,7 +251,7 @@ describe("deploy/code/run-opencode.sh", () => {
 		).toBe(true);
 	});
 
-	it("enables --unshare-net, bridge mount, and offline env when CONDUIT_SANDBOX_NO_NET=1", () => {
+	it("enables --unshare-net, bridge mount, synthetic DNS, read-only OPENCODE_CONFIG, and offline env when CONDUIT_SANDBOX_NO_NET=1", () => {
 		const res = runLauncher(["--dry-run"], {
 			HOME: fakeHomeDir,
 			CONDUIT_CODE_WORKSPACE: workspaceDir,
@@ -261,18 +261,159 @@ describe("deploy/code/run-opencode.sh", () => {
 
 		expect(res.status).toBe(0);
 		expect(res.args).toContain("--unshare-net");
+		const binds = getBindTargets(res.args);
+		expect(binds.some((b) => b.flag === "--bind" && b.dest === "/bridge")).toBe(
+			true,
+		);
+		// Synthetic DNS hygiene: no host /etc/resolv.conf; synthetic hosts & nsswitch.conf
+		expect(binds.some((b) => b.dest === "/etc/resolv.conf")).toBe(false);
 		expect(
-			getBindTargets(res.args).some(
-				(b) => b.flag === "--bind" && b.dest === "/bridge",
+			binds.some(
+				(b) =>
+					b.flag === "--ro-bind" &&
+					b.src.endsWith("/hosts") &&
+					b.dest === "/etc/hosts",
+			),
+		).toBe(true);
+		expect(
+			binds.some(
+				(b) =>
+					b.flag === "--ro-bind" &&
+					b.src.endsWith("/nsswitch.conf") &&
+					b.dest === "/etc/nsswitch.conf",
+			),
+		).toBe(true);
+		// Zero-repo-pollution read-only policy config
+		expect(
+			binds.some(
+				(b) =>
+					b.flag === "--ro-bind" &&
+					b.src.endsWith("/deploy/code/opencode-policy.json") &&
+					b.dest === "/code-opencode.json",
 			),
 		).toBe(true);
 
 		const envMap = getSetenvMap(res.args);
 		expect(envMap["CONDUIT_SANDBOX_NO_NET"]).toBe("1");
 		expect(envMap["OPENCODE_DISABLE_MODELS_FETCH"]).toBe("1");
+		expect(envMap["OPENCODE_CONFIG"]).toBe("/code-opencode.json");
 		expect(res.args.some((arg) => arg.includes("/bridge/code.sock"))).toBe(
 			true,
 		);
+	});
+
+	it("mounts /bridge/mullvad-mcp.sock and /bridge/llm.sock cleanly under CONDUIT_SANDBOX_NO_NET=1 dry-run", () => {
+		const dryMcpSock = join(tempRoot, "mullvad-mcp.sock");
+
+		// 1. Remote TLS LLM host + Mullvad MCP bridge
+		const res = runLauncher(["--dry-run"], {
+			HOME: fakeHomeDir,
+			CONDUIT_CODE_WORKSPACE: workspaceDir,
+			CONDUIT_CODE_OPENCODE_BINARY: dummyBinary,
+			CONDUIT_SANDBOX_NO_NET: "1",
+			CONDUIT_SANDBOX_LLM_TARGET: "api.anthropic.com:443",
+			CONDUIT_MULLVAD_MCP_SOCK: dryMcpSock,
+			CONDUIT_MULLVAD_MCP_PORT: "8755",
+		});
+
+		expect(res.status).toBe(0);
+		expect(res.stderr).toBe("");
+		expect(res.args).toContain("--unshare-net");
+
+		const binds = getBindTargets(res.args);
+		expect(binds.some((b) => b.dest === "/etc/resolv.conf")).toBe(false);
+		expect(
+			hasConsecutiveArgs(
+				res.args,
+				"--ro-bind",
+				dryMcpSock,
+				"/bridge/mullvad-mcp.sock",
+			),
+		).toBe(true);
+
+		const envMap = getSetenvMap(res.args);
+		expect(envMap["CONDUIT_MULLVAD_MCP_BRIDGE"]).toBe("1");
+		expect(envMap["CONDUIT_MULLVAD_MCP_PORT"]).toBe("8755");
+		expect(envMap["OPENCODE_CONFIG"]).toBe("/code-opencode.json");
+
+		expect(
+			res.args.some(
+				(arg) =>
+					arg.includes("TCP4-LISTEN:8443,bind=127.0.0.2,reuseaddr,fork") &&
+					arg.includes("UNIX-CONNECT:/bridge/llm.sock"),
+			),
+		).toBe(true);
+		expect(
+			res.args.some(
+				(arg) =>
+					arg.includes("TCP4-LISTEN:8755,bind=127.0.0.1,reuseaddr,fork") &&
+					arg.includes("UNIX-CONNECT:/bridge/mullvad-mcp.sock"),
+			),
+		).toBe(true);
+
+		// 2. Local loopback LLM target (e.g. Ollama on 127.0.0.1:11434)
+		const localLlm = runLauncher(["--dry-run"], {
+			HOME: fakeHomeDir,
+			CONDUIT_CODE_WORKSPACE: workspaceDir,
+			CONDUIT_CODE_OPENCODE_BINARY: dummyBinary,
+			CONDUIT_SANDBOX_NO_NET: "1",
+			CONDUIT_SANDBOX_LLM_TARGET: "127.0.0.1:11434",
+		});
+		expect(localLlm.status).toBe(0);
+		expect(
+			localLlm.args.some(
+				(arg) =>
+					arg.includes("TCP4-LISTEN:11434,bind=127.0.0.1,reuseaddr,fork") &&
+					arg.includes("UNIX-CONNECT:/bridge/llm.sock"),
+			),
+		).toBe(true);
+
+		// 3. Rejects sensitive MCP socket path & injected LLM targets
+		const badSock = runLauncher(["--dry-run"], {
+			HOME: fakeHomeDir,
+			CONDUIT_CODE_WORKSPACE: workspaceDir,
+			CONDUIT_CODE_OPENCODE_BINARY: dummyBinary,
+			CONDUIT_SANDBOX_NO_NET: "1",
+			CONDUIT_MULLVAD_MCP_SOCK: join(fakeSshDir, "mcp.sock"),
+		});
+		expect(badSock.status).not.toBe(0);
+		expect(badSock.stderr.toLowerCase()).toContain("rejects sensitive path");
+
+		for (const badTarget of [
+			"api.anthropic.com:80",
+			"10.0.0.1:443",
+			"evil.com:443;id",
+			"api.anthropic.com:443\n127.0.0.1 evil.com",
+		]) {
+			const badLlm = runLauncher(["--dry-run"], {
+				HOME: fakeHomeDir,
+				CONDUIT_CODE_WORKSPACE: workspaceDir,
+				CONDUIT_CODE_OPENCODE_BINARY: dummyBinary,
+				CONDUIT_SANDBOX_NO_NET: "1",
+				CONDUIT_SANDBOX_LLM_TARGET: badTarget,
+			});
+			expect(badLlm.status, badTarget).not.toBe(0);
+		}
+	});
+
+	it("mounts read-only OPENCODE_CONFIG when CONDUIT_SANDBOX_MULLVAD_ONLY=1 even with NO_NET=0", () => {
+		const res = runLauncher(["--dry-run"], {
+			HOME: fakeHomeDir,
+			CONDUIT_CODE_WORKSPACE: workspaceDir,
+			CONDUIT_CODE_OPENCODE_BINARY: dummyBinary,
+			CONDUIT_SANDBOX_MULLVAD_ONLY: "1",
+		});
+		expect(res.status).toBe(0);
+		const envMap = getSetenvMap(res.args);
+		expect(envMap["OPENCODE_CONFIG"]).toBe("/code-opencode.json");
+		expect(
+			getBindTargets(res.args).some(
+				(b) =>
+					b.flag === "--ro-bind" &&
+					b.src.endsWith("/deploy/code/opencode-policy.json") &&
+					b.dest === "/code-opencode.json",
+			),
+		).toBe(true);
 	});
 
 	it("binds valid CONDUIT_SANDBOX_RO_BINDS paths and prepends toolchain dirs to PATH", () => {
