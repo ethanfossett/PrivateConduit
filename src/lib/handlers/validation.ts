@@ -363,12 +363,22 @@ const VALIDATORS: Partial<Record<keyof PayloadMap | "set_log_level", Guard>> = {
 			(q) => requireStringNoNul(q, "path"),
 			(q) => requireString(q, "content"),
 		),
-	get_vcs: () => null,
+	get_vcs: (p) => optionalValidSessionId(p, "sessionId"),
 	get_vcs_diff: (p) =>
 		first(
 			p,
-			(q) => optionalOneOf(q, "mode", ["working", "branch", "committed"]),
+			(q) =>
+				optionalOneOf(q, "mode", [
+					"working",
+					"staged",
+					"unstaged",
+					"session",
+					"branch",
+					"committed",
+				]),
 			(q) => optionalStringNoNul(q, "base"),
+			(q) => optionalStringNoNul(q, "path"),
+			(q) => optionalValidSessionId(q, "sessionId"),
 			(q) => {
 				const ctx = q["context"];
 				if (ctx === undefined) return null;
@@ -377,6 +387,61 @@ const VALIDATORS: Partial<Record<keyof PayloadMap | "set_log_level", Guard>> = {
 				}
 				return null;
 			},
+		),
+	vcs_stage: (p) =>
+		first(
+			p,
+			(q) => optionalStringNoNul(q, "path"),
+			(q) =>
+				q["all"] === undefined || typeof q["all"] === "boolean"
+					? null
+					: '"all" must be a boolean',
+			(q) =>
+				q["all"] === true ||
+				(isString(q["path"]) && q["path"].trim().length > 0)
+					? null
+					: 'Either "path" or "all: true" is required',
+		),
+	vcs_unstage: (p) =>
+		first(
+			p,
+			(q) => optionalStringNoNul(q, "path"),
+			(q) =>
+				q["all"] === undefined || typeof q["all"] === "boolean"
+					? null
+					: '"all" must be a boolean',
+			(q) =>
+				q["all"] === true ||
+				(isString(q["path"]) && q["path"].trim().length > 0)
+					? null
+					: 'Either "path" or "all: true" is required',
+		),
+	vcs_discard: (p) =>
+		first(
+			p,
+			(q) => requireStringNoNul(q, "path"),
+			(q) =>
+				isString(q["path"]) && q["path"].trim().length > 0
+					? null
+					: '"path" must not be empty',
+		),
+	vcs_commit: (p) =>
+		first(
+			p,
+			(q) => requireStringNoNul(q, "message"),
+			(q) =>
+				isString(q["message"]) && q["message"].trim().length > 0
+					? null
+					: '"message" must not be empty',
+		),
+	vcs_branch_switch: (p) =>
+		first(
+			p,
+			(q) => requireStringNoNul(q, "branch"),
+			(q) =>
+				isString(q["branch"]) && q["branch"].trim().length > 0
+					? null
+					: '"branch" must not be empty',
 		),
 	get_tool_content: (p) => requireString(p, "toolId"),
 	terminal_command: (p) =>

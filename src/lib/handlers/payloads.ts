@@ -5,6 +5,7 @@ import type {
 	PromptFileAttachment,
 	RequestId,
 } from "../shared-types.js";
+import type { VcsPayloadMap } from "../vcs-types.js";
 
 // ─── Payload Type Map ────────────────────────────────────────────────────────
 
@@ -130,12 +131,13 @@ export interface PayloadMap {
 	get_file_content: { path: string };
 	get_file_tree: Record<string, never>;
 	save_file: { path: string; content: string };
-	get_vcs: Record<string, never>;
-	get_vcs_diff: {
-		mode?: "working" | "branch" | "committed";
-		base?: string;
-		context?: number;
-	};
+	get_vcs: VcsPayloadMap["get_vcs"];
+	get_vcs_diff: VcsPayloadMap["get_vcs_diff"];
+	vcs_stage: VcsPayloadMap["vcs_stage"];
+	vcs_unstage: VcsPayloadMap["vcs_unstage"];
+	vcs_discard: VcsPayloadMap["vcs_discard"];
+	vcs_commit: VcsPayloadMap["vcs_commit"];
+	vcs_branch_switch: VcsPayloadMap["vcs_branch_switch"];
 	get_tool_content: { toolId: string };
 	terminal_command: { action: string; ptyId?: string };
 	pty_create: Record<string, never>;

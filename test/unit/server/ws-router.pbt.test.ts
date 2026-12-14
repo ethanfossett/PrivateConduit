@@ -87,6 +87,11 @@ const validMessageTypes: IncomingMessageType[] = [
 	"save_file",
 	"get_vcs",
 	"get_vcs_diff",
+	"vcs_stage",
+	"vcs_unstage",
+	"vcs_discard",
+	"vcs_commit",
+	"vcs_branch_switch",
 	"get_tool_content",
 	"pty_create",
 	"pty_input",
@@ -478,7 +483,7 @@ describe("Ticket 2.2 — WebSocket Message Router PBT", () => {
 			expect(isRouteError(invalidResult)).toBe(true);
 
 			// Verify our test list has exactly the right number (matches production)
-			expect(validMessageTypes).toHaveLength(96);
+			expect(validMessageTypes).toHaveLength(101);
 
 			// Verify no duplicates
 			const uniqueTypes = new Set(validMessageTypes);

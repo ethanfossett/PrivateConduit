@@ -4,6 +4,15 @@
 
 import type { RelayMessage, TabEntry } from "../types.js";
 import { STATUS_MESSAGE_MS } from "../ui-constants.js";
+import {
+	capTerminalOutput,
+	countExtractedLines,
+	MAX_AGENT_TERMINAL_BYTES,
+	stripAnsi,
+	type TerminalExtractOptions,
+	type TerminalExtractResult,
+	type TerminalSearchResult,
+} from "../utils/xterm-adapter.js";
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 
@@ -20,6 +29,8 @@ export const terminalState = $state({
 	pendingCreate: false,
 	statusMessage: null as string | null,
 	maxTabs: DEFAULT_MAX_TABS,
+	ctrlArmed: false,
+	maximized: false,
 });
 
 // ─── Non-reactive state (high-throughput PTY data) ──────────────────────────
@@ -50,16 +61,24 @@ function setTemporaryStatusMessage(message: string): void {
 // The xterm adapter lives inside TerminalTab; toolbar actions (Paste) need a
 // handle to the active terminal. Non-reactive — adapters are imperative.
 
-interface PasteCapableAdapter {
+export interface RegisteredTerminalAdapter {
 	paste(text: string): void;
+	extractForAgent?(options?: TerminalExtractOptions): TerminalExtractResult;
+	clear?(): void;
+	focus?(): void;
+	findInBuffer?(
+		query: string,
+		direction?: "next" | "prev",
+	): TerminalSearchResult;
+	hasSelection?(): boolean;
 }
 
-const terminalAdapters = new Map<string, PasteCapableAdapter>();
+const terminalAdapters = new Map<string, RegisteredTerminalAdapter>();
 
 /** Register the xterm adapter for a PTY (TerminalTab on mount). */
 export function registerTerminalAdapter(
 	ptyId: string,
-	adapter: PasteCapableAdapter,
+	adapter: RegisteredTerminalAdapter,
 ): void {
 	terminalAdapters.set(ptyId, adapter);
 }
@@ -79,6 +98,109 @@ export function pasteToTerminal(ptyId: string | null, text: string): boolean {
 	if (!adapter) return false;
 	adapter.paste(text);
 	return true;
+}
+
+/** Toggle the mobile sticky Ctrl modifier and return the new armed state. */
+export function toggleStickyCtrl(): boolean {
+	terminalState.ctrlArmed = !terminalState.ctrlArmed;
+	return terminalState.ctrlArmed;
+}
+
+/**
+ * Consume the sticky Ctrl modifier if armed.
+ * Returns true if it was armed (and disarms it); false otherwise.
+ */
+export function consumeStickyCtrl(): boolean {
+	if (!terminalState.ctrlArmed) return false;
+	terminalState.ctrlArmed = false;
+	return true;
+}
+
+/** Clear the active terminal screen and local scrollback replay buffer. */
+export function clearActiveTerminal(ptyId: string | null): boolean {
+	if (!ptyId) return false;
+	const adapter = terminalAdapters.get(ptyId);
+	if (!adapter?.clear) return false;
+	adapter.clear();
+	const buffer = scrollbackBuffers.get(ptyId);
+	if (buffer) {
+		buffer.length = 0;
+		scrollbackSizes.set(buffer, 0);
+	}
+	return true;
+}
+
+/** Focus the xterm instance for the given PTY without stealing mobile keyboard. */
+export function focusTerminal(ptyId: string | null): boolean {
+	if (!ptyId) return false;
+	const adapter = terminalAdapters.get(ptyId);
+	if (!adapter?.focus) return false;
+	adapter.focus();
+	return true;
+}
+
+/** Whether the registered terminal adapter currently has a non-empty selection. */
+export function hasTerminalSelection(ptyId: string | null): boolean {
+	if (!ptyId) return false;
+	const adapter = terminalAdapters.get(ptyId);
+	return adapter?.hasSelection?.() ?? false;
+}
+
+/**
+ * Extract ANSI-stripped terminal output capped to `maxBytes` (default 16 KiB).
+ * Uses the registered xterm adapter when available, falling back cleanly to
+ * the in-memory scrollback buffer when the adapter does not expose
+ * `extractForAgent`.
+ */
+export function extractTerminalOutput(
+	ptyId: string | null,
+	options?: TerminalExtractOptions,
+): TerminalExtractResult {
+	if (!ptyId) {
+		return { text: "", source: "recent", lineCount: 0, truncated: false };
+	}
+
+	const adapter = terminalAdapters.get(ptyId);
+	if (adapter?.extractForAgent) {
+		return adapter.extractForAgent(options);
+	}
+
+	const maxLines = options?.maxLines ?? 50;
+	const maxBytes = options?.maxBytes ?? MAX_AGENT_TERMINAL_BYTES;
+	if (maxLines <= 0) {
+		return { text: "", source: "recent", lineCount: 0, truncated: false };
+	}
+
+	const raw = stripAnsi(getScrollback(ptyId).join(""));
+	const lines = raw.split("\n");
+	while (lines.length > 0 && (lines[lines.length - 1] ?? "").trim() === "") {
+		lines.pop();
+	}
+	const recentText = lines.slice(-maxLines).join("\n");
+	const capped = capTerminalOutput(recentText, maxBytes);
+
+	return {
+		text: capped.text,
+		source: "recent",
+		lineCount: countExtractedLines(capped.text, capped.truncated),
+		truncated: capped.truncated,
+	};
+}
+
+/** Search the active terminal buffer case-insensitively and scroll to the match. */
+export function searchTerminalBuffer(
+	ptyId: string | null,
+	query: string,
+	direction: "next" | "prev" = "next",
+): TerminalSearchResult {
+	if (!ptyId) {
+		return { found: false, lineIndex: -1, totalMatches: 0 };
+	}
+	const adapter = terminalAdapters.get(ptyId);
+	if (!adapter?.findInBuffer) {
+		return { found: false, lineIndex: -1, totalMatches: 0 };
+	}
+	return adapter.findInBuffer(query, direction);
 }
 
 /**
@@ -330,6 +452,8 @@ export function handlePtyDeleted(
 	// Close panel if no tabs left
 	if (newTabs.size === 0) {
 		terminalState.panelOpen = false;
+		terminalState.ctrlArmed = false;
+		terminalState.maximized = false;
 	}
 }
 
@@ -411,7 +535,7 @@ export function togglePanel(
 	sendFn?: (data: Record<string, unknown>) => void,
 ): void {
 	if (terminalState.panelOpen) {
-		terminalState.panelOpen = false;
+		closePanel();
 	} else {
 		terminalState.panelOpen = true;
 		// Auto-create a terminal if no tabs exist
@@ -429,6 +553,8 @@ export function openPanel(): void {
 /** Close the terminal panel. */
 export function closePanel(): void {
 	terminalState.panelOpen = false;
+	terminalState.ctrlArmed = false;
+	terminalState.maximized = false;
 }
 
 /**
@@ -450,6 +576,8 @@ export function destroyAll(): void {
 	terminalState.panelOpen = false;
 	terminalState.pendingCreate = false;
 	terminalState.statusMessage = null;
+	terminalState.ctrlArmed = false;
+	terminalState.maximized = false;
 	scrollbackBuffers.clear();
 	outputListeners.clear();
 	terminalAdapters.clear();

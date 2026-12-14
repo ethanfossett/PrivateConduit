@@ -29,6 +29,7 @@ export default defineConfig({
 		"fork-session.spec.ts",
 		"fork-session-messages.spec.ts",
 		"track3-ux-privacy.spec.ts",
+		"track4-workspace.spec.ts",
 	],
 	fullyParallel: true,
 	forbidOnly: !!process.env["CI"],
@@ -72,6 +73,7 @@ export default defineConfig({
 				"conversation.spec.ts",
 				"terminal.spec.ts",
 				"track3-ux-privacy.spec.ts",
+				"track4-workspace.spec.ts",
 			],
 			use: {
 				viewport: { width: 390, height: 844 },

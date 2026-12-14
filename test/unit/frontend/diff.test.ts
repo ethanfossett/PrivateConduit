@@ -5,8 +5,12 @@ import { describe, expect, test } from "vitest";
 import type { DiffOp } from "../../../src/lib/frontend/utils/diff.js";
 import {
 	buildSplitRows,
+	collapseUnchangedContext,
 	computeDiff,
+	computeDiffWithMeta,
 	diffStats,
+	formatDiffOpsAsText,
+	parseUnifiedDiff,
 	renderSplitDiff,
 	renderUnifiedDiff,
 } from "../../../src/lib/frontend/utils/diff.js";
@@ -416,5 +420,190 @@ describe("diffStats", () => {
 		const result = diffStats("a\nb\nc", "x\ny\nz");
 		expect(result.additions).toBe(3);
 		expect(result.deletions).toBe(3);
+	});
+});
+
+// ─── Myers Performance & Large-File Caps ─────────────────────────────────────
+
+describe("Myers diff & large-file safety caps", () => {
+	test("handles localized edits in a 5,000-line file rapidly without truncation", () => {
+		const oldLines = Array.from({ length: 5_000 }, (_, i) => `line-${i + 1}`);
+		const newLines = [...oldLines];
+		newLines[2_500] = "line-2501-modified";
+		newLines.splice(2_502, 0, "inserted-line");
+
+		const start = performance.now();
+		const res = computeDiffWithMeta(oldLines, newLines);
+		const elapsedMs = performance.now() - start;
+
+		expect(res.truncated).toBe(false);
+		expect(res.additions).toBe(2);
+		expect(res.deletions).toBe(1);
+		expect(elapsedMs).toBeLessThan(250);
+	});
+
+	test("orders removals before additions inside contiguous changed blocks", () => {
+		const ops = computeDiff(["a", "b", "c"], ["a", "x", "y", "c"]);
+		const nonEqual = ops.filter((o) => o.type !== "equal");
+		expect(nonEqual.map((o) => o.type)).toEqual(["remove", "add", "add"]);
+	});
+
+	test("truncates cleanly when changed region exceeds maxChangedLines cap", () => {
+		const oldLines = Array.from({ length: 300 }, (_, i) => `old-${i}`);
+		const newLines = Array.from({ length: 300 }, (_, i) => `new-${i}`);
+
+		const res = computeDiffWithMeta(oldLines, newLines, {
+			maxChangedLines: 100,
+		});
+		expect(res.truncated).toBe(true);
+		expect(res.reason).toContain("exceeds 100 lines");
+		expect(res.additions).toBe(300);
+		expect(res.deletions).toBe(300);
+		expect(res.ops.length).toBeGreaterThan(0);
+	});
+
+	test("truncates cleanly when total character volume exceeds maxChars cap", () => {
+		const bigA = ["a".repeat(2_000), "b".repeat(2_000)];
+		const bigB = ["x".repeat(2_000), "y".repeat(2_000)];
+
+		const res = computeDiffWithMeta(bigA, bigB, { maxChars: 1_000 });
+		expect(res.truncated).toBe(true);
+		expect(res.reason).toContain("characters");
+	});
+
+	test("truncates cleanly when edit distance exceeds maxEditDistance", () => {
+		const oldLines = Array.from({ length: 40 }, (_, i) => `old-${i}`);
+		const newLines = Array.from({ length: 40 }, (_, i) => `new-${i}`);
+
+		const res = computeDiffWithMeta(oldLines, newLines, {
+			maxEditDistance: 10,
+		});
+		expect(res.truncated).toBe(true);
+		expect(res.reason).toContain("edit distance");
+	});
+});
+
+// ─── parseUnifiedDiff ────────────────────────────────────────────────────────
+
+describe("parseUnifiedDiff", () => {
+	test("parses multi-hunk unified patch with line numbers and stats", () => {
+		const patch = [
+			"diff --git a/src/app.ts b/src/app.ts",
+			"index 1111111..2222222 100644",
+			"--- a/src/app.ts",
+			"+++ b/src/app.ts",
+			"@@ -1,3 +1,4 @@",
+			" const a = 1;",
+			"-const b = 2;",
+			"+const b = 20;",
+			"+const c = 3;",
+			" export { a, b };",
+			"@@ -10 +11,2 @@ function run()",
+			" return true;",
+			"+// trailing",
+			"\\ No newline at end of file",
+		].join("\n");
+
+		const parsed = parseUnifiedDiff(patch);
+		expect(parsed.isBinary).toBe(false);
+		expect(parsed.hunks).toHaveLength(2);
+		expect(parsed.additions).toBe(3);
+		expect(parsed.deletions).toBe(1);
+
+		const firstHunk = parsed.hunks[0];
+		expect(firstHunk?.oldStart).toBe(1);
+		expect(firstHunk?.oldCount).toBe(3);
+		expect(firstHunk?.newStart).toBe(1);
+		expect(firstHunk?.newCount).toBe(4);
+		expect(firstHunk?.ops[0]).toEqual({
+			type: "equal",
+			line: "const a = 1;",
+			oldLineNo: 1,
+			newLineNo: 1,
+		});
+		expect(firstHunk?.ops[1]).toEqual({
+			type: "remove",
+			line: "const b = 2;",
+			oldLineNo: 2,
+		});
+		expect(firstHunk?.ops[2]).toEqual({
+			type: "add",
+			line: "const b = 20;",
+			newLineNo: 2,
+		});
+
+		const secondHunk = parsed.hunks[1];
+		expect(secondHunk?.oldStart).toBe(10);
+		expect(secondHunk?.oldCount).toBe(1);
+		expect(secondHunk?.newStart).toBe(11);
+		expect(secondHunk?.newCount).toBe(2);
+	});
+
+	test("detects binary file diff markers", () => {
+		const patch = [
+			"diff --git a/logo.png b/logo.png",
+			"Binary files a/logo.png and b/logo.png differ",
+		].join("\n");
+		const parsed = parseUnifiedDiff(patch);
+		expect(parsed.isBinary).toBe(true);
+		expect(parsed.hunks).toHaveLength(0);
+		expect(parsed.notice).toContain("Binary files");
+	});
+
+	test("preserves sensitive file suppression notice", () => {
+		const patch = [
+			"diff --git a/.env b/.env",
+			"new file mode 100644",
+			"--- /dev/null",
+			"+++ b/.env",
+			"# Sensitive file preview suppressed",
+		].join("\n");
+		const parsed = parseUnifiedDiff(patch);
+		expect(parsed.hunks).toHaveLength(0);
+		expect(parsed.notice).toBe("Sensitive file preview suppressed");
+	});
+
+	test("formats diff ops back to unified text", () => {
+		const ops = computeDiff(["a", "b"], ["a", "c"]);
+		const text = formatDiffOpsAsText(ops, "demo.ts");
+		expect(text).toContain("--- a/demo.ts");
+		expect(text).toContain("+++ b/demo.ts");
+		expect(text).toContain(" a");
+		expect(text).toContain("-b");
+		expect(text).toContain("+c");
+	});
+});
+
+// ─── collapseUnchangedContext ────────────────────────────────────────────────
+
+describe("collapseUnchangedContext", () => {
+	test("collapses long unchanged runs at start, middle, and end while keeping context", () => {
+		const oldLines = Array.from({ length: 30 }, (_, i) => `L${i + 1}`);
+		const newLines = [...oldLines];
+		newLines[8] = "L9-changed";
+		newLines[22] = "L23-changed";
+
+		const ops = computeDiff(oldLines, newLines);
+		const segments = collapseUnchangedContext(ops, 2);
+
+		const collapsed = segments.filter((s) => s.type === "collapsed");
+		expect(collapsed).toHaveLength(3);
+		// Leading lines 1..6 collapsed (lines 7..8 kept as 2 context lines before L9)
+		expect(collapsed[0]?.count).toBe(6);
+		// Middle between L9 (idx 8) and L23 (idx 22): 13 equal lines -> keep 2+2, collapse 9
+		expect(collapsed[1]?.count).toBe(9);
+		// Trailing after L23: 7 equal lines -> keep 2, collapse 5
+		expect(collapsed[2]?.count).toBe(5);
+
+		// Re-expanding all segments reproduces the exact original ops list
+		const flattened = segments.flatMap((s) => s.ops);
+		expect(flattened).toEqual(ops);
+	});
+
+	test("does not collapse short unchanged runs within context window", () => {
+		const ops = computeDiff(["a", "b", "c", "d"], ["a", "B", "c", "d"]);
+		const segments = collapseUnchangedContext(ops, 3);
+		expect(segments).toHaveLength(1);
+		expect(segments[0]?.type).toBe("lines");
 	});
 });

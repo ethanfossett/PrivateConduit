@@ -39,8 +39,6 @@ export {
 	handleGetFileContent,
 	handleGetFileList,
 	handleGetFileTree,
-	handleGetVcs,
-	handleGetVcsDiff,
 	handleSaveFile,
 } from "./files.js";
 export {
@@ -137,6 +135,15 @@ export {
 	handleTerminalCommand,
 } from "./terminal.js";
 export { handleGetToolContent } from "./tool-content.js";
+export {
+	handleGetVcs,
+	handleGetVcsDiff,
+	handleVcsBranchSwitch,
+	handleVcsCommit,
+	handleVcsDiscard,
+	handleVcsStage,
+	handleVcsUnstage,
+} from "./vcs.js";
 
 // ─── Dispatch Table ──────────────────────────────────────────────────────────
 
@@ -166,8 +173,6 @@ import {
 	handleGetFileContent,
 	handleGetFileList,
 	handleGetFileTree,
-	handleGetVcs,
-	handleGetVcsDiff,
 	handleSaveFile,
 } from "./files.js";
 import {
@@ -267,6 +272,15 @@ import {
 import { handleGetToolContent } from "./tool-content.js";
 import type { HandlerDeps, MessageHandler } from "./types.js";
 import { validatePayload } from "./validation.js";
+import {
+	handleGetVcs,
+	handleGetVcsDiff,
+	handleVcsBranchSwitch,
+	handleVcsCommit,
+	handleVcsDiscard,
+	handleVcsStage,
+	handleVcsUnstage,
+} from "./vcs.js";
 
 // The dispatch table maps handler names to handler functions. Each handler
 // accepts a specific PayloadMap type, but the table stores them as the
@@ -325,6 +339,11 @@ export const MESSAGE_HANDLERS: Record<keyof PayloadMap, MessageHandler> = {
 	save_file: handleSaveFile as MessageHandler,
 	get_vcs: handleGetVcs as MessageHandler,
 	get_vcs_diff: handleGetVcsDiff as MessageHandler,
+	vcs_stage: handleVcsStage as MessageHandler,
+	vcs_unstage: handleVcsUnstage as MessageHandler,
+	vcs_discard: handleVcsDiscard as MessageHandler,
+	vcs_commit: handleVcsCommit as MessageHandler,
+	vcs_branch_switch: handleVcsBranchSwitch as MessageHandler,
 	get_tool_content: handleGetToolContent as MessageHandler,
 	terminal_command: handleTerminalCommand as MessageHandler,
 	pty_create: handlePtyCreate as MessageHandler,

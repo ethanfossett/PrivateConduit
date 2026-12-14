@@ -175,50 +175,7 @@ export async function handleSaveFile(
 	}
 }
 
-export async function handleGetVcs(
-	deps: HandlerDeps,
-	clientId: string,
-	_payload: PayloadMap["get_vcs"],
-): Promise<void> {
-	try {
-		const [info, files] = await Promise.all([
-			deps.client.getVcs().catch(() => ({})),
-			deps.client.getFileStatus().catch(() => []),
-		]);
-		deps.wsHandler.sendTo(clientId, {
-			type: "vcs_info",
-			...info,
-			files,
-		});
-	} catch (err) {
-		deps.log.warn(`VCS info failed: ${err}`);
-		deps.wsHandler.sendTo(
-			clientId,
-			RelayError.fromCaught(err, "VCS_FAILED").toMessage(),
-		);
-	}
-}
-
-export async function handleGetVcsDiff(
-	deps: HandlerDeps,
-	clientId: string,
-	payload: PayloadMap["get_vcs_diff"],
-): Promise<void> {
-	try {
-		const diffs = await deps.client.getVcsDiff({
-			...(payload.mode !== undefined && { mode: payload.mode }),
-			...(payload.base !== undefined && { base: payload.base }),
-			...(payload.context !== undefined && { context: payload.context }),
-		});
-		deps.wsHandler.sendTo(clientId, { type: "vcs_diff", diffs });
-	} catch (err) {
-		deps.log.warn(`VCS diff failed: ${err}`);
-		deps.wsHandler.sendTo(
-			clientId,
-			RelayError.fromCaught(err, "VCS_DIFF_FAILED").toMessage(),
-		);
-	}
-}
+export { handleGetVcs, handleGetVcsDiff } from "./vcs.js";
 
 export async function handleGetFileTree(
 	deps: HandlerDeps,

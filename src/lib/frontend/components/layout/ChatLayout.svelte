@@ -22,6 +22,7 @@
 	import TodoOverlay from "../todo/TodoOverlay.svelte";
 	import TerminalPanel from "../terminal/TerminalPanel.svelte";
 	import FileViewer from "../file/FileViewer.svelte";
+	import FuzzyFileFinder from "../file/FuzzyFileFinder.svelte";
 	import VcsPanel from "../file/VcsPanel.svelte";
 	import {
 		uiState,
@@ -73,6 +74,7 @@
 	let settingsInitialTab = $state("notifications");
 	let debugPanelVisible = $state(false);
 	let vcsPanelVisible = $state(false);
+	let fuzzyFinderVisible = $state(false);
 	const handoff = $derived(chatHandoff.pending?.project === slugState.current ? chatHandoff.pending : null);
 
 	function createHandoffSession() {
@@ -364,22 +366,46 @@
 		};
 	});
 
-	// ─── Terminal mobile-maximize event bridge (Sidebar dispatches "terminal:mobile-maximize") ──
+	// ─── Terminal maximize event bridges (Sidebar + TerminalPanel button) ─────
 
 	$effect(() => {
 		function onTerminalMobileMaximize() {
 			mobileMaximized = true;
+			terminalState.maximized = true;
 			// Auto-collapse the todo overlay to free vertical space
 			window.dispatchEvent(new CustomEvent("todo:collapse"));
 		}
+		function onTerminalSetMaximized(e: Event) {
+			const next = Boolean(
+				(e as CustomEvent<{ maximized?: boolean }>).detail?.maximized,
+			);
+			mobileMaximized = next;
+			terminalState.maximized = next;
+			if (next) {
+				window.dispatchEvent(new CustomEvent("todo:collapse"));
+			}
+		}
+		function onComposerInsertFromMaximized() {
+			if (mobileMaximized) {
+				mobileMaximized = false;
+				terminalState.maximized = false;
+			}
+		}
 		window.addEventListener("terminal:mobile-maximize", onTerminalMobileMaximize);
-		return () => window.removeEventListener("terminal:mobile-maximize", onTerminalMobileMaximize);
+		window.addEventListener("terminal:set-maximized", onTerminalSetMaximized);
+		window.addEventListener("conduit:composer-insert", onComposerInsertFromMaximized, true);
+		return () => {
+			window.removeEventListener("terminal:mobile-maximize", onTerminalMobileMaximize);
+			window.removeEventListener("terminal:set-maximized", onTerminalSetMaximized);
+			window.removeEventListener("conduit:composer-insert", onComposerInsertFromMaximized, true);
+		};
 	});
 
 	// Clear mobileMaximized when terminal panel closes
 	$effect(() => {
 		if (!terminalState.panelOpen) {
 			mobileMaximized = false;
+			terminalState.maximized = false;
 		}
 	});
 
@@ -498,6 +524,30 @@
 		window.addEventListener("vcs:toggle", onVcsToggle);
 		return () => window.removeEventListener("vcs:toggle", onVcsToggle);
 	});
+
+	// ─── Fuzzy file finder (Cmd/Ctrl+P shortcut + sidebar trigger) ────────────
+	$effect(() => {
+		function onFuzzyOpen() {
+			fuzzyFinderVisible = true;
+		}
+		function onGlobalFuzzyShortcut(e: KeyboardEvent) {
+			if (
+				(e.metaKey || e.ctrlKey) &&
+				!e.shiftKey &&
+				!e.altKey &&
+				e.key.toLowerCase() === "p"
+			) {
+				e.preventDefault();
+				fuzzyFinderVisible = !fuzzyFinderVisible;
+			}
+		}
+		window.addEventListener("fuzzyfinder:open", onFuzzyOpen);
+		window.addEventListener("keydown", onGlobalFuzzyShortcut);
+		return () => {
+			window.removeEventListener("fuzzyfinder:open", onFuzzyOpen);
+			window.removeEventListener("keydown", onGlobalFuzzyShortcut);
+		};
+	});
 </script>
 
 <div bind:this={layoutEl} id="layout" class={layoutClass}>
@@ -552,20 +602,18 @@
 		<!-- Todo Sticky Overlay -->
 		<TodoOverlay items={todoItems} />
 
-		<!-- Messages + Input area (hidden when terminal is mobile-maximized) -->
-		{#if !mobileMaximized}
-			<div class="flex flex-col flex-1 min-h-0">
-				{#key sessionState.currentId}
-				<svelte:boundary onerror={recordDisplayError}>
-					<MessageList />
-					{#snippet failed(_error, reset)}
-						<DisplayRecovery conversation retry={reset} />
-					{/snippet}
-				</svelte:boundary>
-				{/key}
-				<InputArea />
-			</div>
-		{/if}
+		<!-- Messages + Input area (visually hidden when terminal is maximized, kept mounted so scroll & composer listeners stay alive) -->
+		<div class="flex flex-col flex-1 min-h-0" class:hidden={mobileMaximized}>
+			{#key sessionState.currentId}
+			<svelte:boundary onerror={recordDisplayError}>
+				<MessageList />
+				{#snippet failed(_error, reset)}
+					<DisplayRecovery conversation retry={reset} />
+				{/snippet}
+			</svelte:boundary>
+			{/key}
+			<InputArea />
+		</div>
 
 		<!-- Terminal Panel (resizable bottom panel) -->
 		{#if terminalState.panelOpen}
@@ -581,7 +629,7 @@
 				</div>
 			{/if}
 			<div class={mobileMaximized ? "flex-1 min-h-0 bg-bg-surface" : "shrink-0 min-h-0"} style={mobileMaximized ? "" : `height: ${terminalHeight}px;`}>
-				<TerminalPanel onTabBarTouchStart={handleTabBarTouchStart} />
+				<TerminalPanel onTabBarTouchStart={handleTabBarTouchStart} maximized={mobileMaximized} />
 			</div>
 		{/if}
 	</div>
@@ -617,3 +665,6 @@
 	<DebugPanel visible={debugPanelVisible} onClose={() => (debugPanelVisible = false)} />
 {/if}
 <VcsPanel visible={vcsPanelVisible} onClose={() => (vcsPanelVisible = false)} />
+{#if fuzzyFinderVisible}
+	<FuzzyFileFinder visible={fuzzyFinderVisible} onClose={() => (fuzzyFinderVisible = false)} />
+{/if}

@@ -11,10 +11,15 @@
 		getScrollback,
 		registerTerminalAdapter,
 		unregisterTerminalAdapter,
+		consumeStickyCtrl,
 	} from "../../stores/terminal.svelte.js";
 	import { showToast } from "../../stores/ui.svelte.js";
 	import { wsSend } from "../../stores/ws.svelte.js";
-	import { XtermAdapter, ANSI_THEME } from "../../utils/xterm-adapter.js";
+	import {
+		XtermAdapter,
+		ANSI_THEME,
+		applyStickyCtrl,
+	} from "../../utils/xterm-adapter.js";
 	import {
 		themeState,
 		getCurrentTheme,
@@ -62,9 +67,19 @@
 			}
 		}
 		xterm.onData((data: string) => {
-			inputBuffer += data;
-			// Enter, interrupts and escape sequences should take effect immediately.
-			if (["\r", "\n", "\x03", "\x1b"].some((key) => data.includes(key)) || inputBuffer.length >= 32768) {
+			let payload = data;
+			if (data.length > 0 && consumeStickyCtrl()) {
+				payload = applyStickyCtrl(data);
+			}
+			inputBuffer += payload;
+			// Enter, interrupts, control bytes and escape sequences should take effect immediately.
+			if (
+				["\r", "\n", "\x03", "\x04", "\x0c", "\x1a", "\x1b"].some((key) =>
+					payload.includes(key),
+				) ||
+				payload !== data ||
+				inputBuffer.length >= 32768
+			) {
 				flushInput();
 			} else if (inputTimer === undefined) {
 				inputTimer = setTimeout(flushInput, 8);

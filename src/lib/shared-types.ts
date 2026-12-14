@@ -751,28 +751,9 @@ export type RelayMessage =
 	| { type: "file_saved"; path: string }
 	| { type: "file_changed"; path: string; changeType: "edited" | "external" }
 	// ── VCS ────────────────────────────────────────────────────────────────
-	| {
-			type: "vcs_info";
-			provider?: string;
-			branch?: string;
-			defaultBranch?: string;
-			files: Array<{
-				path: string;
-				status: string;
-				additions?: number;
-				deletions?: number;
-			}>;
-	  }
-	| {
-			type: "vcs_diff";
-			diffs: Array<{
-				path: string;
-				diff: string;
-				additions: number;
-				deletions: number;
-				status: string;
-			}>;
-	  }
+	| import("./vcs-types.js").VcsInfoMessage
+	| import("./vcs-types.js").VcsDiffMessage
+	| import("./vcs-types.js").VcsActionResultMessage
 	// ── PTY / Terminal ─────────────────────────────────────────────────────
 	| { type: "pty_created"; pty: PtyInfo }
 	| { type: "pty_output"; ptyId: string; data: string }

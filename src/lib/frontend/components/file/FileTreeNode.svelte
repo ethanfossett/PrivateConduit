@@ -5,6 +5,7 @@
 <script lang="ts">
 	import type { FileEntry } from "../../types.js";
 	import { formatFileSize } from "../../utils/format.js";
+	import type { GitTreeStatus } from "../../utils/fuzzy-file-search.js";
 	import FileTreeNode from "./FileTreeNode.svelte";
 
 	let {
@@ -14,6 +15,7 @@
 		onFileClick,
 		onDirClick,
 		getChildren,
+		getGitStatus,
 	}: {
 		entry: FileEntry;
 		depth?: number;
@@ -21,6 +23,7 @@
 		onFileClick?: (path: string) => void;
 		onDirClick?: (path: string) => void;
 		getChildren?: (path: string) => FileEntry[] | undefined;
+		getGitStatus?: (path: string, isDir: boolean) => GitTreeStatus | undefined;
 	} = $props();
 
 	let expanded = $state(false);
@@ -36,6 +39,38 @@
 	const shouldCollapse = $derived(isDir && COLLAPSE_DIRS.includes(entry.name));
 
 	const hiddenClass = $derived(isHidden ? "opacity-55" : "");
+
+	const gitStatus = $derived(getGitStatus?.(fullPath, isDir));
+
+	const gitBadgeColor = $derived.by(() => {
+		switch (gitStatus) {
+			case "A":
+				return "text-success";
+			case "D":
+				return "text-error";
+			case "U":
+				return "text-text-muted";
+			case "M":
+				return "text-warning";
+			default:
+				return "";
+		}
+	});
+
+	const gitBadgeTitle = $derived.by(() => {
+		switch (gitStatus) {
+			case "A":
+				return "Added";
+			case "D":
+				return "Deleted";
+			case "U":
+				return "Untracked";
+			case "M":
+				return "Modified";
+			default:
+				return "";
+		}
+	});
 
 	function handleClick() {
 		if (isDir) {
@@ -82,6 +117,21 @@
 			</svg>
 		{/if}
 		<span class="fb-entry-name flex-1 truncate">{entry.name}</span>
+		{#if isDir && gitStatus === "dirty-dir"}
+			<span
+				data-testid="dir-git-indicator"
+				class="w-1.5 h-1.5 rounded-full bg-warning shrink-0"
+				title="Contains modified files"
+			></span>
+		{:else if !isDir && gitStatus && gitStatus !== "dirty-dir"}
+			<span
+				data-testid="file-git-badge"
+				class="font-mono text-[11px] font-semibold w-4 text-center shrink-0 {gitBadgeColor}"
+				title={gitBadgeTitle}
+			>
+				{gitStatus}
+			</span>
+		{/if}
 		{#if !isDir && entry.size !== undefined}
 			<span class="fb-entry-size text-sm text-text-dimmer shrink-0">
 				{formatFileSize(entry.size)}
@@ -103,6 +153,7 @@
 					{onFileClick}
 					{onDirClick}
 					{getChildren}
+					{getGitStatus}
 				/>
 			{/each}
 		{:else}

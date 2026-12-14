@@ -47,6 +47,11 @@ export type IncomingMessageType =
 	| "save_file"
 	| "get_vcs"
 	| "get_vcs_diff"
+	| "vcs_stage"
+	| "vcs_unstage"
+	| "vcs_discard"
+	| "vcs_commit"
+	| "vcs_branch_switch"
 	| "get_tool_content"
 	| "pty_create"
 	| "pty_input"
@@ -146,6 +151,11 @@ const VALID_MESSAGE_TYPES = new Set<string>([
 	"save_file",
 	"get_vcs",
 	"get_vcs_diff",
+	"vcs_stage",
+	"vcs_unstage",
+	"vcs_discard",
+	"vcs_commit",
+	"vcs_branch_switch",
 	"get_tool_content",
 	"pty_create",
 	"pty_input",

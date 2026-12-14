@@ -16,13 +16,28 @@
 		renameTab,
 		closePanel,
 		pasteToTerminal,
+		toggleStickyCtrl,
+		consumeStickyCtrl,
+		clearActiveTerminal,
+		focusTerminal,
+		hasTerminalSelection,
+		extractTerminalOutput,
+		searchTerminalBuffer,
 	} from "../../stores/terminal.svelte.js";
 	import { getIsConnected, wsSend } from "../../stores/ws.svelte.js";
+	import { applyStickyCtrl } from "../../utils/xterm-adapter.js";
+	import Icon from "../shared/Icon.svelte";
 	import TerminalTab from "./TerminalTab.svelte";
 
 	// ─── Props ────────────────────────────────────────────────────────────────
 
-	let { onTabBarTouchStart }: { onTabBarTouchStart?: (e: TouchEvent) => void } = $props();
+	let {
+		onTabBarTouchStart,
+		maximized: maximizedProp,
+	}: {
+		onTabBarTouchStart?: (e: TouchEvent) => void;
+		maximized?: boolean;
+	} = $props();
 
 	// ─── Reactive derived state ────────────────────────────────────────────────
 
@@ -31,12 +46,28 @@
 	const activeTabId = $derived(terminalState.activeTabId);
 	const statusMessage = $derived(terminalState.statusMessage);
 	const panelOpen = $derived(terminalState.panelOpen);
+	const ctrlArmed = $derived(terminalState.ctrlArmed);
+	const isMaximized = $derived(maximizedProp ?? terminalState.maximized);
 
 	// ─── Rename state ──────────────────────────────────────────────────────────
 
 	let renamingPtyId: string | null = $state(null);
 	let renameValue: string = $state("");
 	let renameInputEl: HTMLInputElement | null = $state(null);
+
+	// ─── Search state ──────────────────────────────────────────────────────────
+
+	let searchOpen: boolean = $state(false);
+	let searchQuery: string = $state("");
+	let searchInputEl: HTMLInputElement | null = $state(null);
+	let searchMatchStatus: string = $state("");
+
+	// ─── Send-to-agent state ───────────────────────────────────────────────────
+
+	type SendScope = "selection" | 25 | 50 | 100;
+	let sendMenuOpen: boolean = $state(false);
+	let sendScope: SendScope = $state(50);
+	let selectionAvailable: boolean = $state(false);
 
 	// ─── Font size state ──────────────────────────────────────────────────────
 
@@ -79,6 +110,10 @@
 
 	// ─── Actions ───────────────────────────────────────────────────────────────
 
+	function preventFocusSteal(e: MouseEvent | PointerEvent) {
+		e.preventDefault();
+	}
+
 	function handleNewTab() {
 		requestCreateTab(wsSend);
 	}
@@ -90,10 +125,143 @@
 
 	function handleSwitchTab(ptyId: string) {
 		switchTab(ptyId);
+		searchMatchStatus = "";
 	}
 
 	function handleClosePanel() {
+		searchOpen = false;
+		sendMenuOpen = false;
 		closePanel();
+	}
+
+	function handleToggleMaximize() {
+		const next = !isMaximized;
+		terminalState.maximized = next;
+		if (typeof window !== "undefined") {
+			window.dispatchEvent(
+				new CustomEvent("terminal:set-maximized", {
+					detail: { maximized: next },
+				}),
+			);
+		}
+	}
+
+	function handleClearTerminal() {
+		if (!activeTabId) return;
+		if (clearActiveTerminal(activeTabId)) {
+			searchMatchStatus = "";
+			terminalState.statusMessage = "Terminal cleared";
+		}
+		focusTerminal(activeTabId);
+	}
+
+	function handleToggleSearch() {
+		searchOpen = !searchOpen;
+		if (searchOpen) {
+			sendMenuOpen = false;
+			tick().then(() => {
+				searchInputEl?.focus();
+				searchInputEl?.select();
+			});
+		} else {
+			searchMatchStatus = "";
+			focusTerminal(activeTabId);
+		}
+	}
+
+	function closeSearch() {
+		searchOpen = false;
+		searchMatchStatus = "";
+		focusTerminal(activeTabId);
+	}
+
+	function runSearch(direction: "next" | "prev" = "next") {
+		if (!searchQuery) {
+			searchMatchStatus = "";
+			return;
+		}
+		const result = searchTerminalBuffer(activeTabId, searchQuery, direction);
+		if (!result.found) {
+			searchMatchStatus = "No matches";
+		} else {
+			searchMatchStatus = `${result.totalMatches} match${result.totalMatches === 1 ? "" : "es"}`;
+		}
+	}
+
+	function handleSearchKeydown(e: KeyboardEvent) {
+		if (e.key === "Escape") {
+			e.preventDefault();
+			closeSearch();
+		} else if (e.key === "Enter") {
+			e.preventDefault();
+			runSearch(e.shiftKey ? "prev" : "next");
+		}
+	}
+
+	function handleToggleSendMenu() {
+		sendMenuOpen = !sendMenuOpen;
+		if (sendMenuOpen) {
+			searchOpen = false;
+			selectionAvailable = hasTerminalSelection(activeTabId);
+			sendScope = selectionAvailable ? "selection" : 50;
+		}
+	}
+
+	function dispatchToComposer(mode: "append" | "send") {
+		if (!activeTabId) {
+			terminalState.statusMessage = "No active terminal";
+			return;
+		}
+
+		let result: ReturnType<typeof extractTerminalOutput>;
+		if (sendScope === "selection") {
+			if (!hasTerminalSelection(activeTabId)) {
+				selectionAvailable = false;
+				terminalState.statusMessage = "Select text in the terminal first";
+				return;
+			}
+			result = extractTerminalOutput(activeTabId, { preferSelection: true });
+		} else {
+			result = extractTerminalOutput(activeTabId, {
+				preferSelection: false,
+				maxLines: sendScope,
+			});
+		}
+
+		if (!result.text.trim()) {
+			terminalState.statusMessage = "No terminal output to send";
+			return;
+		}
+
+		const activeTab = tabs.find((t) => t.ptyId === activeTabId);
+		const tabTitle = activeTab?.title ?? "Terminal";
+		const scopeLabel =
+			result.source === "selection"
+				? "selection"
+				: `last ${result.lineCount} lines`;
+		const formatted = `Terminal output (${tabTitle}, ${scopeLabel}):\n\`\`\`console\n${result.text}\n\`\`\`\n`;
+
+		if (typeof window !== "undefined") {
+			window.dispatchEvent(
+				new CustomEvent("conduit:composer-insert", {
+					detail: {
+						text: formatted,
+						mode,
+						source: "terminal",
+						focus: true,
+					},
+				}),
+			);
+		}
+
+		sendMenuOpen = false;
+		const actionLabel =
+			mode === "send"
+				? "Sent terminal output to agent"
+				: "Staged terminal output in composer";
+		terminalState.statusMessage = result.truncated
+			? `${actionLabel} (truncated to 16 KB)`
+			: actionLabel;
 	}
 
 	/**
@@ -135,18 +303,37 @@
 		}
 	}
 
-	const mobileKeys = [
-		{ label: "Esc", value: "\x1b" },
-		{ label: "Tab", value: "\t" },
-		{ label: "↑", value: "\x1b[A" },
-		{ label: "↓", value: "\x1b[B" },
-		{ label: "Ctrl+C", value: "\x03" },
+	type MobileKeyItem =
+		| { kind: "key"; label: string; value: string; ariaLabel?: string }
+		| { kind: "ctrl"; label: string };
+
+	const mobileKeys: MobileKeyItem[] = [
+		{ kind: "key", label: "Esc", value: "\x1b" },
+		{ kind: "key", label: "Tab", value: "\t" },
+		{ kind: "ctrl", label: "Ctrl" },
+		{ kind: "key", label: "←", value: "\x1b[D", ariaLabel: "Left arrow" },
+		{ kind: "key", label: "↑", value: "\x1b[A", ariaLabel: "Up arrow" },
+		{ kind: "key", label: "↓", value: "\x1b[B", ariaLabel: "Down arrow" },
+		{ kind: "key", label: "→", value: "\x1b[C", ariaLabel: "Right arrow" },
+		{ kind: "key", label: "Ctrl+C", value: "\x03" },
+		{ kind: "key", label: "Ctrl+D", value: "\x04" },
+		{ kind: "key", label: "Ctrl+L", value: "\x0c" },
+		{ kind: "key", label: "/", value: "/" },
+		{ kind: "key", label: "|", value: "|" },
+		{ kind: "key", label: "-", value: "-" },
 	];
 
+	function handleToggleStickyCtrl() {
+		toggleStickyCtrl();
+		focusTerminal(activeTabId);
+	}
+
 	function sendTerminalKey(data: string) {
-		if (!activeTabId || !getIsConnected() || !wsSend({ type: "pty_input", ptyId: activeTabId, data })) {
+		const payload = consumeStickyCtrl() ? applyStickyCtrl(data) : data;
+		if (!activeTabId || !getIsConnected() || !wsSend({ type: "pty_input", ptyId: activeTabId, data: payload })) {
 			terminalState.statusMessage = "Reconnect before sending terminal input.";
 		}
+		focusTerminal(activeTabId);
 	}
 
 	// ─── Double-click rename ───────────────────────────────────────────────────
@@ -196,12 +383,12 @@
 		<!-- Tab bar -->
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div
-			class="term-tab-bar flex items-center gap-0 px-1 bg-bg border-b border-border shrink-0 min-h-9"
+			class="term-tab-bar flex max-sm:flex-wrap items-center gap-0 px-1 bg-bg border-b border-border shrink-0 min-h-9"
 			style="padding-left: calc(env(safe-area-inset-left, 0px) + 0.25rem); padding-right: calc(env(safe-area-inset-right, 0px) + 0.25rem);"
 			ontouchstart={onTabBarTouchStart}
 		>
-			<!-- Scrollable tab strip (controls stay pinned to the right) -->
-			<div class="flex items-center gap-0 flex-1 min-w-0 overflow-x-auto">
+			<!-- Scrollable tab strip (gets full top row alongside Maximize/Close on mobile) -->
+			<div class="order-1 flex items-center gap-0 flex-1 min-w-0 max-sm:basis-[calc(100%-92px)] overflow-x-auto">
 			<!-- Tab buttons -->
 			{#each tabs as tab (tab.ptyId)}
 				<div
@@ -266,8 +453,51 @@
 			{/if}
 			</div>
 
-			<!-- Paste + font size controls (fixed, right-aligned) -->
-			<div class="flex items-center gap-0 shrink-0">
+			<!-- Agentic + terminal utility controls (second row on <640px mobile, inline right on desktop) -->
+			<div class="order-3 sm:order-2 flex items-center gap-0 shrink-0 max-sm:w-full max-sm:justify-between max-sm:border-t max-sm:border-border-subtle">
+				{#if activeTabId}
+					<button
+						type="button"
+						data-testid="term-send-to-agent-btn"
+						class="shrink-0 inline-flex items-center gap-1 py-0.5 px-1.5 max-md:min-h-[44px] max-md:min-w-[44px] max-md:justify-center border-none rounded font-sans text-xs font-medium cursor-pointer transition-[color,background] duration-100 {sendMenuOpen
+							? 'bg-accent-bg text-accent'
+							: 'bg-transparent text-text-dimmer hover:text-text hover:bg-bg-alt'}"
+						title="Send terminal output to agent"
+						aria-label="Send terminal output to agent"
+						aria-expanded={sendMenuOpen}
+						onmousedown={preventFocusSteal}
+						onpointerdown={preventFocusSteal}
+						onclick={handleToggleSendMenu}
+					>
+						<Icon name="send" size={14} />
+						<span class="hidden sm:inline">Agent</span>
+					</button>
+					<button
+						type="button"
+						data-testid="term-search-btn"
+						class="shrink-0 inline-flex items-center justify-center py-0.5 px-1.5 max-md:min-h-[44px] max-md:min-w-[44px] border-none rounded cursor-pointer transition-[color,background] duration-100 {searchOpen
+							? 'bg-accent-bg text-accent'
+							: 'bg-transparent text-text-dimmer hover:text-text hover:bg-bg-alt'}"
+						title="Search terminal output"
+						aria-label="Search terminal output"
+						aria-pressed={searchOpen}
+						onclick={handleToggleSearch}
+					>
+						<Icon name="search" size={14} />
+					</button>
+					<button
+						type="button"
+						data-testid="term-clear-btn"
+						class="shrink-0 inline-flex items-center justify-center py-0.5 px-1.5 max-md:min-h-[44px] max-md:min-w-[44px] border-none rounded bg-transparent text-text-dimmer cursor-pointer transition-[color,background] duration-100 hover:text-text hover:bg-bg-alt"
+						title="Clear terminal"
+						aria-label="Clear terminal"
+						onmousedown={preventFocusSteal}
+						onpointerdown={preventFocusSteal}
+						onclick={handleClearTerminal}
+					>
+						<Icon name="trash-2" size={14} />
+					</button>
+				{/if}
 				<button
 					type="button"
 					class="term-paste-btn shrink-0 py-0.5 px-1.5 max-md:min-h-[44px] max-md:min-w-[44px] border-none rounded bg-transparent text-text-dimmer font-sans text-xs font-medium cursor-pointer transition-[color,background] duration-100 hover:text-text hover:bg-bg-alt max-[480px]:px-2 max-[480px]:text-sm"
@@ -276,42 +506,223 @@
 				>
 					Paste
 				</button>
-				<button
-					type="button"
-					class="term-font-btn shrink-0 py-0.5 px-1.5 max-md:min-h-[44px] max-md:min-w-[44px] border-none rounded bg-transparent text-text-dimmer font-mono text-sm cursor-pointer transition-[color,background] duration-100 hover:text-text hover:bg-bg-alt disabled:opacity-30 disabled:cursor-default"
-					title="Decrease font size"
-					disabled={termFontSize <= FONT_SIZE_MIN}
-					onclick={decreaseFontSize}
-				>
-					&#8722;
-				</button>
-				<span class="text-xs text-text-dimmer font-mono tabular-nums min-w-[2ch] text-center select-none">{termFontSize}</span>
-				<button
-					type="button"
-					class="term-font-btn shrink-0 py-0.5 px-1.5 max-md:min-h-[44px] max-md:min-w-[44px] border-none rounded bg-transparent text-text-dimmer font-mono text-sm cursor-pointer transition-[color,background] duration-100 hover:text-text hover:bg-bg-alt disabled:opacity-30 disabled:cursor-default"
-					title="Increase font size"
-					disabled={termFontSize >= FONT_SIZE_MAX}
-					onclick={increaseFontSize}
-				>
-					+
-				</button>
+				<div class="inline-flex items-center gap-0 shrink-0">
+					<button
+						type="button"
+						class="term-font-btn inline-flex items-center justify-center shrink-0 py-0.5 px-1.5 max-md:min-h-[44px] max-md:min-w-[36px] border-none rounded bg-transparent text-text-dimmer font-mono text-sm cursor-pointer transition-[color,background] duration-100 hover:text-text hover:bg-bg-alt disabled:opacity-30 disabled:cursor-default"
+						title="Decrease font size"
+						disabled={termFontSize <= FONT_SIZE_MIN}
+						onclick={decreaseFontSize}
+					>
+						&#8722;
+					</button>
+					<span class="text-xs text-text-dimmer font-mono tabular-nums min-w-[2ch] text-center select-none">{termFontSize}</span>
+					<button
+						type="button"
+						class="term-font-btn inline-flex items-center justify-center shrink-0 py-0.5 px-1.5 max-md:min-h-[44px] max-md:min-w-[36px] border-none rounded bg-transparent text-text-dimmer font-mono text-sm cursor-pointer transition-[color,background] duration-100 hover:text-text hover:bg-bg-alt disabled:opacity-30 disabled:cursor-default"
+						title="Increase font size"
+						disabled={termFontSize >= FONT_SIZE_MAX}
+						onclick={increaseFontSize}
+					>
+						+
+					</button>
+				</div>
 			</div>
 
-			<!-- Close panel button -->
-			<button
-				type="button"
-				class="term-close-panel-btn shrink-0 py-1 px-2 max-md:min-h-[44px] max-md:min-w-[44px] flex items-center justify-center border-none rounded bg-transparent text-text-dimmer text-sm cursor-pointer transition-[color] duration-100 hover:text-text"
-				title="Close terminal panel"
-				onclick={handleClosePanel}
-			>
-				&#215;
-			</button>
+			<!-- Maximize/Restore + Close panel buttons (top-right on both mobile and desktop) -->
+			<div class="order-2 sm:order-3 flex items-center gap-0 shrink-0">
+				<button
+					type="button"
+					data-testid="term-maximize-btn"
+					class="shrink-0 inline-flex items-center justify-center py-0.5 px-1.5 max-md:min-h-[44px] max-md:min-w-[44px] border-none rounded bg-transparent text-text-dimmer cursor-pointer transition-[color,background] duration-100 hover:text-text hover:bg-bg-alt"
+					title={isMaximized ? "Restore terminal panel" : "Maximize terminal panel"}
+					aria-label={isMaximized ? "Restore terminal panel" : "Maximize terminal panel"}
+					aria-pressed={isMaximized}
+					onclick={handleToggleMaximize}
+				>
+					<Icon name={isMaximized ? "minimize" : "maximize"} size={14} />
+				</button>
+				<button
+					type="button"
+					class="term-close-panel-btn shrink-0 py-1 px-2 max-md:min-h-[44px] max-md:min-w-[44px] flex items-center justify-center border-none rounded bg-transparent text-text-dimmer text-sm cursor-pointer transition-[color] duration-100 hover:text-text"
+					title="Close terminal panel"
+					onclick={handleClosePanel}
+				>
+					&#215;
+				</button>
+			</div>
 		</div>
 
+		<!-- Send-to-agent popover strip -->
+		{#if sendMenuOpen && activeTabId}
+			<div
+				data-testid="term-send-to-agent-popover"
+				role="region"
+				aria-label="Send terminal output to agent"
+				class="flex flex-wrap items-center justify-between gap-2 px-2 py-1.5 bg-bg-alt border-b border-border shrink-0 text-xs"
+				style="padding-left: calc(env(safe-area-inset-left, 0px) + 0.5rem); padding-right: calc(env(safe-area-inset-right, 0px) + 0.5rem);"
+			>
+				<div class="flex items-center gap-1 flex-wrap">
+					<span class="text-text-dimmer font-medium mr-1">Capture:</span>
+					<button
+						type="button"
+						data-testid="term-send-scope-selection"
+						class="px-2 py-1 max-md:min-h-[44px] rounded border text-xs cursor-pointer transition-[color,background,border-color] duration-100 {sendScope === 'selection'
+							? 'bg-accent-bg text-accent border-accent'
+							: 'bg-bg text-text-muted border-border hover:text-text'} {!selectionAvailable ? 'opacity-60' : ''}"
+						onmousedown={preventFocusSteal}
+						onpointerdown={preventFocusSteal}
+						onclick={() => {
+							selectionAvailable = hasTerminalSelection(activeTabId);
+							sendScope = "selection";
+						}}
+					>
+						Selection
+					</button>
+					{#each [25, 50, 100] as count (count)}
+						<button
+							type="button"
+							data-testid={`term-send-scope-${count}`}
+							class="px-2 py-1 max-md:min-h-[44px] rounded border text-xs cursor-pointer transition-[color,background,border-color] duration-100 {sendScope === count
+								? 'bg-accent-bg text-accent border-accent'
+								: 'bg-bg text-text-muted border-border hover:text-text'}"
+							onmousedown={preventFocusSteal}
+							onpointerdown={preventFocusSteal}
+							onclick={() => {
+								sendScope = count as SendScope;
+							}}
+						>
+							Last {count}
+						</button>
+					{/each}
+				</div>
+				<div class="flex items-center gap-1.5">
+					<button
+						type="button"
+						data-testid="term-stage-composer-btn"
+						class="px-2.5 py-1 max-md:min-h-[44px] rounded border border-border bg-bg text-text font-medium text-xs cursor-pointer transition-[color,background] duration-100 hover:bg-bg-surface"
+						onmousedown={preventFocusSteal}
+						onpointerdown={preventFocusSteal}
+						onclick={() => dispatchToComposer("append")}
+					>
+						Stage in composer
+					</button>
+					<button
+						type="button"
+						data-testid="term-send-now-btn"
+						class="inline-flex items-center gap-1 px-2.5 py-1 max-md:min-h-[44px] rounded border-none bg-accent text-bg font-medium text-xs cursor-pointer transition-[opacity] duration-100 hover:opacity-90"
+						onmousedown={preventFocusSteal}
+						onpointerdown={preventFocusSteal}
+						onclick={() => dispatchToComposer("send")}
+					>
+						<Icon name="send" size={12} />
+						Send now
+					</button>
+					<button
+						type="button"
+						class="inline-flex items-center justify-center p-1 max-md:min-h-[44px] max-md:min-w-[44px] border-none rounded bg-transparent text-text-dimmer cursor-pointer hover:text-text"
+						title="Close send options"
+						aria-label="Close send options"
+						onclick={() => {
+							sendMenuOpen = false;
+							focusTerminal(activeTabId);
+						}}
+					>
+						<Icon name="x" size={14} />
+					</button>
+				</div>
+			</div>
+		{/if}
+
+		<!-- Inline search bar -->
+		{#if searchOpen && activeTabId}
+			<div
+				data-testid="term-search-bar"
+				class="flex items-center gap-1.5 px-2 py-1 bg-bg-alt border-b border-border shrink-0"
+				style="padding-left: calc(env(safe-area-inset-left, 0px) + 0.5rem); padding-right: calc(env(safe-area-inset-right, 0px) + 0.5rem);"
+			>
+				<Icon name="search" size={14} class="text-text-dimmer shrink-0" />
+				<input
+					bind:this={searchInputEl}
+					bind:value={searchQuery}
+					data-testid="term-search-input"
+					type="search"
+					placeholder="Search terminal..."
+					aria-label="Search terminal output"
+					class="flex-1 min-w-0 bg-bg border border-border rounded px-2 py-1 text-[16px] md:text-xs text-text outline-none focus:border-accent"
+					oninput={() => runSearch("next")}
+					onkeydown={handleSearchKeydown}
+				/>
+				{#if searchMatchStatus}
+					<span class="text-xs text-text-dimmer whitespace-nowrap select-none">{searchMatchStatus}</span>
+				{/if}
+				<button
+					type="button"
+					data-testid="term-search-prev-btn"
+					class="inline-flex items-center justify-center p-1 max-md:min-h-[44px] max-md:min-w-[44px] border-none rounded bg-transparent text-text-muted cursor-pointer hover:text-text hover:bg-bg"
+					title="Previous match"
+					aria-label="Previous match"
+					onclick={() => runSearch("prev")}
+				>
+					<Icon name="chevron-up" size={14} />
+				</button>
+				<button
+					type="button"
+					data-testid="term-search-next-btn"
+					class="inline-flex items-center justify-center p-1 max-md:min-h-[44px] max-md:min-w-[44px] border-none rounded bg-transparent text-text-muted cursor-pointer hover:text-text hover:bg-bg"
+					title="Next match"
+					aria-label="Next match"
+					onclick={() => runSearch("next")}
+				>
+					<Icon name="chevron-down" size={14} />
+				</button>
+				<button
+					type="button"
+					data-testid="term-search-close-btn"
+					class="inline-flex items-center justify-center p-1 max-md:min-h-[44px] max-md:min-w-[44px] border-none rounded bg-transparent text-text-muted cursor-pointer hover:text-text hover:bg-bg"
+					title="Close search"
+					aria-label="Close search"
+					onclick={closeSearch}
+				>
+					<Icon name="x" size={14} />
+				</button>
+			</div>
+		{/if}
+
+		<!-- Mobile touch shortcut keybar (focus-preserving) -->
 		{#if activeTabId}
-			<div role="group" aria-label="Terminal shortcuts" class="flex shrink-0 gap-1 overflow-x-auto border-b border-border px-2 sm:hidden">
+			<div
+				role="group"
+				aria-label="Terminal shortcuts"
+				class="flex shrink-0 gap-1 overflow-x-auto border-b border-border px-2 py-0.5 sm:hidden"
+				style="padding-left: calc(env(safe-area-inset-left, 0px) + 0.5rem); padding-right: calc(env(safe-area-inset-right, 0px) + 0.5rem);"
+			>
 				{#each mobileKeys as key (key.label)}
-					<button type="button" class="min-h-[44px] min-w-[44px] rounded-md px-2 text-xs text-text-muted hover:bg-bg-alt" onclick={() => sendTerminalKey(key.value)}>{key.label}</button>
+					{#if key.kind === "ctrl"}
+						<button
+							type="button"
+							aria-pressed={ctrlArmed}
+							class="min-h-[44px] min-w-[44px] shrink-0 rounded-md px-2 text-xs font-mono cursor-pointer transition-[color,background] duration-100 {ctrlArmed
+								? 'bg-accent text-bg font-semibold'
+								: 'bg-transparent text-text-muted hover:bg-bg-alt'}"
+							onmousedown={preventFocusSteal}
+							onpointerdown={preventFocusSteal}
+							onclick={handleToggleStickyCtrl}
+						>
+							{key.label}
+						</button>
+					{:else}
+						<button
+							type="button"
+							aria-label={key.ariaLabel ?? key.label}
+							class="min-h-[44px] min-w-[44px] shrink-0 rounded-md px-2 text-xs font-mono bg-transparent text-text-muted cursor-pointer hover:bg-bg-alt"
+							onmousedown={preventFocusSteal}
+							onpointerdown={preventFocusSteal}
+							onclick={() => sendTerminalKey(key.value)}
+						>
+							{key.label}
+						</button>
+					{/if}
 				{/each}
 			</div>
 		{/if}

@@ -6,6 +6,12 @@
 	import type { BreadcrumbSegment, FileEntry, RelayMessage } from "../../types.js";
 	import { wsSend, onFileBrowser } from "../../stores/ws.svelte.js";
 	import { openFileViewer, closeMobileSidebar, setSidebarPanel } from "../../stores/ui.svelte.js";
+	import {
+		buildGitStatusIndex,
+		type GitStatusIndex,
+		type GitTreeStatus,
+		lookupGitTreeStatus,
+	} from "../../utils/fuzzy-file-search.js";
 	import FileTreeNode from "./FileTreeNode.svelte";
 	import Icon from "../shared/Icon.svelte";
 	import BlockGrid from "../shared/BlockGrid.svelte";
@@ -15,6 +21,10 @@
 	let currentPath = $state(".");
 	let entries = $state<FileEntry[]>([]);
 	let loading = $state(false);
+	let gitStatusIndex = $state<GitStatusIndex>({
+		files: new Map(),
+		dirtyDirs: new Set(),
+	});
 
 	const dirCache = new Map<string, FileEntry[]>();
 	let dirChildren = $state(new Map<string, FileEntry[]>());
@@ -88,10 +98,21 @@
 		}
 	}
 
+	function getGitStatus(path: string, isDir: boolean): GitTreeStatus | undefined {
+		return lookupGitTreeStatus(gitStatusIndex, path, isDir);
+	}
+
+	function openFuzzyFinder() {
+		if (typeof window !== "undefined") {
+			window.dispatchEvent(new CustomEvent("fuzzyfinder:open"));
+		}
+	}
+
 	function refresh() {
 		dirCache.clear();
 		dirChildren = new Map<string, FileEntry[]>();
 		loadDirectory(currentPath);
+		wsSend({ type: "get_vcs" });
 	}
 
 	function closePanel() {
@@ -104,6 +125,10 @@
 		const unsub = onFileBrowser((msg: RelayMessage) => {
 			if (msg.type === "file_list") {
 				handleFileList(msg.path, msg.entries);
+			} else if (msg.type === "vcs_info") {
+				gitStatusIndex = buildGitStatusIndex(msg.files ?? []);
+			} else if (msg.type === "file_saved") {
+				wsSend({ type: "get_vcs" });
 			}
 		});
 		return unsub;
@@ -114,6 +139,11 @@
 		if (entries.length === 0) {
 			loadDirectory(".");
 		}
+	});
+
+	// Load git status once on mount
+	$effect(() => {
+		wsSend({ type: "get_vcs" });
 	});
 </script>
 
@@ -126,11 +156,21 @@
 		<span class="text-sm font-semibold uppercase tracking-[0.5px] text-text-dimmer">File Browser</span>
 		<div class="session-list-header-actions flex items-center gap-0.5">
 			<button
+				id="file-panel-fuzzy-btn"
+				data-testid="sidebar-fuzzy-finder-btn"
+				type="button"
+				title="Quick open file (Ctrl/Cmd+P)"
+				class="flex items-center justify-center w-6 h-6 max-md:min-w-[44px] max-md:min-h-[44px] border-none rounded-md bg-transparent text-text-dimmer cursor-pointer transition-[background,color] duration-100 p-0 hover:bg-[rgba(var(--overlay-rgb),0.04)] hover:text-text"
+				onclick={openFuzzyFinder}
+			>
+				<Icon name="search" size={14} />
+			</button>
+			<button
 				id="file-panel-refresh"
 				type="button"
 				title="Refresh file tree"
-			class="flex items-center justify-center w-6 h-6 border-none rounded-md bg-transparent text-text-dimmer cursor-pointer transition-[background,color] duration-100 p-0 hover:bg-[rgba(var(--overlay-rgb),0.04)] hover:text-text"
-			onclick={refresh}
+				class="flex items-center justify-center w-6 h-6 max-md:min-w-[44px] max-md:min-h-[44px] border-none rounded-md bg-transparent text-text-dimmer cursor-pointer transition-[background,color] duration-100 p-0 hover:bg-[rgba(var(--overlay-rgb),0.04)] hover:text-text"
+				onclick={refresh}
 			>
 				<Icon name="refresh-cw" size={14} />
 			</button>
@@ -138,8 +178,8 @@
 				id="file-panel-close"
 				type="button"
 				title="Close file browser"
-			class="flex items-center justify-center w-6 h-6 border-none rounded-md bg-transparent text-text-dimmer cursor-pointer transition-[background,color] duration-100 p-0 hover:bg-[rgba(var(--overlay-rgb),0.04)] hover:text-text"
-			onclick={closePanel}
+				class="flex items-center justify-center w-6 h-6 max-md:min-w-[44px] max-md:min-h-[44px] border-none rounded-md bg-transparent text-text-dimmer cursor-pointer transition-[background,color] duration-100 p-0 hover:bg-[rgba(var(--overlay-rgb),0.04)] hover:text-text"
+				onclick={closePanel}
 			>
 				<Icon name="x" size={14} />
 			</button>
@@ -184,6 +224,7 @@
 					onFileClick={handleFileClick}
 					onDirClick={handleDirClick}
 					getChildren={getChildrenForPath}
+					{getGitStatus}
 				/>
 			{/each}
 		{/if}
