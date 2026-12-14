@@ -6,7 +6,10 @@
 // Extracted from relay-stack.ts's `client_connected` handler so the logic is
 // independently testable and relay-stack stays slim.
 
-import { mapQuestionFields } from "../bridges/question-bridge.js";
+import {
+	mapQuestionFields,
+	type QuestionBridge,
+} from "../bridges/question-bridge.js";
 import { formatErrorDetail, RelayError } from "../errors.js";
 import { filterAgents, getSessionInputDraft } from "../handlers/index.js";
 import { sanitizeInstanceForClient } from "../instance/instance-manager.js";
@@ -15,6 +18,10 @@ import type { Logger } from "../logger.js";
 import type { MessageCache } from "../relay/message-cache.js";
 import type { PtyManager } from "../relay/pty-manager.js";
 import { loadRelaySettings } from "../relay/relay-settings.js";
+import {
+	isReadOnlySafeTool,
+	isSessionReadOnly,
+} from "../relay/sse-bridge-handlers.js";
 import type { SessionManager } from "../session/session-manager.js";
 import { resolveSessionModel } from "../session/session-model.js";
 import type {
@@ -43,7 +50,12 @@ export interface ClientInitDeps {
 	messageCache: MessageCache;
 	overrides: SessionOverrides;
 	ptyManager: PtyManager;
-	permissionBridge: Pick<PermissionBridge, "getPending" | "recoverPending">;
+	permissionBridge: Pick<PermissionBridge, "getPending" | "recoverPending"> &
+		Partial<Pick<PermissionBridge, "onPermissionReplied">>;
+	/** Optional per-relay question ownership bridge */
+	questionBridge?: QuestionBridge;
+	/** Optional per-relay session input drafts */
+	inputDrafts?: Map<string, string>;
 	/** Optional poller for session processing state */
 	statusPoller?: Pick<
 		SessionStatusPoller,
@@ -141,7 +153,8 @@ export async function handleClientConnected(
 							statusPoller: deps.statusPoller,
 						}),
 						log: deps.log,
-						getInputDraft: getSessionInputDraft,
+						getInputDraft: (sid: string) =>
+							getSessionInputDraft(sid, deps.inputDrafts),
 						forkMeta: {
 							getForkEntry: (sid: string) => sessionMgr.getForkEntry(sid),
 						},
@@ -228,9 +241,49 @@ export async function handleClientConnected(
 
 	// ── Pending permissions + questions (reconnect replay) ───────────────
 	// First replay any permissions already tracked in-memory by the bridge.
+	const getParentMap = () => sessionMgr.getSessionParentMap?.();
+	const autoRejectIfReadOnly = (perm: {
+		requestId: import("../shared-types.js").PermissionId;
+		sessionId: string;
+		toolName: string;
+	}): boolean => {
+		if (
+			perm.sessionId &&
+			isSessionReadOnly(perm.sessionId, overrides, getParentMap) &&
+			!isReadOnlySafeTool(perm.toolName)
+		) {
+			deps.log.info(
+				`client=${clientId} session=${perm.sessionId} Read-Only mode auto-rejecting replayed permission: ${perm.toolName} (${perm.requestId})`,
+			);
+			permissionBridge.onPermissionReplied?.(perm.requestId);
+			if (typeof client.replyPermission === "function") {
+				client
+					.replyPermission({
+						id: perm.requestId,
+						sessionId: perm.sessionId,
+						decision: "reject",
+					})
+					.catch((err) =>
+						deps.log.warn(
+							`Failed to auto-reject read-only permission ${perm.requestId}: ${formatErrorDetail(err)}`,
+						),
+					);
+			}
+			wsHandler.broadcast({
+				type: "permission_resolved",
+				requestId: perm.requestId,
+				decision: "reject",
+			});
+			return true;
+		}
+		return false;
+	};
+
 	const bridgePending = permissionBridge.getPending();
 	const sentPermissionIds = new Set<string>();
 	for (const perm of bridgePending) {
+		sentPermissionIds.add(perm.requestId);
+		if (autoRejectIfReadOnly(perm)) continue;
 		wsHandler.sendTo(clientId, {
 			type: "permission_request",
 			sessionId: perm.sessionId,
@@ -239,7 +292,6 @@ export async function handleClientConnected(
 			toolInput: perm.toolInput,
 			always: perm.always ?? [],
 		});
-		sentPermissionIds.add(perm.requestId);
 	}
 	// Then process API-fetched permissions to recover any the bridge missed
 	// (e.g. relay restart, SSE event lost). Dedup against already-sent IDs.
@@ -268,6 +320,7 @@ export async function handleClientConnected(
 				}),
 			);
 			for (const perm of recovered) {
+				if (autoRejectIfReadOnly(perm)) continue;
 				wsHandler.sendTo(clientId, {
 					type: "permission_request",
 					sessionId: perm.sessionId,
@@ -291,8 +344,11 @@ export async function handleClientConnected(
 			`client=${clientId} listPendingQuestions returned ${pendingQuestions.length} question(s)${pendingQuestions.length > 0 ? `: ${JSON.stringify(pendingQuestions.map((q) => ({ id: q.id, hasQuestions: !!q["questions"], hasTool: !!q["tool"] })))}` : ""}`,
 		);
 		for (const pq of pendingQuestions) {
-			// Filter: only send questions belonging to the client's active session
 			const qSessionId = pq["sessionID"] as string | undefined;
+			if (qSessionId) {
+				deps.questionBridge?.recordQuestion(pq.id, qSessionId);
+			}
+			// Filter: only send questions belonging to the client's active session
 			if (qSessionId && activeId && qSessionId !== activeId) continue;
 
 			const rawQuestions = pq["questions"] as
@@ -321,6 +377,7 @@ export async function handleClientConnected(
 				toolId: pq.id,
 				questions,
 				...(toolCallId ? { toolUseId: toolCallId } : {}),
+				...(qSessionId ? { sessionId: qSessionId } : {}),
 			});
 		}
 	} else {

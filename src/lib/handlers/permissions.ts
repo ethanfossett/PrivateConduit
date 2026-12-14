@@ -5,9 +5,10 @@
 // answer. The handler calls the OpenCode REST API directly — no in-memory
 // bridge state is needed, so questions survive relay restarts.
 
+import { getPermissionReplyLockSet } from "../bridges/permission-bridge.js";
 import { RelayError } from "../errors.js";
 import type { OpenCodeClient } from "../instance/opencode-client.js";
-import { isReadOnlySafeTool } from "../relay/sse-wiring.js";
+import { isReadOnlySafeTool, isSessionReadOnly } from "../relay/sse-wiring.js";
 import type { PayloadMap } from "./payloads.js";
 import { mergeProjectOverlay } from "./project-overlay.js";
 import { resolveSession } from "./resolve-session.js";
@@ -35,8 +36,6 @@ function restartProcessingTimeout(deps: HandlerDeps, sessionId: string): void {
 	});
 }
 
-const inFlightPermissionReplies = new Set<string>();
-
 export async function handlePermissionResponse(
 	deps: HandlerDeps,
 	clientId: string,
@@ -49,9 +48,13 @@ export async function handlePermissionResponse(
 		persistPattern,
 		overrideReadOnly,
 	} = payload;
-	if (inFlightPermissionReplies.has(requestId)) return;
+	const inFlightReplies = getPermissionReplyLockSet(
+		deps.permissionBridge,
+		deps.inFlightPermissionReplies,
+	);
+	if (inFlightReplies.has(requestId)) return;
 
-	inFlightPermissionReplies.add(requestId);
+	inFlightReplies.add(requestId);
 	try {
 		const selectedSession = resolveSession(deps, clientId) ?? "";
 		const result = deps.permissionBridge.onPermissionResponse(
@@ -64,7 +67,9 @@ export async function handlePermissionResponse(
 
 		const readOnlyRestricted = Boolean(
 			sessionId &&
-				deps.overrides.isReadOnly?.(sessionId) &&
+				isSessionReadOnly(sessionId, deps.overrides, () =>
+					deps.sessionMgr?.getSessionParentMap?.(),
+				) &&
 				!isReadOnlySafeTool(result.toolName),
 		);
 
@@ -83,7 +88,7 @@ export async function handlePermissionResponse(
 		let resolvedDecision: string = result.mapped;
 
 		if (readOnlyRestricted) {
-			if (result.mapped !== "reject" && !overrideReadOnly) {
+			if (result.mapped !== "reject" && overrideReadOnly !== true) {
 				upstreamDecision = "reject";
 				resolvedDecision = "reject";
 				deps.log.info(
@@ -137,7 +142,7 @@ export async function handlePermissionResponse(
 			);
 		}
 	} finally {
-		inFlightPermissionReplies.delete(requestId);
+		inFlightReplies.delete(requestId);
 	}
 }
 
@@ -249,12 +254,15 @@ export async function handleAskUserResponse(
 	payload: PayloadMap["ask_user_response"],
 ): Promise<void> {
 	const { toolId, answers } = payload;
-	const sessionId = resolveSession(deps, clientId) ?? "";
+	const sessionId =
+		deps.questionBridge?.getSessionId(toolId) ||
+		resolveSession(deps, clientId) ||
+		"";
 
 	const formatted = formatAnswers(answers);
 
-	// The toolId from the frontend is the `que_` ID that was included in the
-	// `ask_user` WebSocket message.  Call the OpenCode API directly.
+	// Route to the question's owning session recorded by QuestionBridge
+	// (falling back to the client's currently viewed session if unrecorded).
 	deps.log.info(`client=${clientId} session=${sessionId} answering: ${toolId}`);
 
 	try {
@@ -263,6 +271,7 @@ export async function handleAskUserResponse(
 			sessionId,
 			answers: formatted,
 		});
+		deps.questionBridge?.resolveQuestion(toolId);
 		deps.wsHandler.broadcast({ type: "ask_user_resolved", toolId, sessionId });
 		if (sessionId)
 			deps.sessionMgr.decrementPendingQuestionCount(sessionId, toolId);
@@ -291,12 +300,16 @@ export async function handleQuestionReject(
 	const { toolId } = payload;
 	if (!toolId) return;
 
-	const sessionId = resolveSession(deps, clientId) ?? "";
+	const sessionId =
+		deps.questionBridge?.getSessionId(toolId) ||
+		resolveSession(deps, clientId) ||
+		"";
 
 	deps.log.info(`client=${clientId} session=${sessionId} rejecting: ${toolId}`);
 
 	try {
 		await deps.client.rejectQuestion(toolId, sessionId);
+		deps.questionBridge?.resolveQuestion(toolId);
 		deps.wsHandler.broadcast({ type: "ask_user_resolved", toolId, sessionId });
 		if (sessionId)
 			deps.sessionMgr.decrementPendingQuestionCount(sessionId, toolId);

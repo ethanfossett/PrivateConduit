@@ -106,14 +106,20 @@ export function translateTextDelta(event: OpenCodeEvent): RelayMessage | null {
  * decides whether emitting it here would duplicate already-seen deltas; this
  * pure function just performs the mapping.
  */
-export function translateTextEnded(event: OpenCodeEvent): RelayMessage | null {
+export function translateTextEnded(
+	event: OpenCodeEvent,
+	streamedLength = 0,
+): RelayMessage | null {
 	if (!isSessionTextEndedEvent(event)) return null;
 	const props = event.properties;
 	const text = typeof props.text === "string" ? props.text : undefined;
 	if (!text || text.length === 0) return null;
+	const offset = Math.max(0, streamedLength);
+	const remaining = offset > 0 ? text.slice(offset) : text;
+	if (remaining.length === 0) return null;
 	return {
 		type: "delta",
-		text,
+		text: remaining,
 		...mid(props.assistantMessageID),
 	};
 }

@@ -26,6 +26,15 @@ export interface SeenPart {
 }
 
 /**
+ * Tracks how much text has already been streamed for a `messageId:ordinal`
+ * text part and whether `session.text.ended` has already been processed.
+ */
+export interface TextDeltaProgress {
+	streamedLength: number;
+	ended: boolean;
+}
+
+/**
  * FIFO eviction: if seenParts exceeds the max cap, delete the oldest entries.
  * Map preserves insertion order, so iterating keys() yields oldest first.
  */
@@ -35,6 +44,20 @@ export function evictOldestIfNeeded(seenParts: Map<string, SeenPart>): void {
 	for (const key of seenParts.keys()) {
 		if (evicted >= SEEN_PARTS_EVICT_COUNT) break;
 		seenParts.delete(key);
+		evicted++;
+	}
+}
+
+/**
+ * FIFO eviction for a per-session map (such as text-delta progress). Map
+ * preserves insertion order, so iterating keys() yields oldest first.
+ */
+export function evictOldestFromMap<V>(map: Map<string, V>): void {
+	if (map.size <= SEEN_PARTS_MAX) return;
+	let evicted = 0;
+	for (const key of map.keys()) {
+		if (evicted >= SEEN_PARTS_EVICT_COUNT) break;
+		map.delete(key);
 		evicted++;
 	}
 }
@@ -72,7 +95,9 @@ export interface HistoryPartInput {
 
 export interface TranslatorState {
 	getOrCreateSessionParts(sessionId: string | undefined): Map<string, SeenPart>;
-	getOrCreateTextDeltaSet(sessionId: string | undefined): Set<string>;
+	getOrCreateTextDeltaProgress(
+		sessionId: string | undefined,
+	): Map<string, TextDeltaProgress>;
 	track(
 		seenParts: Map<string, SeenPart>,
 		id: string,
@@ -92,26 +117,27 @@ export function createTranslatorState(): TranslatorState {
 	const sessionParts = new Map<string, Map<string, SeenPart>>();
 
 	/**
-	 * Per-session set of `messageId:ordinal` keys for which at least one
-	 * `session.text.delta` frame was observed. Used to de-duplicate
-	 * `session.text.ended`, which carries the block's full text: if we already
-	 * streamed the deltas we must NOT re-emit the text, but if we never saw
-	 * them (late join / SSE gap / stopped poller) the ended frame is the only
-	 * remaining carrier of the reply.
+	 * Per-session map of `messageId:ordinal` -> streamed character length and
+	 * ended status. Lets `session.text.ended` emit any missing suffix beyond
+	 * what was streamed (recovering dropped mid-stream deltas) while never
+	 * double-emitting on duplicate `ended` frames.
 	 */
-	const sessionTextDeltasSeen = new Map<string, Set<string>>();
+	const sessionTextDeltaProgress = new Map<
+		string,
+		Map<string, TextDeltaProgress>
+	>();
 
 	function evictOldestSessionsIfNeeded(): void {
 		while (sessionParts.size > MAX_TRACKED_SESSIONS) {
 			const oldest = sessionParts.keys().next().value;
 			if (oldest === undefined) break;
 			sessionParts.delete(oldest);
-			sessionTextDeltasSeen.delete(oldest);
+			sessionTextDeltaProgress.delete(oldest);
 		}
-		while (sessionTextDeltasSeen.size > MAX_TRACKED_SESSIONS) {
-			const oldest = sessionTextDeltasSeen.keys().next().value;
+		while (sessionTextDeltaProgress.size > MAX_TRACKED_SESSIONS) {
+			const oldest = sessionTextDeltaProgress.keys().next().value;
 			if (oldest === undefined) break;
-			sessionTextDeltasSeen.delete(oldest);
+			sessionTextDeltaProgress.delete(oldest);
 			sessionParts.delete(oldest);
 		}
 	}
@@ -133,19 +159,21 @@ export function createTranslatorState(): TranslatorState {
 		return parts;
 	}
 
-	function getOrCreateTextDeltaSet(sessionId: string | undefined): Set<string> {
+	function getOrCreateTextDeltaProgress(
+		sessionId: string | undefined,
+	): Map<string, TextDeltaProgress> {
 		const key = sessionId ?? DEFAULT_SESSION;
-		let seen = sessionTextDeltasSeen.get(key);
-		if (seen) {
+		let progress = sessionTextDeltaProgress.get(key);
+		if (progress) {
 			// Refresh LRU position
-			sessionTextDeltasSeen.delete(key);
-			sessionTextDeltasSeen.set(key, seen);
-			return seen;
+			sessionTextDeltaProgress.delete(key);
+			sessionTextDeltaProgress.set(key, progress);
+			return progress;
 		}
-		seen = new Set();
-		sessionTextDeltasSeen.set(key, seen);
+		progress = new Map();
+		sessionTextDeltaProgress.set(key, progress);
 		evictOldestSessionsIfNeeded();
-		return seen;
+		return progress;
 	}
 
 	function track(
@@ -169,16 +197,16 @@ export function createTranslatorState(): TranslatorState {
 
 	return {
 		getOrCreateSessionParts,
-		getOrCreateTextDeltaSet,
+		getOrCreateTextDeltaProgress,
 		track,
 
 		reset(sessionId?: string) {
 			if (sessionId != null) {
 				sessionParts.delete(sessionId);
-				sessionTextDeltasSeen.delete(sessionId);
+				sessionTextDeltaProgress.delete(sessionId);
 			} else {
 				sessionParts.clear();
-				sessionTextDeltasSeen.clear();
+				sessionTextDeltaProgress.clear();
 			}
 		},
 

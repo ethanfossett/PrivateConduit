@@ -13,6 +13,7 @@
 
 import { formatErrorDetail, RelayError } from "../errors.js";
 import type { PersistentPtyInfo } from "../instance/opencode-client.js";
+import { isSessionReadOnly } from "../relay/sse-wiring.js";
 import type { PtyInfo, PtyStatus } from "../shared-types.js";
 import type { PayloadMap } from "./payloads.js";
 import { resolveSession, resolveSessionForLog } from "./resolve-session.js";
@@ -51,6 +52,21 @@ async function createAndConnectPty(
 				{ code: "NO_SESSION" },
 			).toMessage(),
 		);
+		return;
+	}
+
+	if (
+		isSessionReadOnly(session, deps.overrides, () =>
+			deps.sessionMgr?.getSessionParentMap?.(),
+		)
+	) {
+		deps.wsHandler.sendTo(clientId, {
+			type: "error",
+			code: "READ_ONLY_BLOCKED",
+			message:
+				"Read-Only mode is active for this session. Disable Read-Only mode to create a terminal.",
+			statusCode: 403,
+		});
 		return;
 	}
 
@@ -95,6 +111,9 @@ async function createAndConnectPty(
 	deps.log.info(
 		`client=${clientId} session=${session} Created: ${ptyId} (pid=${pty.pid})`,
 	);
+	// Subscribe the requesting client to output for this PTY before connecting upstream
+	deps.wsHandler.subscribePty?.(clientId, ptyId);
+
 	// Notify browser FIRST (like claude-relay: term_created before data)
 	deps.wsHandler.broadcast({ type: "pty_created", pty });
 
@@ -111,6 +130,7 @@ async function createAndConnectPty(
 		);
 		// Reap any partial local registration and the orphaned upstream persistent PTY
 		deps.ptyManager.closeSession(ptyId);
+		deps.wsHandler.clearPtySubscribers?.(ptyId);
 		try {
 			await deps.client.deletePersistentPty(ptyId);
 		} catch (delErr) {
@@ -173,9 +193,12 @@ async function listAndReattach(
 
 	const ptys = [...byId.values()];
 
-	// Ensure upstream WS connections exist for running PTYs.
+	// Ensure upstream WS connections exist for running PTYs and subscribe caller.
 	for (const pty of ptys) {
 		const pid = pty.id;
+		if (pid) {
+			deps.wsHandler.subscribePty?.(clientId, pid);
+		}
 		if (pid && pty.status === "running" && !deps.ptyManager.hasSession(pid)) {
 			try {
 				// cursor: 0 replays buffered output (recovers scrollback after a
@@ -211,6 +234,7 @@ export async function handleTerminalCommand(
 		const ptyId = payload.ptyId ?? "";
 		if (ptyId) {
 			deps.ptyManager.closeSession(ptyId);
+			deps.wsHandler.clearPtySubscribers?.(ptyId);
 			try {
 				await deps.client.deletePersistentPty(ptyId);
 			} catch (err) {
@@ -227,6 +251,24 @@ export async function handleTerminalCommand(
 			resolveSession(deps, clientId),
 		);
 		deps.wsHandler.sendTo(clientId, { type: "pty_list", ptys });
+	} else if (action === "attach" || action === "subscribe") {
+		const ptyId = payload.ptyId ?? "";
+		if (ptyId) {
+			deps.wsHandler.subscribePty?.(clientId, ptyId);
+			const scrollback = deps.ptyManager.getScrollback(ptyId);
+			if (scrollback) {
+				deps.wsHandler.sendTo(clientId, {
+					type: "pty_output",
+					ptyId,
+					data: scrollback,
+				});
+			}
+		}
+	} else if (action === "detach" || action === "unsubscribe") {
+		const ptyId = payload.ptyId ?? "";
+		if (ptyId) {
+			deps.wsHandler.unsubscribePty?.(clientId, ptyId);
+		}
 	}
 }
 
@@ -243,18 +285,35 @@ export async function handlePtyCreate(
 
 export async function handlePtyInput(
 	deps: HandlerDeps,
-	_clientId: string,
+	clientId: string,
 	payload: PayloadMap["pty_input"],
 ): Promise<void> {
 	const { ptyId, data } = payload;
-	if (ptyId && data) {
-		if (deps.ptyManager.sendInput(ptyId, data) === false) {
-			deps.wsHandler.sendTo(_clientId, {
-				type: "error",
-				code: "PTY_CONNECT_FAILED",
-				message: "Terminal connection is unavailable. Input was not sent.",
-			});
-		}
+	if (!ptyId || !data) return;
+
+	const session = resolveSession(deps, clientId);
+	if (
+		isSessionReadOnly(session, deps.overrides, () =>
+			deps.sessionMgr?.getSessionParentMap?.(),
+		)
+	) {
+		deps.wsHandler.sendTo(clientId, {
+			type: "error",
+			code: "READ_ONLY_BLOCKED",
+			message:
+				"Read-Only mode is active for this session. Disable Read-Only mode to send terminal input.",
+			statusCode: 403,
+		});
+		return;
+	}
+
+	deps.wsHandler.subscribePty?.(clientId, ptyId);
+	if (deps.ptyManager.sendInput(ptyId, data) === false) {
+		deps.wsHandler.sendTo(clientId, {
+			type: "error",
+			code: "PTY_CONNECT_FAILED",
+			message: "Terminal connection is unavailable. Input was not sent.",
+		});
 	}
 }
 
@@ -267,6 +326,7 @@ export async function handlePtyResize(
 	const cols = payload.cols ?? 80;
 	const rows = payload.rows ?? 24;
 	if (ptyId) {
+		deps.wsHandler.subscribePty?.(clientId, ptyId);
 		try {
 			deps.ptyManager.setDimensions(ptyId, cols, rows);
 			const attachmentID = deps.ptyManager.getSession(ptyId)?.attachmentID;
@@ -294,6 +354,7 @@ export async function handlePtyClose(
 		try {
 			await deps.client.deletePersistentPty(ptyId);
 			deps.ptyManager.closeSession(ptyId);
+			deps.wsHandler.clearPtySubscribers?.(ptyId);
 		} catch (err) {
 			deps.log.warn(
 				`client=${clientId} Delete failed ${ptyId}: ${formatErrorDetail(err)}`,

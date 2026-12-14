@@ -221,6 +221,7 @@ describe("connectPtyUpstream", () => {
 			"pty_out",
 			"hello world",
 		);
+		await new Promise((r) => setTimeout(r, 25));
 		expect(broadcasts).toContainEqual({
 			type: "pty_output",
 			ptyId: "pty_out",

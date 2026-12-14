@@ -11,6 +11,7 @@ import { isValidSessionId } from "../server/path-containment.js";
 import type { PayloadMap } from "./payloads.js";
 
 const MAX_DATA_URI_LENGTH = 20 * 1024 * 1024;
+const MAX_PERSIST_PATTERN_LENGTH = 512;
 const MIN_PTY_DIM = 1;
 const MAX_PTY_DIM = 500;
 const TRAVERSAL_SEGMENT_RE =
@@ -167,6 +168,30 @@ function optionalObject(payload: Payload, key: string): string | null {
 	return null;
 }
 
+function optionalBoolean(payload: Payload, key: string): string | null {
+	const v = payload[key];
+	if (v !== undefined && typeof v !== "boolean") {
+		return `"${key}" must be a boolean`;
+	}
+	return null;
+}
+
+function optionalBoundedNonEmptyString(
+	payload: Payload,
+	key: string,
+	maxLength: number,
+): string | null {
+	const v = payload[key];
+	if (v === undefined) return null;
+	if (!isString(v)) return `"${key}" must be a string`;
+	if (v.includes("\0")) return `"${key}" must not contain NUL bytes`;
+	if (v.trim().length === 0) return `"${key}" must not be empty`;
+	if (v.length > maxLength) {
+		return `"${key}" must be at most ${maxLength} characters`;
+	}
+	return null;
+}
+
 /** Run guards in order, returning the first error (or null). */
 function first(
 	payload: Payload,
@@ -200,24 +225,35 @@ const VALIDATORS: Partial<Record<keyof PayloadMap | "set_log_level", Guard>> = {
 			(q) => requireString(q, "text"),
 			(q) => optionalValidSessionId(q, "sessionId"),
 			(q) => optionalFileAttachments(q, "files"),
+			(q) => optionalBoolean(q, "allowSecretsOnce"),
 		),
 	run_command: (p) =>
 		first(
 			p,
 			(q) => requireString(q, "name"),
 			(q) => optionalValidSessionId(q, "sessionId"),
+			(q) => optionalBoolean(q, "allowSecretsOnce"),
 		),
 	permission_response: (p) =>
 		first(
 			p,
 			(q) => requireString(q, "requestId"),
 			(q) => requireString(q, "decision"),
+			(q) => optionalBoolean(q, "overrideReadOnly"),
+			(q) => optionalOneOf(q, "persistScope", ["tool", "pattern"]),
+			(q) =>
+				optionalBoundedNonEmptyString(
+					q,
+					"persistPattern",
+					MAX_PERSIST_PATTERN_LENGTH,
+				),
 		),
 	ask_user_response: (p) =>
 		first(
 			p,
 			(q) => requireString(q, "toolId"),
 			(q) => (isObject(q["answers"]) ? null : '"answers" must be an object'),
+			(q) => optionalBoolean(q, "allowSecretsOnce"),
 		),
 	question_reject: (p) => requireString(p, "toolId"),
 	new_session: (p) => {
@@ -274,6 +310,7 @@ const VALIDATORS: Partial<Record<keyof PayloadMap | "set_log_level", Guard>> = {
 			p,
 			(q) => requireString(q, "text"),
 			(q) => optionalValidSessionId(q, "sessionId"),
+			(q) => optionalBoolean(q, "allowSecretsOnce"),
 		),
 	list_agent_library: () => null,
 	save_agent: (p) =>

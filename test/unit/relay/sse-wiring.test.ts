@@ -392,10 +392,10 @@ describe("handleSSEEvent", () => {
 		};
 		handleSSEEvent(deps, event);
 
-		// ask_user messages are routed to the question's session, not broadcast
+		// ask_user messages are routed to the question's session (tagged with sessionId), not broadcast
 		expect(deps.wsHandler.sendToSession).toHaveBeenCalledWith(
 			"active-session",
-			translated,
+			{ ...translated, sessionId: "active-session" },
 		);
 		expect(deps.wsHandler.broadcast).not.toHaveBeenCalledWith(translated);
 	});

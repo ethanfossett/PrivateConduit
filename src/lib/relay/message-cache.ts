@@ -9,6 +9,7 @@
 
 import {
 	appendFileSync,
+	existsSync,
 	mkdirSync,
 	readFileSync,
 	renameSync,
@@ -27,6 +28,9 @@ const MAX_EVENTS = 5000;
 /** After eviction, keep this fraction of events (newest). */
 const KEEP_RATIO = 0.8;
 
+/** Default disk retention TTL for `.jsonl` session cache files (14 days). */
+const DEFAULT_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+
 // ─── Types ───────────────────────────────────────────────────────────────────
 
 export interface FileOpResult {
@@ -37,12 +41,20 @@ export interface FileOpResult {
 export interface MessageCacheOptions {
 	/** Maximum number of sessions kept resident in RAM (LRU-evicted to disk). Default: 32. */
 	maxMemorySessions?: number;
+	/** Disk retention TTL in milliseconds for `.jsonl` files (0 disables TTL pruning). Default: 14 days. */
+	ttlMs?: number;
 }
 
 interface SessionCache {
 	events: RelayMessage[];
 	approxBytes: number;
 	lastAccessedAt: number;
+	/**
+	 * True when this RAM entry was recreated for a session that already has
+	 * older events stored on disk (e.g. after RAM LRU eviction). `getEvents()`
+	 * hydrates and prepends the disk prefix before serving.
+	 */
+	partial?: boolean;
 }
 
 // ─── MessageCache ────────────────────────────────────────────────────────────
@@ -52,8 +64,16 @@ export class MessageCache {
 	private static readonly MAX_META_ENTRIES = 2_000;
 
 	private readonly sessions = new Map<string, SessionCache>();
+	private readonly diskBackedSessions = new Set<string>();
+	private readonly inFlightLoads = new Map<
+		string,
+		Promise<RelayMessage[] | null>
+	>();
+	private readonly inFlightLiveAppends = new Map<string, RelayMessage[]>();
+	private readonly removeEpoch = new Map<string, number>();
 	private readonly cacheDir: string;
 	private readonly maxMemorySessions: number;
+	private readonly ttlMs: number;
 	private tmpSeq = 0;
 
 	constructor(cacheDir: string, options?: MessageCacheOptions) {
@@ -61,6 +81,10 @@ export class MessageCache {
 		const cap =
 			options?.maxMemorySessions ?? MessageCache.DEFAULT_MAX_MEMORY_SESSIONS;
 		this.maxMemorySessions = Math.max(1, Math.floor(cap));
+		this.ttlMs =
+			options?.ttlMs !== undefined
+				? Math.max(0, options.ttlMs)
+				: DEFAULT_TTL_MS;
 		mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
 	}
 
@@ -81,6 +105,10 @@ export class MessageCache {
 		this.assertValidSessionId(sessionId);
 		const session = this.ensureSession(sessionId);
 		session.events.push(event);
+		const liveDuringLoad = this.inFlightLiveAppends.get(sessionId);
+		if (liveDuringLoad) {
+			liveDuringLoad.push(event);
+		}
 
 		// Serialize once — reuse for both byte tracking and file append
 		const serialized = JSON.stringify(event);
@@ -89,8 +117,9 @@ export class MessageCache {
 
 		this.appendToFileSerialized(sessionId, serialized);
 
-		// Evict oldest events when over limit
-		if (session.events.length > MAX_EVENTS) {
+		// Evict oldest events when over limit (never rewrite a partial RAM entry
+		// over a full disk history — wait until full hydration).
+		if (!session.partial && session.events.length > MAX_EVENTS) {
 			const keepCount = Math.floor(MAX_EVENTS * KEEP_RATIO);
 			const evicted = session.events.length - keepCount;
 			session.events = session.events.slice(-keepCount);
@@ -106,29 +135,105 @@ export class MessageCache {
 
 	/**
 	 * Get raw events for a session. Fallback chain:
-	 *   1. In-memory events → return if found
-	 *   2. Load from JSONL file on disk → return if found
+	 *   1. Complete in-memory events → return if found
+	 *   2. Deduplicated load from JSONL file on disk (hydrating disk prefix for
+	 *      LRU-evicted partial entries and merging any concurrent live appends)
 	 *   3. Return null → caller fetches from OpenCode REST API
 	 */
 	async getEvents(sessionId: string): Promise<RelayMessage[] | null> {
 		this.assertValidSessionId(sessionId);
-		// 1. In-memory
+
+		// 0. Join any in-flight disk load for this session
+		const inFlight = this.inFlightLoads.get(sessionId);
+		if (inFlight) {
+			return inFlight;
+		}
+
+		// 1. Complete in-memory hit
 		const session = this.sessions.get(sessionId);
-		if (session && session.events.length > 0) {
+		if (session && !session.partial && session.events.length > 0) {
 			this.touchSession(sessionId, session);
 			return session.events;
 		}
 
-		// 2. File on disk
-		const loaded = await this.loadFromFile(sessionId);
-		if (loaded && loaded.events.length > 0) {
-			this.sessions.set(sessionId, loaded);
-			this.evictMemoryIfNeeded(sessionId);
-			return loaded.events;
-		}
+		// 2. Hydrate from disk while preserving any pre-read and in-flight live appends.
+		// Flush pending appends for this session first so disk has all pre-read
+		// events; while `inFlightLoads.has(sessionId)`, periodic `flushSync()`
+		// skips this session and `recordEvent()` captures concurrent appends in
+		// `liveDuringLoad`, which is merged cleanly once disk I/O resolves.
+		this.flushSessionSync(sessionId);
+		const epochBefore = this.removeEpoch.get(sessionId) ?? 0;
+		const liveDuringLoad: RelayMessage[] = [];
+		this.inFlightLiveAppends.set(sessionId, liveDuringLoad);
 
-		// 3. Return null → caller fetches from REST API
-		return null;
+		let loadPromise!: Promise<RelayMessage[] | null>;
+		loadPromise = (async (): Promise<RelayMessage[] | null> => {
+			try {
+				const loaded = await this.loadFromFile(sessionId);
+				const epochAfter = this.removeEpoch.get(sessionId) ?? 0;
+				const currentLive = this.sessions.get(sessionId);
+
+				if (epochAfter !== epochBefore) {
+					// Session was explicitly removed while loading — never resurrect disk data.
+					if (currentLive && currentLive.events.length > 0) {
+						this.touchSession(sessionId, currentLive);
+						return currentLive.events;
+					}
+					return null;
+				}
+
+				const diskEvents = loaded?.events ?? [];
+				let mergedEvents: RelayMessage[];
+				if (diskEvents.length > 0 && liveDuringLoad.length > 0) {
+					mergedEvents = [...diskEvents, ...liveDuringLoad];
+				} else if (diskEvents.length > 0) {
+					mergedEvents = diskEvents;
+				} else if (currentLive && currentLive.events.length > 0) {
+					mergedEvents = currentLive.events;
+				} else {
+					return null;
+				}
+
+				if (mergedEvents.length > MAX_EVENTS) {
+					const keepCount = Math.floor(MAX_EVENTS * KEEP_RATIO);
+					mergedEvents = mergedEvents.slice(-keepCount);
+				}
+
+				let approxBytes = loaded?.approxBytes ?? 0;
+				if (diskEvents.length === 0) {
+					approxBytes = currentLive?.approxBytes ?? 0;
+				} else if (
+					liveDuringLoad.length > 0 ||
+					mergedEvents.length !== diskEvents.length
+				) {
+					approxBytes = mergedEvents.reduce(
+						(sum, e) => sum + JSON.stringify(e).length * 2,
+						0,
+					);
+				}
+
+				const hydrated: SessionCache = {
+					events: mergedEvents,
+					approxBytes,
+					lastAccessedAt: Date.now(),
+					partial: false,
+				};
+				this.sessions.set(sessionId, hydrated);
+				this.diskBackedSessions.add(sessionId);
+				this.evictMemoryIfNeeded(sessionId);
+				return hydrated.events;
+			} finally {
+				if (this.inFlightLiveAppends.get(sessionId) === liveDuringLoad) {
+					this.inFlightLiveAppends.delete(sessionId);
+				}
+				if (this.inFlightLoads.get(sessionId) === loadPromise) {
+					this.inFlightLoads.delete(sessionId);
+				}
+			}
+		})();
+
+		this.inFlightLoads.set(sessionId, loadPromise);
+		return loadPromise;
 	}
 
 	// ── Lifecycle ──────────────────────────────────────────────────────
@@ -146,6 +251,7 @@ export class MessageCache {
 			return;
 		}
 
+		const now = Date.now();
 		const candidates: Array<{ sessionId: string; mtimeMs: number }> = [];
 		for (const file of files) {
 			if (!file.endsWith(".jsonl")) continue;
@@ -153,6 +259,17 @@ export class MessageCache {
 			if (!isValidSessionId(sessionId)) continue;
 			try {
 				const st = await stat(join(this.cacheDir, file));
+				if (this.ttlMs > 0 && now - st.mtimeMs > this.ttlMs) {
+					try {
+						unlinkSync(join(this.cacheDir, file));
+					} catch {
+						// Best-effort expired file cleanup
+					}
+					this.openCodeUpdatedAt.delete(sessionId);
+					this.diskBackedSessions.delete(sessionId);
+					continue;
+				}
+				this.diskBackedSessions.add(sessionId);
 				candidates.push({ sessionId, mtimeMs: st.mtimeMs });
 			} catch {
 				// File vanished or unreadable — skip
@@ -167,14 +284,96 @@ export class MessageCache {
 		for (let i = toLoad.length - 1; i >= 0; i--) {
 			// biome-ignore lint/style/noNonNullAssertion: index within bounds
 			const { sessionId, mtimeMs } = toLoad[i]!;
-			if (this.sessions.has(sessionId)) continue;
+			if (this.sessions.has(sessionId) || this.inFlightLoads.has(sessionId)) {
+				continue;
+			}
 			const loaded = await this.loadFromFile(sessionId);
-			if (loaded && loaded.events.length > 0 && !this.sessions.has(sessionId)) {
+			if (
+				loaded &&
+				loaded.events.length > 0 &&
+				!this.sessions.has(sessionId) &&
+				!this.inFlightLoads.has(sessionId)
+			) {
 				loaded.lastAccessedAt = mtimeMs;
 				this.sessions.set(sessionId, loaded);
 			}
 		}
 		this.evictMemoryIfNeeded();
+	}
+
+	/**
+	 * Prune `.jsonl` cache files on disk whose `mtimeMs` is older than `ttlMs`.
+	 * Returns the list of pruned session IDs.
+	 */
+	async pruneExpired(nowMs = Date.now()): Promise<string[]> {
+		if (this.ttlMs <= 0) return [];
+		let files: string[];
+		try {
+			files = await readdir(this.cacheDir);
+		} catch {
+			return [];
+		}
+
+		const pruned: string[] = [];
+		for (const file of files) {
+			if (!file.endsWith(".jsonl")) continue;
+			const sessionId = file.slice(0, -6);
+			if (!isValidSessionId(sessionId)) continue;
+			if (this.inFlightLoads.has(sessionId)) continue;
+			try {
+				const st = await stat(join(this.cacheDir, file));
+				const mem = this.sessions.get(sessionId);
+				const lastActivity = Math.max(st.mtimeMs, mem?.lastAccessedAt ?? 0);
+				if (nowMs - lastActivity > this.ttlMs) {
+					this.remove(sessionId);
+					pruned.push(sessionId);
+				}
+			} catch {
+				// Vanished or unreadable — skip
+			}
+		}
+		return pruned;
+	}
+
+	/**
+	 * Prune `.jsonl` cache files and metadata entries for sessions that no longer
+	 * exist upstream. Returns the list of pruned orphan session IDs.
+	 */
+	async pruneOrphans(
+		knownSessionIds: ReadonlySet<string> | readonly string[],
+	): Promise<string[]> {
+		const known =
+			knownSessionIds instanceof Set
+				? knownSessionIds
+				: new Set(knownSessionIds);
+		const orphanIds = new Set<string>();
+
+		try {
+			const files = await readdir(this.cacheDir);
+			for (const file of files) {
+				if (!file.endsWith(".jsonl")) continue;
+				const sessionId = file.slice(0, -6);
+				if (!isValidSessionId(sessionId)) continue;
+				if (!known.has(sessionId) && !this.inFlightLoads.has(sessionId)) {
+					orphanIds.add(sessionId);
+				}
+			}
+		} catch {
+			// Directory unreadable — still check metadata below
+		}
+
+		for (const sessionId of this.openCodeUpdatedAt.keys()) {
+			if (!known.has(sessionId) && !this.inFlightLoads.has(sessionId)) {
+				orphanIds.add(sessionId);
+			}
+		}
+
+		const pruned: string[] = [];
+		for (const sessionId of orphanIds) {
+			this.remove(sessionId);
+			pruned.push(sessionId);
+		}
+		return pruned;
 	}
 
 	/**
@@ -368,6 +567,7 @@ export class MessageCache {
 			}
 			if (victimId === null) break;
 			this.flushSessionSync(victimId);
+			this.diskBackedSessions.add(victimId);
 			this.sessions.delete(victimId);
 		}
 	}
@@ -379,10 +579,18 @@ export class MessageCache {
 			return existing;
 		}
 
+		const hasDiskHistory =
+			this.diskBackedSessions.has(sessionId) ||
+			existsSync(this.filePath(sessionId));
+		if (hasDiskHistory) {
+			this.diskBackedSessions.add(sessionId);
+		}
+
 		const session: SessionCache = {
 			events: [],
 			approxBytes: 0,
 			lastAccessedAt: Date.now(),
+			...(hasDiskHistory && { partial: true }),
 		};
 		this.sessions.set(sessionId, session);
 		this.evictMemoryIfNeeded(sessionId);
@@ -513,32 +721,36 @@ export class MessageCache {
 	}
 
 	/** Synchronous batch flush of all pending writes. */
-	private flushSync(): void {
+	private flushSync(includeInFlight = false): void {
 		// Process rewrites first (atomic temp + rename). Do NOT discard
 		// pendingAppends here: rewriteFile() already cleared pre-rewrite appends,
 		// so any pendingAppends present now were recorded AFTER the rewrite and
 		// must be appended right after it to avoid data loss.
-		for (const [sessionId, content] of this.pendingRewrites) {
+		for (const [sessionId, content] of [...this.pendingRewrites.entries()]) {
+			if (!includeInFlight && this.inFlightLoads.has(sessionId)) continue;
+			this.pendingRewrites.delete(sessionId);
 			try {
 				this.writeFileAtomicSync(this.filePath(sessionId), sessionId, content);
+				this.diskBackedSessions.add(sessionId);
 			} catch {
 				// Best-effort
 			}
 		}
-		this.pendingRewrites.clear();
 
 		// Process appends (batched into one write per session)
-		for (const [sessionId, lines] of this.pendingAppends) {
+		for (const [sessionId, lines] of [...this.pendingAppends.entries()]) {
+			if (!includeInFlight && this.inFlightLoads.has(sessionId)) continue;
+			this.pendingAppends.delete(sessionId);
 			if (lines.length === 0) continue;
 			try {
 				appendFileSync(this.filePath(sessionId), lines.join(""), {
 					mode: 0o600,
 				});
+				this.diskBackedSessions.add(sessionId);
 			} catch {
 				// Best-effort
 			}
 		}
-		this.pendingAppends.clear();
 
 		// Flush metadata if dirty
 		if (this.metaDirty) {
@@ -568,7 +780,10 @@ export class MessageCache {
 	/** Remove all data (memory + file). Called on session delete. */
 	remove(sessionId: string): void {
 		this.assertValidSessionId(sessionId);
+		this.removeEpoch.set(sessionId, (this.removeEpoch.get(sessionId) ?? 0) + 1);
+		this.inFlightLiveAppends.delete(sessionId);
 		this.sessions.delete(sessionId);
+		this.diskBackedSessions.delete(sessionId);
 		if (this.openCodeUpdatedAt.delete(sessionId)) {
 			this.markMetaDirty();
 		}
@@ -583,7 +798,7 @@ export class MessageCache {
 
 	/** Wait for all pending writes to flush. */
 	async flush(): Promise<void> {
-		this.flushSync();
+		this.flushSync(true);
 	}
 
 	/** Stop the background flush interval and perform one final synchronous flush. */
@@ -592,6 +807,6 @@ export class MessageCache {
 			clearInterval(this.flushTimer);
 			this.flushTimer = null;
 		}
-		this.flushSync();
+		this.flushSync(true);
 	}
 }

@@ -5,7 +5,9 @@ import { RelayError } from "../errors.js";
 import {
 	loadRelaySettings,
 	pruneSessionSettings,
+	saveRelaySettings,
 } from "../relay/relay-settings.js";
+import { isReadOnlySafeTool, isSessionReadOnly } from "../relay/sse-wiring.js";
 import {
 	isValidSessionId,
 	validateWorkspaceDirectory,
@@ -17,8 +19,12 @@ import {
 	switchClientToSession,
 } from "../session/session-switch.js";
 import type { PermissionId, RelayMessage } from "../shared-types.js";
+import {
+	clearSavedReadOnlyRules,
+	syncReadOnlySessionPermissions,
+} from "./agent.js";
 import type { PayloadMap } from "./payloads.js";
-import { getSessionInputDraft } from "./prompt.js";
+import { clearSessionInputDraft, getSessionInputDraft } from "./prompt.js";
 import { resolveSession } from "./resolve-session.js";
 import type { HandlerDeps } from "./types.js";
 
@@ -173,8 +179,34 @@ async function sendSessionMetadata(
 		(async () => {
 			const bridgePending = deps.permissionBridge.getPending();
 			const sentPermissionIds = new Set<string>();
+			const getParentMap = () => deps.sessionMgr?.getSessionParentMap?.();
 			for (const perm of bridgePending) {
 				if (perm.sessionId && perm.sessionId !== id) continue;
+				const permSessionId = perm.sessionId || id;
+				if (
+					isSessionReadOnly(permSessionId, deps.overrides, getParentMap) &&
+					!isReadOnlySafeTool(perm.toolName)
+				) {
+					deps.permissionBridge.onPermissionReplied(perm.requestId);
+					deps.client
+						.replyPermission({
+							id: perm.requestId,
+							sessionId: permSessionId,
+							decision: "reject",
+						})
+						.catch((err) =>
+							deps.log.warn(
+								`Failed to auto-reject read-only permission ${perm.requestId}: ${err}`,
+							),
+						);
+					deps.wsHandler.broadcast({
+						type: "permission_resolved",
+						requestId: perm.requestId,
+						decision: "reject",
+					});
+					sentPermissionIds.add(perm.requestId);
+					continue;
+				}
 				deps.wsHandler.sendTo(clientId, {
 					type: "permission_request",
 					sessionId: perm.sessionId,
@@ -190,6 +222,30 @@ async function sendSessionMetadata(
 				const pSessionId = (p as { sessionID?: string }).sessionID ?? "";
 				if (pSessionId && pSessionId !== id) continue;
 				if (sentPermissionIds.has(p.id)) continue;
+				const targetSessionId = pSessionId || id;
+				if (
+					isSessionReadOnly(targetSessionId, deps.overrides, getParentMap) &&
+					!isReadOnlySafeTool(p.permission)
+				) {
+					deps.permissionBridge.onPermissionReplied(p.id);
+					deps.client
+						.replyPermission({
+							id: p.id,
+							sessionId: targetSessionId,
+							decision: "reject",
+						})
+						.catch((err) =>
+							deps.log.warn(
+								`Failed to auto-reject read-only permission ${p.id}: ${err}`,
+							),
+						);
+					deps.wsHandler.broadcast({
+						type: "permission_resolved",
+						requestId: p.id as PermissionId,
+						decision: "reject",
+					});
+					continue;
+				}
 				deps.wsHandler.sendTo(clientId, {
 					type: "permission_request",
 					sessionId: pSessionId,
@@ -214,6 +270,9 @@ async function sendSessionMetadata(
 			const pendingQuestions = await deps.client.listPendingQuestions();
 			for (const pq of pendingQuestions) {
 				const qSessionId = pq["sessionID"] as string | undefined;
+				if (qSessionId) {
+					deps.questionBridge?.recordQuestion(pq.id, qSessionId);
+				}
 				if (qSessionId && qSessionId !== id) continue;
 
 				const rawQuestions = pq["questions"] as
@@ -234,6 +293,7 @@ async function sendSessionMetadata(
 					toolId: pq.id,
 					questions,
 					...(toolCallId ? { toolUseId: toolCallId } : {}),
+					...(qSessionId ? { sessionId: qSessionId } : {}),
 				});
 			}
 		})().catch((err) =>
@@ -268,7 +328,7 @@ function toSessionSwitchDeps(deps: HandlerDeps): SessionSwitchDeps {
 		statusPoller: deps.statusPoller,
 		pollerManager: deps.pollerManager,
 		log: deps.log,
-		getInputDraft: getSessionInputDraft,
+		getInputDraft: (sid: string) => getSessionInputDraft(sid, deps.inputDrafts),
 		forkMeta: {
 			getForkEntry: (sid: string) => deps.forkMeta.getForkEntry(sid),
 		},
@@ -407,6 +467,32 @@ export async function handleDeleteSession(
 	// Find ALL clients viewing this session before deletion
 	const viewers = deps.wsHandler.getClientsForSession(id);
 
+	// Reap any upstream persistent PTYs owned by this session (M9)
+	if (typeof deps.client.listSessionTerminals === "function") {
+		try {
+			const terminals = await deps.client.listSessionTerminals(id);
+			for (const term of terminals) {
+				if (!term?.id) continue;
+				deps.ptyManager.closeSession(term.id);
+				deps.wsHandler.clearPtySubscribers?.(term.id);
+				if (typeof deps.client.deletePersistentPty === "function") {
+					await deps.client.deletePersistentPty(term.id).catch((err) => {
+						deps.log.warn(
+							`Failed to reap persistent PTY ${term.id} for deleted session ${id}: ${err}`,
+						);
+					});
+				}
+				deps.wsHandler.broadcast({ type: "pty_deleted", ptyId: term.id });
+			}
+		} catch (err) {
+			deps.log.warn(
+				`Failed to list persistent PTYs for deleted session ${id}: ${err}`,
+			);
+		}
+	}
+
+	clearSessionInputDraft(id, deps.inputDrafts);
+	clearSavedReadOnlyRules(deps.overrides, id);
 	deps.messageCache.remove(id);
 	pruneSessionSettings(deps.config.configDir, id);
 	await deps.sessionMgr.deleteSession(id, { silent: true });
@@ -620,11 +706,24 @@ export async function handleForkSession(
 
 	const { messageId } = payload;
 
+	const parentWasReadOnly = isSessionReadOnly(sessionId, deps.overrides, () =>
+		deps.sessionMgr?.getSessionParentMap?.(),
+	);
+
 	const forked = await deps.client.forkSession(sessionId, {
 		...(messageId != null && { messageID: messageId }),
 	});
 
 	deps.overrides.clearSession(sessionId);
+	if (parentWasReadOnly) {
+		deps.overrides.setReadOnly?.(sessionId, true);
+		deps.overrides.setReadOnly?.(forked.id, true);
+		saveRelaySettings(
+			{ sessionReadOnly: { [forked.id]: true } },
+			deps.config.configDir,
+		);
+		await syncReadOnlySessionPermissions(deps, forked.id, true);
+	}
 	// Clear stale pagination cursor — fork creates a new session with
 	// potentially different message IDs.
 	deps.sessionMgr.clearPaginationCursor(sessionId);

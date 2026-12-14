@@ -66,6 +66,7 @@ export class SSEConsumer extends TrackedService<SSEConsumerEvents> {
 	private running = false;
 	private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 	private staleCheckTimer: ReturnType<typeof setInterval> | null = null;
+	private lastEventId: string | undefined = undefined;
 
 	constructor(registry: ServiceRegistry, options: SSEConsumerOptions) {
 		super(registry);
@@ -105,6 +106,7 @@ export class SSEConsumer extends TrackedService<SSEConsumerEvents> {
 	/** Stop consuming and clean up */
 	async disconnect(): Promise<void> {
 		this.running = false;
+		this.lastEventId = undefined;
 		this.stopStaleWatchdog();
 		if (this.reconnectTimer) {
 			this.clearTrackedTimer(this.reconnectTimer);
@@ -132,6 +134,11 @@ export class SSEConsumer extends TrackedService<SSEConsumerEvents> {
 		return this.running && this.healthTracker.getHealth().connected;
 	}
 
+	/** Return the most recently received SSE `id:` value, if any. */
+	getLastEventId(): string | undefined {
+		return this.lastEventId;
+	}
+
 	// ─── Internal ──────────────────────────────────────────────────────────
 
 	private stopStaleWatchdog(): void {
@@ -150,12 +157,16 @@ export class SSEConsumer extends TrackedService<SSEConsumerEvents> {
 		let staleAbort = false;
 
 		try {
+			const headers: Record<string, string> = {
+				...this.authHeaders,
+				Accept: "text/event-stream",
+				"Cache-Control": "no-cache",
+			};
+			if (this.lastEventId) {
+				headers["Last-Event-ID"] = this.lastEventId;
+			}
 			const response = await fetch(url, {
-				headers: {
-					...this.authHeaders,
-					Accept: "text/event-stream",
-					"Cache-Control": "no-cache",
-				},
+				headers,
 				signal: controller.signal,
 			});
 
@@ -300,6 +311,9 @@ export class SSEConsumer extends TrackedService<SSEConsumerEvents> {
 	}
 
 	private handleSSEFrame(frame: SSEFrame): void {
+		if (frame.id !== undefined) {
+			this.lastEventId = frame.id;
+		}
 		const dataStr = frame.data;
 		if (!dataStr) return;
 

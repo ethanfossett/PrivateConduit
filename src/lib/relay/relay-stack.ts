@@ -10,6 +10,7 @@ import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { PermissionBridge } from "../bridges/permission-bridge.js";
+import { QuestionBridge } from "../bridges/question-bridge.js";
 import { ServiceRegistry } from "../daemon/service-registry.js";
 import { formatErrorDetail } from "../errors.js";
 import { OpenCodeClient } from "../instance/opencode-client.js";
@@ -157,6 +158,9 @@ export async function createProjectRelay(
 		});
 		const translator = createTranslator();
 		const permissionBridge = new PermissionBridge();
+		const questionBridge = new QuestionBridge();
+		const inputDrafts = new Map<string, string>();
+		const inFlightPermissionReplies = new Set<string>();
 		const sessionMgr: SessionManager = new SessionManager({
 			client,
 			log: sessionLog,
@@ -318,6 +322,9 @@ export async function createProjectRelay(
 			messageCache,
 			pendingUserMessages,
 			permissionBridge,
+			questionBridge,
+			inputDrafts,
+			inFlightPermissionReplies,
 			overrides,
 			ptyManager,
 			toolContentStore,
@@ -352,6 +359,7 @@ export async function createProjectRelay(
 				messageCache,
 				pendingUserMessages,
 				permissionBridge,
+				questionBridge,
 				overrides,
 				toolContentStore,
 				wsHandler,
@@ -360,6 +368,15 @@ export async function createProjectRelay(
 				pipelineLog,
 				getSessionStatuses: () => statusPoller.getCurrentStatuses(),
 				getSessionParentMap: () => sessionMgr.getSessionParentMap(),
+				getMessages: (sid) => client.getMessages(sid),
+				getViewedSessionIds: () => {
+					const viewed = new Set<string>();
+					for (const cid of wsHandler.getClientIds()) {
+						const sid = registry.getClientSession(cid);
+						if (sid) viewed.add(sid);
+					}
+					return [...viewed];
+				},
 				listPendingQuestions: () => client.listPendingQuestions(),
 				listPendingPermissions: () => client.listPendingPermissions(),
 				replyPermission: (opts) => client.replyPermission(opts),
@@ -446,6 +463,7 @@ export async function createProjectRelay(
 			wsHandler,
 			client,
 			log,
+			inFlightPermissionReplies,
 		});
 
 		// ── Return project relay ────────────────────────────────────────────────
@@ -473,7 +491,23 @@ export async function createProjectRelay(
 					// 2. Flush all pending cache writes to disk
 					await messageCache.flush();
 				} finally {
-					// 3. Clean up remaining resources (must run even if flush fails)
+					// 3. Reap upstream persistent PTYs tracked by this relay (M9)
+					const trackedPtys = ptyManager.listSessions();
+					if (
+						trackedPtys.length > 0 &&
+						typeof client.deletePersistentPty === "function"
+					) {
+						await Promise.allSettled(
+							trackedPtys.map(({ id }) =>
+								client.deletePersistentPty(id).catch((err) => {
+									ptyLog.warn(
+										`Failed to reap persistent PTY ${id} during relay stop: ${formatErrorDetail(err)}`,
+									);
+								}),
+							),
+						);
+					}
+					// 4. Clean up remaining resources (must run even if flush/reap fails)
 					messageCache.dispose();
 					clearInterval(timeoutTimer);
 					clearInterval(rateLimitCleanupTimer);

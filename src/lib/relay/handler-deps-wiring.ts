@@ -9,6 +9,7 @@ import {
 	handleClientConnected,
 } from "../bridges/client-init.js";
 import type { PermissionBridge } from "../bridges/permission-bridge.js";
+import type { QuestionBridge } from "../bridges/question-bridge.js";
 import { formatErrorDetail, RelayError } from "../errors.js";
 import { dispatchMessage, type HandlerDeps } from "../handlers/index.js";
 import type { OpenCodeClient } from "../instance/opencode-client.js";
@@ -38,6 +39,9 @@ export interface HandlerDepsWiringDeps {
 	messageCache: MessageCache;
 	pendingUserMessages: PendingUserMessages;
 	permissionBridge: PermissionBridge;
+	questionBridge?: QuestionBridge;
+	inputDrafts?: Map<string, string>;
+	inFlightPermissionReplies?: Set<string>;
 	overrides: SessionOverrides;
 	ptyManager: PtyManager;
 	toolContentStore: ToolContentStore;
@@ -70,6 +74,9 @@ export function wireHandlerDeps(
 		messageCache,
 		pendingUserMessages,
 		permissionBridge,
+		questionBridge,
+		inputDrafts,
+		inFlightPermissionReplies,
 		overrides,
 		ptyManager,
 		toolContentStore,
@@ -93,6 +100,8 @@ export function wireHandlerDeps(
 		overrides,
 		ptyManager,
 		permissionBridge,
+		...(questionBridge != null && { questionBridge }),
+		...(inputDrafts != null && { inputDrafts }),
 		statusPoller,
 		...(config.getInstances != null && { getInstances: config.getInstances }),
 		...(config.configDir != null && { configDir: config.configDir }),
@@ -125,6 +134,9 @@ export function wireHandlerDeps(
 		messageCache,
 		pendingUserMessages,
 		permissionBridge,
+		...(questionBridge != null && { questionBridge }),
+		...(inputDrafts != null && { inputDrafts }),
+		...(inFlightPermissionReplies != null && { inFlightPermissionReplies }),
 		overrides,
 		ptyManager,
 		toolContentStore,

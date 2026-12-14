@@ -7,6 +7,7 @@ import type { OpenCodeEvent, RelayMessage } from "../types.js";
 import {
 	hasSessionID,
 	isFormCancelledEvent,
+	isFormCreatedEvent,
 	isFormRepliedEvent,
 	isPermissionRepliedEvent,
 	isSessionErrorEvent,
@@ -30,12 +31,43 @@ const READ_ONLY_SAFE_TOOLS: ReadonlySet<string> = new Set([
 	"ask_user",
 ]);
 
+const MAX_READ_ONLY_ANCESTOR_DEPTH = 32;
+
 /**
  * Returns true ONLY for read-only inspection/question tools that are permitted
  * while Read-Only / Plan Safety Mode is enabled on a session.
  */
 export function isReadOnlySafeTool(toolName: string): boolean {
 	return READ_ONLY_SAFE_TOOLS.has(toolName.trim().toLowerCase());
+}
+
+/**
+ * Check whether Read-Only safety mode is active for `sessionId` or any of its
+ * ancestors in `parentMap` (bounded depth, cycle-safe). This ensures `task`
+ * subagent children inherit their parent session's Read-Only enforcement.
+ */
+export function isSessionReadOnly(
+	sessionId: string | undefined,
+	overrides: { isReadOnly?: (sid: string) => boolean } | undefined,
+	getParentMap?: () => ReadonlyMap<string, string> | undefined,
+): boolean {
+	if (!sessionId || !overrides?.isReadOnly) return false;
+	if (overrides.isReadOnly(sessionId)) return true;
+
+	const parentMap = getParentMap?.();
+	if (!parentMap || parentMap.size === 0) return false;
+
+	const visited = new Set<string>([sessionId]);
+	let current = parentMap.get(sessionId);
+	let depth = 0;
+	while (current && depth < MAX_READ_ONLY_ANCESTOR_DEPTH) {
+		if (visited.has(current)) break;
+		visited.add(current);
+		if (overrides.isReadOnly(current)) return true;
+		current = parentMap.get(current);
+		depth++;
+	}
+	return false;
 }
 
 // ─── Reference catalog refresh ───────────────────────────────────────────────
@@ -106,7 +138,12 @@ export function handlePermissionAskedEvent(
 		const permSessionId = pending.sessionId || eventSessionId || "";
 		if (
 			permSessionId &&
-			overrides.isReadOnly?.(permSessionId) &&
+			isSessionReadOnly(
+				permSessionId,
+				overrides,
+				() =>
+					deps.getSessionParentMap?.() ?? sessionMgr.getSessionParentMap?.(),
+			) &&
 			!isReadOnlySafeTool(pending.toolName)
 		) {
 			log.info(
@@ -199,12 +236,14 @@ export function handleBridgeAndLifecycleEvents(
 	}
 
 	if (event.type === "form.created") {
-		// No bridge storage needed — the translator produces an `ask_user`
-		// WebSocket message with the `frm_` ID that the frontend stores and
-		// sends back with the answer. The handler calls the OpenCode API
-		// directly.
 		log.debug(`form.created: event received`);
 		if (eventSessionId) {
+			if (isFormCreatedEvent(event)) {
+				const formId = event.properties.form?.id;
+				if (typeof formId === "string" && formId) {
+					deps.questionBridge?.recordQuestion(formId, eventSessionId);
+				}
+			}
 			sessionMgr.incrementPendingQuestionCount(eventSessionId);
 		}
 		if (pushManager) {
@@ -223,13 +262,15 @@ export function handleBridgeAndLifecycleEvents(
 
 	if (isFormRepliedEvent(event) || isFormCancelledEvent(event)) {
 		const toolId = event.properties.id;
-		if (eventSessionId) {
-			sessionMgr.decrementPendingQuestionCount(eventSessionId, toolId);
+		const owningSessionId =
+			deps.questionBridge?.resolveQuestion(toolId) || eventSessionId;
+		if (owningSessionId) {
+			sessionMgr.decrementPendingQuestionCount(owningSessionId, toolId);
 		}
 		wsHandler.broadcast({
 			type: "ask_user_resolved",
 			toolId,
-			...(eventSessionId && { sessionId: eventSessionId }),
+			...(owningSessionId && { sessionId: owningSessionId }),
 		});
 	}
 

@@ -4,11 +4,18 @@
 // monotonic generation counter to prevent duplicate broadcasts on rapid reconnect.
 
 import { mapQuestionFields } from "../bridges/question-bridge.js";
+import {
+	isReadOnlySafeTool,
+	isSessionReadOnly,
+} from "./sse-bridge-handlers.js";
 import type { SSEWiringDeps } from "./sse-wiring.js";
 
 /**
  * Rehydrate pending permissions from OpenCode API on SSE (re)connect.
- * Broadcasts each recovered permission to all connected clients.
+ * Reconciles the local bridge against the exact upstream pending ID set
+ * (pruning stale entries even when upstream returns `[]`), enforces Read-Only
+ * ancestor checks on recovered mutating permissions, and broadcasts active
+ * recovered permissions to connected clients.
  */
 export function rehydratePendingPermissions(
 	deps: SSEWiringDeps,
@@ -24,35 +31,88 @@ export function rehydratePendingPermissions(
 			log.debug(
 				`listPendingPermissions returned ${pendingPermissions.length} permission(s)`,
 			);
-			if (pendingPermissions.length === 0) return;
+
+			const mapped = pendingPermissions.map((p) => {
+				const sessionId =
+					typeof p["sessionID"] === "string" ? p["sessionID"] : "";
+				const patterns = Array.isArray(p["patterns"])
+					? (p["patterns"] as string[])
+					: undefined;
+				const metadata =
+					typeof p["metadata"] === "object" && p["metadata"] !== null
+						? (p["metadata"] as Record<string, unknown>)
+						: undefined;
+				const always = Array.isArray(p["always"])
+					? (p["always"] as string[])
+					: undefined;
+				return {
+					id: p.id,
+					permission: p.permission,
+					sessionId,
+					...(patterns ? { patterns } : {}),
+					...(metadata ? { metadata } : {}),
+					...(always ? { always } : {}),
+				};
+			});
+
+			const { recovered, pruned } =
+				typeof deps.permissionBridge.reconcilePending === "function"
+					? deps.permissionBridge.reconcilePending(mapped)
+					: {
+							recovered:
+								mapped.length > 0
+									? deps.permissionBridge.recoverPending(mapped)
+									: [],
+							pruned: [],
+						};
+
+			for (const stale of pruned) {
+				log.info(
+					`Pruning stale permission ${stale.requestId} (session=${stale.sessionId}) absent from upstream`,
+				);
+				deps.wsHandler.broadcast({
+					type: "permission_resolved",
+					requestId: stale.requestId,
+					decision: "resolved",
+				});
+			}
+
+			if (recovered.length === 0) return;
 			log.info(
-				`Rehydrating ${pendingPermissions.length} pending permission(s) from API`,
+				`Rehydrating ${recovered.length} pending permission(s) from API`,
 			);
-			const recovered = deps.permissionBridge.recoverPending(
-				pendingPermissions.map((p) => {
-					const sessionId =
-						typeof p["sessionID"] === "string" ? p["sessionID"] : "";
-					const patterns = Array.isArray(p["patterns"])
-						? (p["patterns"] as string[])
-						: undefined;
-					const metadata =
-						typeof p["metadata"] === "object" && p["metadata"] !== null
-							? (p["metadata"] as Record<string, unknown>)
-							: undefined;
-					const always = Array.isArray(p["always"])
-						? (p["always"] as string[])
-						: undefined;
-					return {
-						id: p.id,
-						permission: p.permission,
-						sessionId,
-						...(patterns ? { patterns } : {}),
-						...(metadata ? { metadata } : {}),
-						...(always ? { always } : {}),
-					};
-				}),
-			);
+			const getParentMap = () =>
+				deps.getSessionParentMap?.() ?? deps.sessionMgr.getSessionParentMap?.();
 			for (const perm of recovered) {
+				if (
+					perm.sessionId &&
+					isSessionReadOnly(perm.sessionId, deps.overrides, getParentMap) &&
+					!isReadOnlySafeTool(perm.toolName)
+				) {
+					log.info(
+						`session=${perm.sessionId} Read-Only mode auto-rejecting rehydrated permission: ${perm.toolName} (${perm.requestId})`,
+					);
+					deps.permissionBridge.onPermissionReplied(perm.requestId);
+					if (deps.replyPermission) {
+						deps
+							.replyPermission({
+								id: perm.requestId,
+								sessionId: perm.sessionId,
+								decision: "reject",
+							})
+							.catch((err: unknown) =>
+								log.warn(
+									`Failed to auto-reject rehydrated read-only permission ${perm.requestId}: ${err}`,
+								),
+							);
+					}
+					deps.wsHandler.broadcast({
+						type: "permission_resolved",
+						requestId: perm.requestId,
+						decision: "reject",
+					});
+					continue;
+				}
 				deps.wsHandler.broadcast({
 					type: "permission_request",
 					sessionId: perm.sessionId,
@@ -70,7 +130,8 @@ export function rehydratePendingPermissions(
 
 /**
  * Rehydrate pending questions/forms from OpenCode API on SSE (re)connect.
- * Routes each question only to clients viewing its session.
+ * Routes each question only to clients viewing its session and reconciles
+ * toolId -> sessionId ownership in QuestionBridge.
  */
 export function rehydratePendingQuestions(
 	deps: SSEWiringDeps,
@@ -85,6 +146,15 @@ export function rehydratePendingQuestions(
 			if (!isCurrentGen()) return; // superseded
 			log.debug(
 				`listPendingQuestions returned ${pendingQuestions.length} question(s)`,
+			);
+
+			// Reconcile question ownership even when empty so stale IDs are pruned.
+			deps.questionBridge?.reconcile(
+				pendingQuestions.map((pq) => ({
+					id: pq.id,
+					sessionId:
+						typeof pq["sessionID"] === "string" ? pq["sessionID"] : undefined,
+				})),
 			);
 
 			// Build per-session pending question counts and update SessionManager.
@@ -121,16 +191,17 @@ export function rehydratePendingQuestions(
 				const questions = mapQuestionFields(rawQuestions);
 				const tool = pq["tool"] as { callID?: string } | undefined;
 				const toolCallId = tool?.callID;
+				const qSessionId = pq["sessionID"] as string | undefined;
 
 				const askMsg = {
 					type: "ask_user" as const,
 					toolId: pq.id,
 					questions,
 					...(toolCallId ? { toolUseId: toolCallId } : {}),
+					...(qSessionId ? { sessionId: qSessionId } : {}),
 				};
 
 				// Route to clients viewing this question's session
-				const qSessionId = pq["sessionID"] as string | undefined;
 				if (qSessionId) {
 					deps.wsHandler.sendToSession(qSessionId, askMsg);
 				} else {

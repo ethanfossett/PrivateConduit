@@ -102,10 +102,10 @@ export class MessagePoller extends TrackedService<MessagePollerEvents> {
 	private lastContentAt = 0;
 
 	/**
-	 * True when SSE events have been received since the last reseed.
-	 * When the poller detects SSE silence after this flag is set, it
-	 * reseeds the snapshot from the REST API to avoid re-synthesizing
-	 * content that SSE already delivered.
+	 * True when SSE events have been observed since the last REST poll.
+	 * When SSE subsequently goes silent, the poller diffs against
+	 * `previousSnapshot` so any deltas lost during the SSE drop are emitted
+	 * rather than silently swallowed.
 	 */
 	private needsReseed = false;
 
@@ -291,18 +291,15 @@ export class MessagePoller extends TrackedService<MessagePollerEvents> {
 				return; // Skip this cycle — snapshot is now current
 			}
 
-			// ── Reseed after SSE silence ─────────────────────────────────
-			// When SSE was active (needsReseed=true) but has now gone silent,
-			// reseed the snapshot from the REST API before diffing. This
-			// prevents the poller from re-synthesizing content that SSE
-			// already delivered to clients.
+			// ── Wake after SSE silence ───────────────────────────────────
+			// Clear the flag and diff against `previousSnapshot` rather than
+			// blindly reseeding and returning early, so content missed during
+			// an SSE drop is synthesized and emitted instead of swallowed.
 			if (this.needsReseed) {
 				this.needsReseed = false;
-				this.previousSnapshot = buildSeedSnapshot(messages);
 				this.log.info(
-					`RESEEDED session=${sessionId.slice(0, 12)} — SSE silence transition`,
+					`RESUMED session=${sessionId.slice(0, 12)} — diffing after SSE silence`,
 				);
-				return; // Skip this cycle — snapshot is now current
 			}
 
 			const events = this.doDiffAndSynthesize(sessionId, messages);

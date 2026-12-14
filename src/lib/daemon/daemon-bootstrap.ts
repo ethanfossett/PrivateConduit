@@ -3,8 +3,11 @@
 // RequestRouter construction, background service startup (VersionChecker,
 // KeepAwake, StorageMonitor, event loop monitor), and relay/IPC callback builders.
 
+import { execFile } from "node:child_process";
+import { rm } from "node:fs/promises";
 import type { Server as HttpServer } from "node:http";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { promisify } from "node:util";
 import type { AuthManager } from "../auth.js";
 import { type ChatService, createConfiguredChat } from "../chat/service.js";
 import { ensureCerts, type TlsCerts } from "../cli/tls.js";
@@ -29,6 +32,54 @@ import type { ServiceRegistry } from "./service-registry.js";
 import { StorageMonitor } from "./storage-monitor.js";
 import { isVersionCheckEnabled, VersionChecker } from "./version-check.js";
 import { createCodeWorktree, readCodeReview } from "./workstation-git.js";
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * Roll back a newly created Conduit git worktree + branch + metadata JSON file
+ * (e.g. when `addProject` fails after `createCodeWorktree` already succeeded).
+ */
+export async function rollbackCodeWorktree(
+	sourceDir: string,
+	worktreeRoot: string,
+	worktree: { directory: string; branch: string },
+): Promise<void> {
+	const safeGitArgs = [
+		"--no-optional-locks",
+		"-c",
+		"core.hooksPath=/dev/null",
+		"-c",
+		"core.fsmonitor=false",
+		"-C",
+		sourceDir,
+	];
+	try {
+		await execFileAsync(
+			"git",
+			[...safeGitArgs, "worktree", "remove", "--force", worktree.directory],
+			{ timeout: 10_000 },
+		);
+	} catch {
+		// Best-effort — fall through to directory + branch cleanup
+	}
+	await rm(worktree.directory, { recursive: true, force: true }).catch(
+		() => undefined,
+	);
+	await rm(join(worktreeRoot, `${basename(worktree.directory)}.json`), {
+		force: true,
+	}).catch(() => undefined);
+	if (worktree.branch) {
+		try {
+			await execFileAsync(
+				"git",
+				[...safeGitArgs, "branch", "-D", worktree.branch],
+				{ timeout: 10_000 },
+			);
+		} catch {
+			// Best-effort — branch may already be absent
+		}
+	}
+}
 
 // ─── Instance Health Checker & Status Wiring ─────────────────────────────────
 
@@ -265,16 +316,22 @@ export function createDaemonRequestRouter(
 		createWorktree: async (slug) => {
 			const project = deps.registry.get(slug)?.project;
 			if (!project) throw new Error("Project not found");
+			const worktreeRoot = join(deps.configDir, "worktrees");
 			const worktree = await createCodeWorktree(
 				project.directory,
-				join(deps.configDir, "worktrees"),
+				worktreeRoot,
 			);
-			const registered = await deps.addProject(
-				worktree.directory,
-				undefined,
-				project.instanceId,
-			);
-			return { ...worktree, slug: registered.slug };
+			try {
+				const registered = await deps.addProject(
+					worktree.directory,
+					undefined,
+					project.instanceId,
+				);
+				return { ...worktree, slug: registered.slug };
+			} catch (err) {
+				await rollbackCodeWorktree(project.directory, worktreeRoot, worktree);
+				throw err;
+			}
 		},
 		addProject: async (dir) => {
 			const p = await deps.addProject(dir);

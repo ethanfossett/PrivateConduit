@@ -2,12 +2,17 @@
 
 import ignore, { type Ignore } from "ignore";
 import { RelayError } from "../errors.js";
+import { isSessionReadOnly } from "../relay/sse-wiring.js";
 import {
 	isSensitiveFilePath,
 	resolveContainedPath,
 } from "../server/path-containment.js";
 import type { PayloadMap } from "./payloads.js";
+import { resolveSession } from "./resolve-session.js";
 import type { HandlerDeps } from "./types.js";
+
+/** Matches `.git` or any path nested inside `.git/` (e.g. `.git/hooks/*`, `.git/config`). */
+const GIT_INTERNAL_PATH_RE = /(?:^|\/)\.git(?:\/|$)/;
 
 // ─── Gitignore Helpers ──────────────────────────────────────────────────────
 
@@ -132,6 +137,22 @@ export async function handleSaveFile(
 		return;
 	}
 
+	const activeSession = resolveSession(deps, clientId);
+	if (
+		isSessionReadOnly(activeSession, deps.overrides, () =>
+			deps.sessionMgr?.getSessionParentMap?.(),
+		)
+	) {
+		deps.wsHandler.sendTo(clientId, {
+			type: "error",
+			code: "READ_ONLY_BLOCKED",
+			message:
+				"Read-Only mode is active for this session. Disable Read-Only mode to save files.",
+			statusCode: 403,
+		});
+		return;
+	}
+
 	const contained = resolveContainedPath(deps.config.projectDir, filePath, {
 		allowMissing: true,
 	});
@@ -140,6 +161,17 @@ export async function handleSaveFile(
 			type: "error",
 			code: "FORBIDDEN_PATH",
 			message: contained.reason,
+			statusCode: 403,
+		});
+		return;
+	}
+
+	const normalizedRelativePath = contained.relativePath.replace(/\\/g, "/");
+	if (GIT_INTERNAL_PATH_RE.test(normalizedRelativePath)) {
+		deps.wsHandler.sendTo(clientId, {
+			type: "error",
+			code: "FORBIDDEN_PATH",
+			message: "Writing to .git metadata is blocked",
 			statusCode: 403,
 		});
 		return;

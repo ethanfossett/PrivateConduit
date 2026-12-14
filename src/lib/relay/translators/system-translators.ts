@@ -80,7 +80,10 @@ export function mapFormField(field: FormField): AskUserQuestion {
 }
 
 /** Translate `form.created` event → `ask_user` */
-export function translateForm(event: OpenCodeEvent): RelayMessage | null {
+export function translateForm(
+	event: OpenCodeEvent,
+	sessionId?: string,
+): RelayMessage | null {
 	if (!isFormCreatedEvent(event)) return null;
 	const form = event.properties.form;
 	if (!form || typeof form.id !== "string") return null;
@@ -88,12 +91,17 @@ export function translateForm(event: OpenCodeEvent): RelayMessage | null {
 	const questions: AskUserQuestion[] = normalizeFormFields(form.fields).map(
 		mapFormField,
 	);
+	const sid =
+		(typeof event.properties["sessionID"] === "string" &&
+			event.properties["sessionID"]) ||
+		sessionId;
 
 	return {
 		type: "ask_user",
 		toolId: form.id,
 		questions,
 		toolUseId: form.id,
+		...(sid ? { sessionId: sid } : {}),
 	};
 }
 

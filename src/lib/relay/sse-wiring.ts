@@ -4,6 +4,8 @@
 // to browser clients, and sends push notifications.
 
 import type { PermissionBridge } from "../bridges/permission-bridge.js";
+import type { QuestionBridge } from "../bridges/question-bridge.js";
+import type { Message } from "../instance/opencode-client.js";
 import type { Logger } from "../logger.js";
 import type { PushNotificationManager } from "../server/push.js";
 import type { SessionManager } from "../session/session-manager.js";
@@ -11,7 +13,10 @@ import type { SessionOverrides } from "../session/session-overrides.js";
 import type { ReferenceInfo } from "../shared-types.js";
 import type { OpenCodeEvent, RelayMessage } from "../types.js";
 import { applyPipelineResult, processEvent } from "./event-pipeline.js";
-import type { Translator } from "./event-translator.js";
+import {
+	rebuildTranslatorFromHistory,
+	type Translator,
+} from "./event-translator.js";
 import type { MessageCache } from "./message-cache.js";
 import { resolveNotifications } from "./notification-policy.js";
 import { extractSessionId as extractSessionIdFromEvent } from "./opencode-events.js";
@@ -26,6 +31,7 @@ export type { PushEventContext } from "./push-notifications.js";
 export { sendPushForEvent } from "./push-notifications.js";
 export {
 	isReadOnlySafeTool,
+	isSessionReadOnly,
 	refreshReferences,
 } from "./sse-bridge-handlers.js";
 
@@ -45,12 +51,15 @@ export interface SSEWiringDeps {
 	messageCache: MessageCache;
 	pendingUserMessages: PendingUserMessages;
 	permissionBridge: PermissionBridge;
+	/** Optional: per-relay question ownership bridge (toolId -> sessionId) */
+	questionBridge?: QuestionBridge;
 	overrides: SessionOverrides;
 	toolContentStore: ToolContentStore;
 	wsHandler: {
 		broadcast: (msg: RelayMessage) => void;
 		sendToSession: (sessionId: string, msg: RelayMessage) => void;
 		getClientsForSession: (sessionId: string) => string[];
+		sendTo?: (clientId: string, msg: RelayMessage) => void;
 	};
 	pushManager?: PushNotificationManager;
 	log: Logger;
@@ -60,6 +69,10 @@ export interface SSEWiringDeps {
 		string,
 		import("../instance/opencode-client.js").SessionStatus
 	>;
+	/** Optional: REST fetch of session messages for SSE reconnect reconciliation */
+	getMessages?: (sessionId: string) => Promise<Message[]>;
+	/** Optional: currently viewed session IDs across all connected clients */
+	getViewedSessionIds?: () => string[];
 	/** Optional: REST client for rehydrating pending questions on reconnect */
 	listPendingQuestions?: () => Promise<
 		Array<{ id: string; [key: string]: unknown }>
@@ -170,6 +183,12 @@ export function handleSSEEvent(
 		if (msg.type === "ask_user" || msg.type === "ask_user_resolved") {
 			if (msg.type === "ask_user") {
 				const askMsg = msg as Extract<RelayMessage, { type: "ask_user" }>;
+				if (targetSessionId && !askMsg.sessionId) {
+					msg = { ...askMsg, sessionId: targetSessionId };
+				}
+				if (targetSessionId && askMsg.toolId) {
+					deps.questionBridge?.recordQuestion(askMsg.toolId, targetSessionId);
+				}
 				log.debug(
 					`Routing ask_user to session=${targetSessionId ?? "?"}: toolId=${askMsg.toolId} questionCount=${askMsg.questions?.length ?? 0}`,
 				);
@@ -243,6 +262,76 @@ export function handleSSEEvent(
 	}
 }
 
+// ─── SSE Reconnect Session Reconciliation ───────────────────────────────────
+
+/**
+ * Reconcile busy and viewed sessions from REST after an SSE disconnect so that
+ * any mid-stream deltas lost during the outage are recovered and truncated
+ * `MessageCache` entries are invalidated rather than stamped fresh on idle.
+ */
+export async function reconcileActiveSessionsOnReconnect(
+	deps: SSEWiringDeps,
+	isCurrentGen: () => boolean,
+): Promise<void> {
+	const targetIds = new Set<string>();
+	const statuses = deps.getSessionStatuses?.() ?? {};
+	for (const [sid, status] of Object.entries(statuses)) {
+		if (status.type === "busy") {
+			targetIds.add(sid);
+		}
+	}
+	for (const sid of deps.getViewedSessionIds?.() ?? []) {
+		if (sid) targetIds.add(sid);
+	}
+	if (targetIds.size === 0) return;
+
+	deps.log.info(
+		`Reconciling ${targetIds.size} active/viewed session(s) from REST after SSE reconnect`,
+	);
+
+	await Promise.allSettled(
+		[...targetIds].map(async (sessionId) => {
+			if (!isCurrentGen()) return;
+			// Invalidate potentially truncated mid-stream cache before new events arrive.
+			deps.messageCache.remove(sessionId);
+
+			if (deps.getMessages) {
+				await rebuildTranslatorFromHistory(
+					deps.translator,
+					deps.getMessages,
+					sessionId,
+					deps.log,
+				);
+			}
+
+			if (!isCurrentGen()) return;
+			const viewers = deps.wsHandler.getClientsForSession(sessionId);
+			if (
+				viewers.length > 0 &&
+				deps.wsHandler.sendTo &&
+				typeof deps.sessionMgr.loadPreRenderedHistory === "function"
+			) {
+				try {
+					const history =
+						await deps.sessionMgr.loadPreRenderedHistory(sessionId);
+					if (!isCurrentGen()) return;
+					for (const clientId of viewers) {
+						deps.wsHandler.sendTo(clientId, {
+							type: "session_switched",
+							id: sessionId,
+							history,
+						});
+					}
+				} catch (err) {
+					deps.log.warn(
+						`Failed to reconcile session ${sessionId} history after SSE reconnect: ${err}`,
+					);
+				}
+			}
+		}),
+	);
+}
+
 // ─── Wire all SSE consumer event listeners ───────────────────────────────────
 
 export function wireSSEConsumer(
@@ -256,19 +345,29 @@ export function wireSSEConsumer(
 	// and bail if a newer connect has superseded them (prevents duplicate
 	// broadcasts on rapid reconnect).
 	let rehydrationGen = 0;
+	let hasConnectedOnce = false;
+	let hadDisconnect = false;
 
 	consumer.on("connected", () => {
 		const gen = ++rehydrationGen;
+		const isReconnect = hasConnectedOnce || hadDisconnect;
+		hasConnectedOnce = true;
+		hadDisconnect = false;
+		const isCurrentGen = () => gen === rehydrationGen;
 		log.info("Connected to OpenCode event stream");
 		deps.wsHandler.broadcast({
 			type: "connection_status",
 			status: "connected",
 		});
 
-		rehydratePendingState(deps, () => gen === rehydrationGen);
+		rehydratePendingState(deps, isCurrentGen);
+		if (isReconnect) {
+			void reconcileActiveSessionsOnReconnect(deps, isCurrentGen);
+		}
 	});
 
 	consumer.on("disconnected", (err) => {
+		hadDisconnect = true;
 		log.warn(`Disconnected${err ? `: ${err.message}` : ""}`);
 		deps.wsHandler.broadcast({
 			type: "connection_status",

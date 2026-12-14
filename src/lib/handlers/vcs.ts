@@ -15,7 +15,11 @@ import {
 	VcsGitError,
 } from "../daemon/workstation-git.js";
 import { RelayError } from "../errors.js";
-import { resolveContainedPath } from "../server/path-containment.js";
+import { isSessionReadOnly } from "../relay/sse-wiring.js";
+import {
+	isSensitiveFilePath,
+	resolveContainedPath,
+} from "../server/path-containment.js";
 import type { RelayMessage } from "../types.js";
 import type {
 	VcsActionName,
@@ -29,6 +33,57 @@ import { resolveSession } from "./resolve-session.js";
 import type { HandlerDeps } from "./types.js";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
+
+function redactSensitiveDiffEntry(entry: VcsDiffEntry): VcsDiffEntry {
+	if (
+		process.env["CONDUIT_ALLOW_SENSITIVE_FILES"] === "1" ||
+		!isSensitiveFilePath(entry.path)
+	) {
+		return entry;
+	}
+	return {
+		...entry,
+		diff: [
+			`diff --git a/${entry.path} b/${entry.path}`,
+			`--- a/${entry.path}`,
+			`+++ b/${entry.path}`,
+			"# Sensitive file preview suppressed",
+		].join("\n"),
+		additions: 0,
+		deletions: 0,
+	};
+}
+
+function redactSensitiveDiffs(diffs: VcsDiffEntry[]): VcsDiffEntry[] {
+	if (process.env["CONDUIT_ALLOW_SENSITIVE_FILES"] === "1") return diffs;
+	return diffs.map(redactSensitiveDiffEntry);
+}
+
+function assertNotReadOnlyForVcs(
+	deps: HandlerDeps,
+	clientId: string,
+	action: VcsActionName,
+): boolean {
+	const activeSession = resolveSession(deps, clientId);
+	if (
+		isSessionReadOnly(activeSession, deps.overrides, () =>
+			deps.sessionMgr?.getSessionParentMap?.(),
+		)
+	) {
+		sendActionError(
+			deps,
+			clientId,
+			action,
+			new VcsGitError(
+				"Read-Only mode is active for this session. Disable Read-Only mode to modify git state.",
+				"READ_ONLY_BLOCKED",
+				403,
+			),
+		);
+		return false;
+	}
+	return true;
+}
 
 function summarizePatch(path: string, patch: string): VcsDiffEntry {
 	let additions = 0;
@@ -268,7 +323,11 @@ export async function handleGetVcsDiff(
 				}
 			}
 
-			const msg: VcsDiffMessage = { type: "vcs_diff", mode: "session", diffs };
+			const msg: VcsDiffMessage = {
+				type: "vcs_diff",
+				mode: "session",
+				diffs: redactSensitiveDiffs(diffs),
+			};
 			deps.wsHandler.sendTo(clientId, msg as unknown as RelayMessage);
 			return;
 		}
@@ -281,7 +340,11 @@ export async function handleGetVcsDiff(
 				...(payload.context !== undefined && { context: payload.context }),
 				...(safeFilterPath !== undefined && { path: safeFilterPath }),
 			});
-			const msg: VcsDiffMessage = { type: "vcs_diff", mode, diffs };
+			const msg: VcsDiffMessage = {
+				type: "vcs_diff",
+				mode,
+				diffs: redactSensitiveDiffs(diffs),
+			};
 			deps.wsHandler.sendTo(clientId, msg as unknown as RelayMessage);
 			return;
 		}
@@ -298,9 +361,11 @@ export async function handleGetVcsDiff(
 			...(payload.base !== undefined && { base: payload.base }),
 			...(payload.context !== undefined && { context: payload.context }),
 		});
-		const diffs = safeFilterPath
-			? rawDiffs.filter((d) => d.path === safeFilterPath)
-			: rawDiffs;
+		const diffs = redactSensitiveDiffs(
+			safeFilterPath
+				? rawDiffs.filter((d) => d.path === safeFilterPath)
+				: rawDiffs,
+		);
 		const msg: VcsDiffMessage = { type: "vcs_diff", mode, diffs };
 		deps.wsHandler.sendTo(clientId, msg as unknown as RelayMessage);
 	} catch (err) {
@@ -328,6 +393,7 @@ export async function handleVcsStage(
 	clientId: string,
 	payload: VcsPayloadMap["vcs_stage"],
 ): Promise<void> {
+	if (!assertNotReadOnlyForVcs(deps, clientId, "vcs_stage")) return;
 	const projectDir = deps.config.projectDir;
 	try {
 		if (!(await isGitRepository(projectDir))) {
@@ -362,6 +428,7 @@ export async function handleVcsUnstage(
 	clientId: string,
 	payload: VcsPayloadMap["vcs_unstage"],
 ): Promise<void> {
+	if (!assertNotReadOnlyForVcs(deps, clientId, "vcs_unstage")) return;
 	const projectDir = deps.config.projectDir;
 	try {
 		if (!(await isGitRepository(projectDir))) {
@@ -396,6 +463,7 @@ export async function handleVcsDiscard(
 	clientId: string,
 	payload: VcsPayloadMap["vcs_discard"],
 ): Promise<void> {
+	if (!assertNotReadOnlyForVcs(deps, clientId, "vcs_discard")) return;
 	const projectDir = deps.config.projectDir;
 	try {
 		if (!(await isGitRepository(projectDir))) {
@@ -428,6 +496,7 @@ export async function handleVcsCommit(
 	clientId: string,
 	payload: VcsPayloadMap["vcs_commit"],
 ): Promise<void> {
+	if (!assertNotReadOnlyForVcs(deps, clientId, "vcs_commit")) return;
 	const projectDir = deps.config.projectDir;
 	try {
 		if (!(await isGitRepository(projectDir))) {
@@ -458,6 +527,7 @@ export async function handleVcsBranchSwitch(
 	clientId: string,
 	payload: VcsPayloadMap["vcs_branch_switch"],
 ): Promise<void> {
+	if (!assertNotReadOnlyForVcs(deps, clientId, "vcs_branch_switch")) return;
 	const projectDir = deps.config.projectDir;
 	try {
 		if (!(await isGitRepository(projectDir))) {

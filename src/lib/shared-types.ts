@@ -561,6 +561,7 @@ export type RelayMessage =
 			toolId: string;
 			questions: AskUserQuestion[];
 			toolUseId?: string;
+			sessionId?: string;
 	  }
 	| { type: "ask_user_resolved"; toolId: string; sessionId?: string }
 	| { type: "ask_user_error"; toolId: string; message: string }

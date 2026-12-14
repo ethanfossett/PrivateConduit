@@ -1,10 +1,127 @@
 // ─── Agent Handlers ──────────────────────────────────────────────────────────
 
-import type { Agent } from "../instance/opencode-client.js";
+import type {
+	Agent,
+	OpenCodeClient,
+	PermissionRule,
+} from "../instance/opencode-client.js";
 import { saveRelaySettings } from "../relay/relay-settings.js";
 import type { PayloadMap } from "./payloads.js";
 import { resolveSessionForLog } from "./resolve-session.js";
 import type { HandlerDeps } from "./types.js";
+
+/** Mutating OpenCode tools explicitly gated when Read-Only mode is enabled. */
+export const READ_ONLY_MUTATING_TOOLS = [
+	"edit",
+	"write",
+	"bash",
+	"patch",
+	"multiedit",
+	"notebook_edit",
+] as const;
+
+const READ_ONLY_MUTATING_TOOL_SET: ReadonlySet<string> = new Set(
+	READ_ONLY_MUTATING_TOOLS,
+);
+
+/**
+ * Per-relay store of pre-Read-Only session permission rules so disabling
+ * Read-Only restores the session's original ruleset cleanly.
+ */
+const savedReadOnlyRulesByOverrides = new WeakMap<
+	object,
+	Map<string, PermissionRule[]>
+>();
+
+function getSavedReadOnlyRulesMap(
+	overrides: object,
+): Map<string, PermissionRule[]> {
+	let map = savedReadOnlyRulesByOverrides.get(overrides);
+	if (!map) {
+		map = new Map<string, PermissionRule[]>();
+		savedReadOnlyRulesByOverrides.set(overrides, map);
+	}
+	return map;
+}
+
+/** Clear any saved pre-Read-Only permission rules for a deleted session. */
+export function clearSavedReadOnlyRules(
+	overrides: object,
+	sessionId: string,
+): void {
+	savedReadOnlyRulesByOverrides.get(overrides)?.delete(sessionId);
+}
+
+/**
+ * Push an explicit `deny` ruleset for mutating tools to OpenCode when Read-Only
+ * is enabled, saving prior session rules in memory so disabling Read-Only
+ * restores them cleanly. Safe no-op with warning if upstream does not support
+ * session permission updates.
+ */
+export async function syncReadOnlySessionPermissions(
+	deps: Pick<HandlerDeps, "client" | "overrides" | "log">,
+	sessionId: string,
+	enabled: boolean,
+): Promise<void> {
+	const client = deps.client as Partial<OpenCodeClient>;
+	if (typeof client.updateSessionPermissions !== "function") return;
+	const savedMap = getSavedReadOnlyRulesMap(deps.overrides);
+
+	try {
+		if (enabled) {
+			let priorRules = savedMap.get(sessionId);
+			if (priorRules === undefined) {
+				if (typeof client.getSessionPermissions === "function") {
+					try {
+						priorRules = await client.getSessionPermissions.call(
+							deps.client,
+							sessionId,
+						);
+					} catch {
+						priorRules = [];
+					}
+				} else {
+					priorRules = [];
+				}
+				savedMap.set(
+					sessionId,
+					priorRules.map((r) => ({ ...r })),
+				);
+			}
+
+			const preserved = priorRules.filter(
+				(r) => !READ_ONLY_MUTATING_TOOL_SET.has(r.action.trim().toLowerCase()),
+			);
+			const readOnlyRules: PermissionRule[] = [
+				...preserved,
+				...READ_ONLY_MUTATING_TOOLS.map((tool) => ({
+					action: tool,
+					resource: "*",
+					effect: "deny" as const,
+				})),
+			];
+			await client.updateSessionPermissions.call(
+				deps.client,
+				sessionId,
+				readOnlyRules,
+			);
+		} else {
+			const priorRules = savedMap.get(sessionId);
+			if (priorRules !== undefined) {
+				savedMap.delete(sessionId);
+				await client.updateSessionPermissions.call(
+					deps.client,
+					sessionId,
+					priorRules,
+				);
+			}
+		}
+	} catch (err) {
+		deps.log.warn(
+			`session=${sessionId} Failed to sync OpenCode Read-Only permissions (enabled=${enabled}): ${err}`,
+		);
+	}
+}
 
 /**
  * Filter agents for the mode switcher UI.
@@ -116,6 +233,7 @@ export async function handleSetReadOnly(
 		{ sessionReadOnly: { [sessionId]: enabled } },
 		deps.config.configDir,
 	);
+	await syncReadOnlySessionPermissions(deps, sessionId, enabled);
 	const msg = {
 		type: "read_only_info" as const,
 		enabled,

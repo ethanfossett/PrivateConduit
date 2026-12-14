@@ -2,6 +2,7 @@
 // Shared types used by all handler modules.
 
 import type { PermissionBridge } from "../bridges/permission-bridge.js";
+import type { QuestionBridge } from "../bridges/question-bridge.js";
 import type { ForkEntry } from "../daemon/fork-metadata.js";
 import type {
 	OpenCodeClient,
@@ -68,12 +69,22 @@ export interface HandlerDeps {
 		getClientSession: (clientId: string) => string | undefined;
 		getClientsForSession: (sessionId: string) => string[];
 		sendToSession: (sessionId: string, msg: RelayMessage) => void;
+		// Per-PTY viewer subscriptions (optional for backward compatibility with minimal test mocks)
+		subscribePty?: (clientId: string, ptyId: string) => void;
+		unsubscribePty?: (clientId: string, ptyId: string) => void;
+		clearPtySubscribers?: (ptyId: string) => void;
 	};
 	client: OpenCodeClient;
 	sessionMgr: SessionManager;
 	messageCache: MessageCache;
 	pendingUserMessages: PendingUserMessages;
 	permissionBridge: PermissionBridge;
+	/** Per-relay question ownership bridge (toolId -> sessionId) */
+	questionBridge?: QuestionBridge;
+	/** Per-relay session input drafts (replaces module-global singleton) */
+	inputDrafts?: Map<string, string>;
+	/** Per-relay atomic claim set shared between permission replies and timeout expiry */
+	inFlightPermissionReplies?: Set<string>;
 	overrides: SessionOverrides;
 	ptyManager: PtyManager;
 	toolContentStore: ToolContentStore;

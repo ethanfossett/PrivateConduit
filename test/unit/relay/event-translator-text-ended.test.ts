@@ -128,9 +128,30 @@ describe("translator — session.text.ended text recovery", () => {
 		}
 	});
 
+	it("emits missing suffix when session.text.ended has more text than streamed deltas and ignores duplicate ended", () => {
+		const translator = createTranslator();
+		translator.translate(textDelta("msg_suffix", 0, "partial"));
+
+		const ended = translator.translate(
+			textEnded("msg_suffix", 0, "partial final"),
+		);
+		expect(ended.ok).toBe(true);
+		if (ended.ok) {
+			expect(ended.messages).toEqual([
+				{ type: "delta", text: " final", messageId: "msg_suffix" },
+			]);
+		}
+
+		// Duplicate ended event must not double-emit
+		const dup = translator.translate(
+			textEnded("msg_suffix", 0, "partial final"),
+		);
+		expect(dup.ok).toBe(false);
+	});
+
 	it("reset(session) clears delta tracking so a later ended frame re-emits", () => {
 		const translator = createTranslator();
-		translator.translate(textDelta("msg_f", 0, "partial"));
+		translator.translate(textDelta("msg_f", 0, "partial final"));
 		expect(
 			translator.translate(textEnded("msg_f", 0, "partial final")).ok,
 		).toBe(false);

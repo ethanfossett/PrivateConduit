@@ -18,7 +18,7 @@ import {
 } from "./opencode-events.js";
 import {
 	createTranslatorState,
-	evictOldestFromSet,
+	evictOldestFromMap,
 	ordinalKey,
 	type SeenPart,
 } from "./translator-state.js";
@@ -205,21 +205,26 @@ export function createTranslator(): Translator {
 			context?: TranslateContext,
 		): TranslateResult {
 			const eventType = event.type;
-			const seenParts = state.getOrCreateSessionParts(context?.sessionId);
 			const props = event.properties;
+			const sessionId =
+				context?.sessionId ?? readOptionalString(props, "sessionID");
+			const seenParts = state.getOrCreateSessionParts(sessionId);
 
 			// ── Streaming text ─────────────────────────────────────────────
 			if (eventType === "session.text.delta") {
+				const translated = translateTextDelta(event);
 				const id = ordinalKey(props);
-				if (id) {
-					const seen = state.getOrCreateTextDeltaSet(context?.sessionId);
-					seen.add(id);
-					evictOldestFromSet(seen);
+				if (id && translated && translated.type === "delta") {
+					const progressMap = state.getOrCreateTextDeltaProgress(sessionId);
+					const existing = progressMap.get(id);
+					progressMap.set(id, {
+						streamedLength:
+							(existing?.streamedLength ?? 0) + translated.text.length,
+						ended: existing?.ended ?? false,
+					});
+					evictOldestFromMap(progressMap);
 				}
-				return wrapResult(
-					translateTextDelta(event),
-					"text delta: invalid event",
-				);
+				return wrapResult(translated, "text delta: invalid event");
 			}
 			if (eventType === "session.text.started") {
 				const id = ordinalKey(props);
@@ -228,33 +233,56 @@ export function createTranslator(): Translator {
 			}
 			if (eventType === "session.text.ended") {
 				const id = ordinalKey(props);
-				const textDeltas = state.getOrCreateTextDeltaSet(context?.sessionId);
-				const alreadyStreamed = id != null && textDeltas.has(id);
+				const progressMap = state.getOrCreateTextDeltaProgress(sessionId);
+				const existing = id != null ? progressMap.get(id) : undefined;
 
-				if (alreadyStreamed) {
-					// Deltas observed — emitting the full text would duplicate.
-					// Consume the flag so a replayed/repeated ended event does
-					// not linger.
-					if (id != null) textDeltas.delete(id);
+				if (existing?.ended) {
+					return {
+						ok: false,
+						reason: "text ended: duplicate ended event",
+					};
+				}
+
+				const streamedLen = existing?.streamedLength ?? 0;
+				const fullMessage = translateTextEnded(event);
+				if (!fullMessage || fullMessage.type !== "delta") {
+					if (id != null) {
+						progressMap.set(id, {
+							streamedLength: streamedLen,
+							ended: true,
+						});
+						evictOldestFromMap(progressMap);
+					}
+					return {
+						ok: false,
+						reason: "text ended: no message emitted (empty text)",
+					};
+				}
+
+				const fullText = fullMessage.text;
+				if (id != null) {
+					progressMap.set(id, {
+						streamedLength: Math.max(streamedLen, fullText.length),
+						ended: true,
+					});
+					evictOldestFromMap(progressMap);
+				}
+
+				if (streamedLen >= fullText.length) {
 					return {
 						ok: false,
 						reason: "text ended: deltas already streamed",
 					};
 				}
 
-				const message = translateTextEnded(event);
-				if (!message) {
+				const suffixMessage = translateTextEnded(event, streamedLen);
+				if (!suffixMessage) {
 					return {
 						ok: false,
-						reason: "text ended: no message emitted (empty text)",
+						reason: "text ended: deltas already streamed",
 					};
 				}
-				// Record so a duplicate/retried ended event doesn't double up.
-				if (id != null) {
-					textDeltas.add(id);
-					evictOldestFromSet(textDeltas);
-				}
-				return { ok: true, messages: [message] };
+				return { ok: true, messages: [suffixMessage] };
 			}
 
 			// ── Reasoning ──────────────────────────────────────────────────
@@ -383,7 +411,10 @@ export function createTranslator(): Translator {
 				);
 			}
 			if (eventType === "form.created") {
-				return wrapResult(translateForm(event), "form created: invalid form");
+				return wrapResult(
+					translateForm(event, context?.sessionId),
+					"form created: invalid form",
+				);
 			}
 
 			// ── PTY ────────────────────────────────────────────────────────

@@ -29,6 +29,8 @@ export interface PayloadMap {
 		files?: PromptFileAttachment[];
 		/** Inbox delivery mode: "steer" (send now) or "queue". */
 		delivery?: "steer" | "queue";
+		/** Explicit one-time override for server-side outbound secret scanning. */
+		allowSecretsOnce?: boolean;
 	};
 	cancel: { sessionId?: string };
 	rewind: {
@@ -51,6 +53,8 @@ export interface PayloadMap {
 		toolId: string;
 		/** Answer values keyed by v2 form field key (string or multiselect array). */
 		answers: Record<string, string | string[]>;
+		/** Explicit one-time override for server-side outbound secret scanning. */
+		allowSecretsOnce?: boolean;
 	};
 	question_reject: { toolId: string };
 	run_command: {
@@ -59,6 +63,8 @@ export interface PayloadMap {
 		text?: string;
 		sessionId?: string;
 		delivery?: "steer" | "queue";
+		/** Explicit one-time override for server-side outbound secret scanning. */
+		allowSecretsOnce?: boolean;
 	};
 	new_session: {
 		title?: string;
@@ -85,7 +91,12 @@ export interface PayloadMap {
 	get_agents: Record<string, never>;
 	switch_agent: { agentId: string; sessionId?: string };
 	set_read_only: { enabled: boolean; sessionId?: string };
-	set_system_prompt: { text: string; sessionId?: string };
+	set_system_prompt: {
+		text: string;
+		sessionId?: string;
+		/** Explicit one-time override for server-side outbound secret scanning. */
+		allowSecretsOnce?: boolean;
+	};
 	list_agent_library: Record<string, never>;
 	save_agent: { name: string; definition: Record<string, unknown> };
 	delete_agent: { name: string };

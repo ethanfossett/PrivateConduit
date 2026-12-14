@@ -40,6 +40,48 @@ export interface PermissionBridgeOptions {
 	now?: () => number;
 }
 
+const fallbackReplyLocks = new WeakMap<object, Set<string>>();
+
+/**
+ * Return the per-relay atomic claim set shared between user permission replies
+ * and 5-minute timeout expiry. Uses the explicitly supplied set when provided,
+ * otherwise scopes a dedicated Set to the `permissionBridge` instance (never a
+ * module-global singleton across relays).
+ */
+export function getPermissionReplyLockSet(
+	permissionBridge: object,
+	explicit?: Set<string>,
+): Set<string> {
+	if (explicit) return explicit;
+	let set = fallbackReplyLocks.get(permissionBridge);
+	if (!set) {
+		set = new Set<string>();
+		fallbackReplyLocks.set(permissionBridge, set);
+	}
+	return set;
+}
+
+export interface RecoverPermissionInput {
+	id: string;
+	permission?: string;
+	action?: string;
+	sessionId?: string;
+	sessionID?: string;
+	patterns?: string[];
+	resources?: string[];
+	metadata?: Record<string, unknown>;
+	always?: string[];
+	save?: string[];
+	[key: string]: unknown;
+}
+
+export interface ReconcilePermissionsResult {
+	/** Currently pending permissions tracked after reconciliation. */
+	recovered: PendingPermission[];
+	/** Previously tracked local permissions absent from upstream (stale/resolved). */
+	pruned: PendingPermission[];
+}
+
 export class PermissionBridge {
 	private pending: Map<string, PendingPermission> = new Map();
 	private readonly timeoutMs: number;
@@ -104,12 +146,12 @@ export class PermissionBridge {
 	}
 
 	/** Check for timed-out permissions and return their IDs */
-	checkTimeouts(): string[] {
-		return this.checkTimeoutsDetailed().map((entry) => entry.requestId);
+	checkTimeouts(skipIds?: ReadonlySet<string>): string[] {
+		return this.checkTimeoutsDetailed(skipIds).map((entry) => entry.requestId);
 	}
 
 	/** Check for timed-out permissions and return their request and session IDs */
-	checkTimeoutsDetailed(): Array<{
+	checkTimeoutsDetailed(skipIds?: ReadonlySet<string>): Array<{
 		requestId: PermissionId;
 		sessionId: string;
 	}> {
@@ -117,6 +159,7 @@ export class PermissionBridge {
 		const timedOut: Array<{ requestId: PermissionId; sessionId: string }> = [];
 
 		for (const [id, entry] of this.pending) {
+			if (skipIds?.has(id)) continue;
 			if (now - entry.timestamp >= this.timeoutMs) {
 				timedOut.push({
 					requestId: entry.requestId,
@@ -129,38 +172,46 @@ export class PermissionBridge {
 		return timedOut;
 	}
 
-	/** Recover pending permissions from the v2 REST API response */
-	recoverPending(
-		permissions: Array<{
-			id: string;
-			permission?: string;
-			action?: string;
-			sessionId?: string;
-			sessionID?: string;
-			patterns?: string[];
-			resources?: string[];
-			metadata?: Record<string, unknown>;
-			always?: string[];
-			save?: string[];
-		}>,
-	): PendingPermission[] {
+	/** Recover pending permissions from the v2 REST API response, preserving original timestamps. */
+	recoverPending(permissions: RecoverPermissionInput[]): PendingPermission[] {
 		const recovered: PendingPermission[] = [];
 		for (const p of permissions) {
+			const existing = this.pending.get(p.id);
 			const entry: PendingPermission = {
 				requestId: p.id as PermissionId,
-				sessionId: p.sessionId ?? p.sessionID ?? "",
-				toolName: p.permission ?? p.action ?? "",
+				sessionId: p.sessionId ?? p.sessionID ?? existing?.sessionId ?? "",
+				toolName: p.permission ?? p.action ?? existing?.toolName ?? "",
 				toolInput: {
 					patterns: p.patterns ?? p.resources ?? [],
 					metadata: p.metadata ?? {},
 				},
 				always: p.always ?? p.save ?? [],
-				timestamp: this.now(),
+				timestamp: existing?.timestamp ?? this.now(),
 			};
 			this.pending.set(p.id, entry);
 			recovered.push(entry);
 		}
 		return recovered;
+	}
+
+	/**
+	 * Reconcile local bridge state to the exact upstream pending ID set.
+	 * Prunes stale local entries absent from `permissions` (including when
+	 * upstream returns `[]`) and preserves original timestamps on still-pending entries.
+	 */
+	reconcilePending(
+		permissions: RecoverPermissionInput[],
+	): ReconcilePermissionsResult {
+		const upstreamIds = new Set(permissions.map((p) => p.id));
+		const pruned: PendingPermission[] = [];
+		for (const [id, entry] of [...this.pending.entries()]) {
+			if (!upstreamIds.has(id)) {
+				this.pending.delete(id);
+				pruned.push(entry);
+			}
+		}
+		const recovered = this.recoverPending(permissions);
+		return { recovered, pruned };
 	}
 
 	/** Number of pending permissions */

@@ -31,6 +31,9 @@ type RawData = import("ws").RawData;
 
 const WS_OPEN = 1; // WebSocket.OPEN constant
 
+/** Default per-socket outbound buffer cap for PTY output frames (4 MiB). */
+export const DEFAULT_PTY_HIGH_WATER_MARK_BYTES = 4 * 1024 * 1024;
+
 // ─── Types ───────────────────────────────────────────────────────────────────
 
 export interface WebSocketHandlerOptions {
@@ -94,6 +97,10 @@ export class WebSocketHandler extends TrackedService<WebSocketHandlerEvents> {
 	private readonly heartbeatInterval: number;
 	/** Per-tab session tracking: delegates to shared SessionRegistry */
 	private readonly registry: SessionRegistry;
+	/** Per-PTY subscribed client IDs so pty_output only reaches active terminal viewers */
+	private readonly ptySubscribers = new Map<string, Set<string>>();
+	/** Tracks (clientId -> Set<ptyId>) currently in backpressure to avoid notice spam */
+	private readonly ptyBackpressured = new Map<string, Set<string>>();
 
 	constructor(
 		registry: ServiceRegistry,
@@ -205,6 +212,110 @@ export class WebSocketHandler extends TrackedService<WebSocketHandlerEvents> {
 		}
 	}
 
+	// ── Per-PTY viewer subscriptions & backpressure ─────────────────────────
+
+	/** Subscribe a client to receive `pty_output` for `ptyId`. */
+	subscribePty(clientId: string, ptyId: string): void {
+		if (!clientId || !ptyId) return;
+		let subs = this.ptySubscribers.get(ptyId);
+		if (!subs) {
+			subs = new Set<string>();
+			this.ptySubscribers.set(ptyId, subs);
+		}
+		subs.add(clientId);
+	}
+
+	/** Unsubscribe a client from `pty_output` for `ptyId`. */
+	unsubscribePty(clientId: string, ptyId: string): void {
+		const subs = this.ptySubscribers.get(ptyId);
+		if (subs) {
+			subs.delete(clientId);
+			if (subs.size === 0) this.ptySubscribers.delete(ptyId);
+		}
+		const bp = this.ptyBackpressured.get(clientId);
+		if (bp) {
+			bp.delete(ptyId);
+			if (bp.size === 0) this.ptyBackpressured.delete(clientId);
+		}
+	}
+
+	/** Remove all viewer subscriptions for a closed/deleted PTY. */
+	clearPtySubscribers(ptyId: string): void {
+		this.ptySubscribers.delete(ptyId);
+		for (const [cid, bp] of this.ptyBackpressured) {
+			bp.delete(ptyId);
+			if (bp.size === 0) this.ptyBackpressured.delete(cid);
+		}
+	}
+
+	/** Return currently connected client IDs subscribed to `ptyId`. */
+	getPtySubscribers(ptyId: string): string[] {
+		const subs = this.ptySubscribers.get(ptyId);
+		if (!subs) return [];
+		return [...subs].filter((cid) => this.clients.has(cid));
+	}
+
+	/**
+	 * Deliver a `pty_output` message ONLY to clients subscribed to `ptyId`,
+	 * checking each socket's `bufferedAmount` against a high-water mark so slow
+	 * sockets cannot grow Node.js heap unboundedly.
+	 */
+	sendToPtySubscribers(
+		ptyId: string,
+		message: RelayMessage,
+		options?: { highWaterMarkBytes?: number },
+	): void {
+		const subs = this.ptySubscribers.get(ptyId);
+		if (!subs || subs.size === 0) return;
+
+		const highWaterMark =
+			options?.highWaterMarkBytes ?? DEFAULT_PTY_HIGH_WATER_MARK_BYTES;
+		const lowWaterMark = Math.floor(highWaterMark / 2);
+		const data = JSON.stringify(message);
+
+		for (const clientId of subs) {
+			const wsConn = this.clients.get(clientId);
+			if (!wsConn || wsConn.readyState !== WS_OPEN) continue;
+
+			const buffered =
+				typeof wsConn.bufferedAmount === "number" ? wsConn.bufferedAmount : 0;
+			if (buffered >= highWaterMark) {
+				let bp = this.ptyBackpressured.get(clientId);
+				if (!bp) {
+					bp = new Set<string>();
+					this.ptyBackpressured.set(clientId, bp);
+				}
+				if (!bp.has(ptyId)) {
+					bp.add(ptyId);
+					// Emit a single resync notice when transitioning into backpressure
+					// unless the socket is already critically wedged.
+					if (buffered < highWaterMark * 2) {
+						wsConn.send(
+							JSON.stringify({
+								type: "error",
+								code: "PTY_BACKPRESSURE",
+								message:
+									"Terminal output paused due to slow connection; resyncing when caught up.",
+								details: { ptyId },
+							}),
+						);
+					}
+				}
+				continue;
+			}
+
+			if (buffered <= lowWaterMark) {
+				const bp = this.ptyBackpressured.get(clientId);
+				if (bp) {
+					bp.delete(ptyId);
+					if (bp.size === 0) this.ptyBackpressured.delete(clientId);
+				}
+			}
+
+			wsConn.send(data);
+		}
+	}
+
 	/** Get connected client count */
 	getClientCount(): number {
 		return this.tracker.getClientCount();
@@ -228,6 +339,8 @@ export class WebSocketHandler extends TrackedService<WebSocketHandlerEvents> {
 
 		this.clients.clear();
 		this.registry.clear();
+		this.ptySubscribers.clear();
+		this.ptyBackpressured.clear();
 		this.wss.close();
 	}
 
@@ -302,6 +415,11 @@ export class WebSocketHandler extends TrackedService<WebSocketHandlerEvents> {
 	/** Idempotent disconnect cleanup — ensures SessionRegistry & events fire at most once. */
 	private handleDisconnect(clientId: string): void {
 		if (!this.clients.delete(clientId)) return;
+		for (const [ptyId, subs] of this.ptySubscribers) {
+			subs.delete(clientId);
+			if (subs.size === 0) this.ptySubscribers.delete(ptyId);
+		}
+		this.ptyBackpressured.delete(clientId);
 		// Remove client from registry — returns the session they were viewing
 		// so the client_disconnected handler can access it.
 		const sessionId = this.registry.removeClient(clientId);

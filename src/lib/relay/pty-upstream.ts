@@ -32,6 +32,12 @@ export interface PtyUpstreamDeps {
 	};
 	wsHandler: {
 		broadcast(msg: RelayMessage): void;
+		sendToPtySubscribers?: (
+			ptyId: string,
+			msg: RelayMessage,
+			options?: { highWaterMarkBytes?: number },
+		) => void;
+		clearPtySubscribers?: (ptyId: string) => void;
 	};
 	client: {
 		getAuthHeaders(): Record<string, string>;
@@ -60,6 +66,29 @@ export interface PtyConnectOptions {
 // ─── Connect PTY Upstream ────────────────────────────────────────────────────
 
 type RawData = import("ws").RawData;
+
+/** Coalescing tick window for outbound `pty_output` frames (~60 fps). */
+export const PTY_OUTPUT_COALESCE_MS = 16;
+
+/** Flush coalesced PTY output immediately once buffered text reaches 64 KiB. */
+const PTY_OUTPUT_FLUSH_MAX_CHARS = 64 * 1024;
+
+/** Deduplicates concurrent in-flight connectPtyUpstream() calls per (ptyManager, ptyId). */
+const inFlightPtyConnectsByManager = new WeakMap<
+	object,
+	Map<string, Promise<void>>
+>();
+
+function getInFlightPtyConnects(
+	ptyManager: object,
+): Map<string, Promise<void>> {
+	let map = inFlightPtyConnectsByManager.get(ptyManager);
+	if (!map) {
+		map = new Map<string, Promise<void>>();
+		inFlightPtyConnectsByManager.set(ptyManager, map);
+	}
+	return map;
+}
 
 /**
  * Control frame types emitted by the persistent-PTY connect stream. Any JSON
@@ -186,7 +215,27 @@ async function fetchPtyTicket(
  * @param ptyId   - The persistent PTY identifier (`pty_…`)
  * @param options - Connection options (cursor, role, takeover)
  */
-export async function connectPtyUpstream(
+export function connectPtyUpstream(
+	deps: PtyUpstreamDeps,
+	ptyId: string,
+	options: PtyConnectOptions = {},
+): Promise<void> {
+	const inFlightMap = getInFlightPtyConnects(deps.ptyManager);
+	const existing = inFlightMap.get(ptyId);
+	if (existing) {
+		return existing;
+	}
+
+	const promise = connectPtyUpstreamOnce(deps, ptyId, options).finally(() => {
+		if (inFlightMap.get(ptyId) === promise) {
+			inFlightMap.delete(ptyId);
+		}
+	});
+	inFlightMap.set(ptyId, promise);
+	return promise;
+}
+
+async function connectPtyUpstreamOnce(
 	deps: PtyUpstreamDeps,
 	ptyId: string,
 	options: PtyConnectOptions = {},
@@ -247,7 +296,54 @@ export async function connectPtyUpstream(
 		let connected = false;
 		let exitBroadcast = false;
 
+		// Coalesce rapid PTY chunks on a ~16 ms tick and scope delivery to
+		// subscribed viewers with per-socket backpressure when available.
+		let pendingChunks: string[] = [];
+		let pendingChars = 0;
+		let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+		const flushPendingOutput = () => {
+			if (flushTimer) {
+				clearTimeout(flushTimer);
+				flushTimer = null;
+			}
+			if (pendingChunks.length === 0) return;
+			const data =
+				pendingChunks.length === 1
+					? // biome-ignore lint/style/noNonNullAssertion: safe — guarded by length === 1
+						pendingChunks[0]!
+					: pendingChunks.join("");
+			pendingChunks = [];
+			pendingChars = 0;
+			const outMsg: RelayMessage = { type: "pty_output", ptyId, data };
+			if (typeof wsHandler.sendToPtySubscribers === "function") {
+				wsHandler.sendToPtySubscribers(ptyId, outMsg);
+			} else {
+				wsHandler.broadcast(outMsg);
+			}
+		};
+
+		const queueOutput = (text: string) => {
+			pendingChunks.push(text);
+			pendingChars += text.length;
+			if (pendingChars >= PTY_OUTPUT_FLUSH_MAX_CHARS) {
+				flushPendingOutput();
+				return;
+			}
+			if (!flushTimer) {
+				flushTimer = setTimeout(flushPendingOutput, PTY_OUTPUT_COALESCE_MS);
+				if (
+					flushTimer &&
+					typeof flushTimer === "object" &&
+					"unref" in flushTimer
+				) {
+					flushTimer.unref();
+				}
+			}
+		};
+
 		const broadcastExit = (exitCode: number) => {
+			flushPendingOutput();
 			if (exitBroadcast) return;
 			exitBroadcast = true;
 			ptyManager.markExited(ptyId, exitCode);
@@ -257,6 +353,7 @@ export async function connectPtyUpstream(
 		};
 
 		const connectTimeout = setTimeout(() => {
+			flushPendingOutput();
 			// Remove the session on timeout — it was never successfully opened
 			ptyManager.closeSession(ptyId);
 			reject(new Error(`Timed out connecting to PTY ${ptyId}`));
@@ -295,11 +392,12 @@ export async function connectPtyUpstream(
 			// Buffer scrollback via PtyManager (FIFO, 50 KB cap)
 			ptyManager.appendScrollback(ptyId, text);
 
-			// Broadcast to all browser clients
-			wsHandler.broadcast({ type: "pty_output", ptyId, data: text });
+			// Coalesce & deliver to subscribed PTY viewers (with backpressure)
+			queueOutput(text);
 		});
 
 		upstream.on("close", () => {
+			flushPendingOutput();
 			// Only broadcast pty_exited if the session is still tracked.
 			// closeSession deletes + broadcasts pty_deleted, so we must
 			// not also broadcast pty_exited for the same PTY.  Similarly,
@@ -313,6 +411,7 @@ export async function connectPtyUpstream(
 		});
 
 		upstream.on("error", (err: Error) => {
+			flushPendingOutput();
 			if (!connected) {
 				clearTimeout(connectTimeout);
 				// Remove the failed session

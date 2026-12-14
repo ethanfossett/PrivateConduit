@@ -717,7 +717,7 @@ describe("MessagePoller", () => {
 			poller.stopPolling();
 		});
 
-		it("after SSE silence, first poll reseeds instead of synthesizing", async () => {
+		it("after SSE silence, first poll diffs against prior snapshot to recover missed content", async () => {
 			const seedMsg = makeMessage({
 				id: "msg_1",
 				sessionID: "sess_1",
@@ -733,14 +733,14 @@ describe("MessagePoller", () => {
 			expect(events).toHaveLength(0);
 			events.length = 0;
 
-			// Simulate SSE delivering new content
+			// Simulate SSE activity followed by an SSE drop/silence while new text arrived
 			poller.notifySSEEvent("sess_1");
 
-			// Update what the REST API returns (SSE delivered new text)
+			// Update what the REST API returns (content missed during SSE silence)
 			const updatedMsg = makeMessage({
 				id: "msg_1",
 				sessionID: "sess_1",
-				parts: [makeTextPart("p1", "Hello world — SSE delivered this")],
+				parts: [makeTextPart("p1", "Hello world — missed during drop")],
 			});
 			client.getMessages.mockResolvedValue([updatedMsg]);
 
@@ -749,20 +749,26 @@ describe("MessagePoller", () => {
 
 			const callsBefore = client.getMessages.mock.calls.length;
 
-			// First poll after SSE silence — should reseed, no events emitted
+			// First poll after SSE silence — diffs against prior snapshot and emits missed suffix
 			await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
 			expect(client.getMessages.mock.calls.length).toBeGreaterThan(callsBefore);
-			expect(events).toHaveLength(0); // Reseed poll emits nothing
+			expect(events).toEqual([
+				{
+					type: "delta",
+					text: " world — missed during drop",
+					messageId: "msg_1",
+				},
+			]);
 
-			// Second poll after SSE silence — normal diffing, no new content
+			// Second poll after SSE silence — snapshot is now caught up, no duplicate events
 			events.length = 0;
 			await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
-			expect(events).toHaveLength(0); // Snapshot is current, nothing new
+			expect(events).toHaveLength(0);
 
 			poller.stopPolling();
 		});
 
-		it("reseed prevents duplicate events for SSE-delivered content", async () => {
+		it("emits newly created messages that appeared during SSE silence and does not re-emit on next poll", async () => {
 			// Start with an empty message list
 			const client = createMockClient([]);
 			const poller = createPoller(client);
@@ -772,25 +778,31 @@ describe("MessagePoller", () => {
 			await vi.advanceTimersByTimeAsync(0); // immediate poll — empty, no events
 			expect(events).toHaveLength(0);
 
-			// Simulate SSE delivering content (notifySSEEvent marks needsReseed)
+			// Simulate SSE activity then silence
 			poller.notifySSEEvent("sess_1");
 
-			// Now the REST API returns messages that SSE already delivered
+			// REST API returns a message that was missed while SSE was silent
 			const deliveredMsg = makeMessage({
 				id: "msg_1",
 				sessionID: "sess_1",
-				parts: [makeTextPart("p1", "Content delivered by SSE")],
+				parts: [makeTextPart("p1", "Recovered after SSE silence")],
 			});
 			client.getMessages.mockResolvedValue([deliveredMsg]);
 
 			// Wait for SSE silence
 			await vi.advanceTimersByTimeAsync(SSE_SILENCE_THRESHOLD_MS);
 
-			// First poll after silence — reseed, no events despite new messages
+			// First poll after silence — diffs and emits missed content
 			await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
-			expect(events).toHaveLength(0);
+			expect(events).toEqual([
+				{
+					type: "delta",
+					text: "Recovered after SSE silence",
+					messageId: "msg_1",
+				},
+			]);
 
-			// Second poll — normal diff, but snapshot is current so still no events
+			// Second poll — snapshot is current so no duplicate events
 			events.length = 0;
 			await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
 			expect(events).toHaveLength(0);

@@ -3,6 +3,7 @@
 // synthetic system prompt injection), commands, abort, fork, revert, diff,
 // summarize, inbox, permissions, and questions (v2 forms).
 
+import { KeyedLock } from "../async-locks.js";
 import { OpenCodeApiError } from "../errors.js";
 import { createLogger } from "../logger.js";
 import { validatePromptFileUri } from "../server/path-containment.js";
@@ -415,17 +416,30 @@ export async function updateSessionPermissions(
 	await ctx.patch(`/session/${enc(sessionId)}`, { permissions });
 }
 
+const permissionLocksByCtx = new WeakMap<object, KeyedLock<string>>();
+
+function getSessionPermissionLock(ctx: object): KeyedLock<string> {
+	let lock = permissionLocksByCtx.get(ctx);
+	if (!lock) {
+		lock = new KeyedLock<string>();
+		permissionLocksByCtx.set(ctx, lock);
+	}
+	return lock;
+}
+
 export async function addSessionPermission(
 	ctx: OpenCodeSessionContext,
 	sessionId: string,
 	rule: PermissionRule,
 ): Promise<void> {
-	const current = await ctx.getSessionPermissions(sessionId);
-	const next = current.filter(
-		(r) => !(r.action === rule.action && r.resource === rule.resource),
-	);
-	next.push(rule);
-	await ctx.updateSessionPermissions(sessionId, next);
+	await getSessionPermissionLock(ctx).withLock(sessionId, async () => {
+		const current = await ctx.getSessionPermissions(sessionId);
+		const next = current.filter(
+			(r) => !(r.action === rule.action && r.resource === rule.resource),
+		);
+		next.push(rule);
+		await ctx.updateSessionPermissions(sessionId, next);
+	});
 }
 
 // ─── Questions (v2 forms) ────────────────────────────────────────────────────

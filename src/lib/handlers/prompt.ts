@@ -2,6 +2,7 @@
 
 import { formatErrorDetail, RelayError } from "../errors.js";
 import { loadRelaySettings } from "../relay/relay-settings.js";
+import { isSessionReadOnly } from "../relay/sse-wiring.js";
 import { getSelectedSessionModel } from "../session/session-model.js";
 import type { PayloadMap } from "./payloads.js";
 import { resolveSession } from "./resolve-session.js";
@@ -14,17 +15,30 @@ const READ_ONLY_SYSTEM_GUARDRAIL =
 // ─── Per-session input draft store ──────────────────────────────────────────
 // Stores the last input_sync text per session so that newly connecting clients
 // (e.g. opening on a different device) receive the current draft.
+// Each project relay passes its own `deps.inputDrafts` Map so drafts never leak
+// across projects. A fallback Map is retained only for unit tests calling
+// helpers without explicit per-relay state.
 
-const sessionInputDrafts = new Map<string, string>();
+const fallbackSessionInputDrafts = new Map<string, string>();
+
+function resolveDraftStore(drafts?: Map<string, string>): Map<string, string> {
+	return drafts ?? fallbackSessionInputDrafts;
+}
 
 /** Get the stored input draft for a session (empty string if none). */
-export function getSessionInputDraft(sessionId: string): string {
-	return sessionInputDrafts.get(sessionId) ?? "";
+export function getSessionInputDraft(
+	sessionId: string,
+	drafts?: Map<string, string>,
+): string {
+	return resolveDraftStore(drafts).get(sessionId) ?? "";
 }
 
 /** Clear the stored input draft for a session (e.g. after sending a message). */
-export function clearSessionInputDraft(sessionId: string): void {
-	sessionInputDrafts.delete(sessionId);
+export function clearSessionInputDraft(
+	sessionId: string,
+	drafts?: Map<string, string>,
+): void {
+	resolveDraftStore(drafts).delete(sessionId);
 }
 
 // A slow provider can stay active without producing an SSE event for 120s.
@@ -97,7 +111,7 @@ async function sendPrompt(
 	// Clear the input draft — the user's draft is now a sent message.
 	// Without this, the stale draft would be re-applied on reconnect or
 	// session switch (session_switched includes inputText from the draft store).
-	clearSessionInputDraft(activeId);
+	clearSessionInputDraft(activeId, deps.inputDrafts);
 
 	// Record pending user message so SSE echo can be suppressed
 	deps.pendingUserMessages.record(activeId, text);
@@ -136,7 +150,9 @@ async function sendPrompt(
 		deps.overrides.getVariant(activeId);
 	if (variant) prompt.variant = variant;
 	const systemPrompt = deps.overrides.getSystemPrompt?.(activeId);
-	const readOnly = deps.overrides.isReadOnly?.(activeId) ?? false;
+	const readOnly = isSessionReadOnly(activeId, deps.overrides, () =>
+		deps.sessionMgr?.getSessionParentMap?.(),
+	);
 	if (systemPrompt && readOnly) {
 		prompt.system = `${systemPrompt}${READ_ONLY_SYSTEM_GUARDRAIL}`;
 	} else if (systemPrompt) {
@@ -225,6 +241,22 @@ export async function handleRewind(
 	const files =
 		payload.files ?? (mode === undefined ? undefined : mode !== "conversation");
 
+	if (
+		files === true &&
+		isSessionReadOnly(activeId, deps.overrides, () =>
+			deps.sessionMgr?.getSessionParentMap?.(),
+		)
+	) {
+		deps.wsHandler.sendTo(clientId, {
+			type: "error",
+			code: "READ_ONLY_BLOCKED",
+			message:
+				"Read-Only mode is active for this session. Disable Read-Only mode to revert file changes.",
+			statusCode: 403,
+		});
+		return;
+	}
+
 	try {
 		// v2 revert is a two-step flow: stage the boundary, then commit it.
 		if (files === undefined) {
@@ -287,6 +319,21 @@ async function runCommand(
 		return false;
 	}
 
+	if (
+		isSessionReadOnly(activeId, deps.overrides, () =>
+			deps.sessionMgr?.getSessionParentMap?.(),
+		)
+	) {
+		deps.wsHandler.sendTo(clientId, {
+			type: "error",
+			code: "READ_ONLY_BLOCKED",
+			message:
+				"Read-Only mode is active for this session. Disable Read-Only mode to run slash commands.",
+			statusCode: 403,
+		});
+		return false;
+	}
+
 	const display = `/${name}${text ? ` ${text}` : ""}`;
 	deps.log.info(
 		`client=${clientId} session=${activeId} → command /${name} argsLen=${text.length}`,
@@ -298,7 +345,7 @@ async function runCommand(
 		type: "user_message",
 		text: display,
 	});
-	clearSessionInputDraft(activeId);
+	clearSessionInputDraft(activeId, deps.inputDrafts);
 	deps.pendingUserMessages.record(activeId, display);
 
 	for (const targetId of deps.wsHandler.getClientsForSession(activeId)) {
@@ -356,10 +403,11 @@ export async function handleInputSync(
 	if (!senderSession) return;
 
 	// Store the draft so newly connecting clients receive it
+	const drafts = resolveDraftStore(deps.inputDrafts);
 	if (payload.text) {
-		sessionInputDrafts.set(senderSession, payload.text);
+		drafts.set(senderSession, payload.text);
 	} else {
-		sessionInputDrafts.delete(senderSession);
+		drafts.delete(senderSession);
 	}
 
 	const targets = deps.wsHandler.getClientsForSession(senderSession);
