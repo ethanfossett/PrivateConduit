@@ -1,5 +1,5 @@
 <!-- ─── User Message ────────────────────────────────────────────────────────── -->
-<!-- Left-aligned user message card with pink glow. Preserves .msg-user class.
+<!-- Left-aligned user message card with calm sapphire accent. Preserves .msg-user class.
      When queued, the card is dimmed and shows a shimmering "Queued" label.
      The queued visual is DERIVED from the immutable `sentDuringEpoch` fact
      and the live `turnEpoch` — no mutable flags, no clearing needed. -->
@@ -31,12 +31,11 @@
 	data-uuid={message.uuid}
 >
 	<div
-		class="bg-bg-surface rounded-[10px] py-4 px-5 relative glow-brand-a"
-		class:border={isQueued}
+		class="bg-bg-surface border border-border-subtle border-l-2 border-l-accent/70 rounded-xl py-4 px-5 relative"
 		class:border-dashed={isQueued}
 		class:border-border={isQueued}
 	>
-		<div class="text-sm font-mono font-semibold uppercase tracking-[1.5px] text-brand-a mb-2">You</div>
+		<div class="text-sm font-mono font-semibold uppercase tracking-[1.5px] text-accent mb-2">You</div>
 		<div class="text-base leading-[1.7] break-words whitespace-pre-wrap text-text">
 			{@html escapeHtml(extractDisplayText(message.text))}
 		</div>

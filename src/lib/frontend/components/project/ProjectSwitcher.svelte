@@ -159,7 +159,7 @@
 
 	async function handleCtxDelete(slug: string, title: string) {
 		const confirmed = await confirm(
-			`Remove project '${title}' from conduit?`,
+			`Remove project '${title}' from Private Conduit?`,
 			"Remove",
 		);
 		if (confirmed) {
@@ -280,7 +280,7 @@
 	<!-- Dropdown menu -->
 	{#if open}
 		<div
-			class="absolute top-full left-0 right-0 z-[120] mt-0.5 min-w-[240px] max-w-[320px] bg-bg-surface border border-border rounded-[10px] shadow-[0_8px_32px_rgba(0,0,0,0.3)] p-1 overflow-hidden font-brand"
+			class="absolute top-full left-0 right-0 z-[120] mt-0.5 min-w-[240px] max-w-[320px] bg-bg-surface border border-border rounded-xl shadow-[var(--glass-shadow-modal)] p-1 overflow-hidden font-brand"
 			data-testid="project-switcher-dropdown"
 		>
 			<!-- Header -->
@@ -314,11 +314,10 @@
 							href="/p/{project.slug}/"
 							data-testid="project-item"
 							data-slug={project.slug}
-					class={"group/proj flex items-center gap-2.5 px-3 py-2.5 cursor-pointer transition-colors duration-100 hover:bg-[rgba(var(--overlay-rgb),0.04)] rounded-md no-underline text-inherit visited:text-inherit" +
+					class={"group/proj flex items-center gap-2.5 px-3 py-2.5 cursor-pointer transition-colors duration-100 hover:bg-[rgba(var(--overlay-rgb),0.04)] rounded-lg border no-underline text-inherit visited:text-inherit" +
 							(isActive
-								? " bg-bg-surface"
-								: "")}
-						style={isActive ? "box-shadow: inset 3px 0 0 var(--color-brand-a), inset 3px 0 12px rgba(255,45,123,0.1);" : ""}
+								? " bg-accent/12 border-accent/25"
+								: " border-transparent")}
 						onclick={(e) => {
 							if (isRenaming) { e.preventDefault(); return; }
 							selectProject(e, project.slug);
@@ -383,11 +382,10 @@
 						href="/p/{project.slug}/"
 						data-testid="project-item"
 						data-slug={project.slug}
-					class={"group/proj flex items-center gap-2.5 px-3 py-2.5 cursor-pointer transition-colors duration-100 hover:bg-[rgba(var(--overlay-rgb),0.04)] rounded-md no-underline text-inherit visited:text-inherit" +
+					class={"group/proj flex items-center gap-2.5 px-3 py-2.5 cursor-pointer transition-colors duration-100 hover:bg-[rgba(var(--overlay-rgb),0.04)] rounded-lg border no-underline text-inherit visited:text-inherit" +
 						(isActive
-							? " bg-bg-surface"
-							: "")}
-						style={isActive ? "box-shadow: inset 3px 0 0 var(--color-brand-a), inset 3px 0 12px rgba(255,45,123,0.1);" : ""}
+							? " bg-accent/12 border-accent/25"
+							: " border-transparent")}
 						onclick={(e) => {
 							if (isRenaming) { e.preventDefault(); return; }
 							selectProject(e, project.slug);

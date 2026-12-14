@@ -176,11 +176,11 @@
 		onchange={togglePush}
 		disabled={pushBusy || pushUnavailable}
 		dimmed={pushUnavailable}
-		class="bg-bg-surface border border-border rounded-[10px] px-5 py-4 gap-4 font-brand {pushBusy || pushUnavailable ? 'opacity-60' : ''}"
+		class="bg-bg-surface border border-border rounded-xl px-4 py-3.5 gap-4 font-brand {pushBusy || pushUnavailable ? 'opacity-60' : ''}"
 	/>
 	{#if notifSettings.push && !pushUnavailable}
 		<div class="px-2 py-1.5 text-xs">
-			<button type="button" class="underline max-md:min-h-[44px] inline-flex items-center" disabled={pushTestBusy} onclick={testPush}>Send test notification</button>
+			<button type="button" class="text-accent hover:text-accent-hover underline max-md:min-h-[44px] inline-flex items-center cursor-pointer bg-transparent border-none" disabled={pushTestBusy} onclick={testPush}>Send test notification</button>
 			{#if pushTestStatus}<p class="mt-1 text-text-muted" role="status">{pushTestStatus}</p>{/if}
 		</div>
 	{/if}
@@ -190,7 +190,7 @@
 		description="Show desktop notifications when tasks complete"
 		checked={notifSettings.browser}
 		onchange={toggleBrowser}
-		class="bg-bg-surface border border-border rounded-[10px] px-5 py-4 gap-4 font-brand"
+		class="bg-bg-surface border border-border rounded-xl px-4 py-3.5 gap-4 font-brand"
 	/>
 	<ToggleSetting
 		icon="volume-2"
@@ -198,7 +198,7 @@
 		description="Play a sound when notifications are triggered"
 		checked={notifSettings.sound}
 		onchange={toggleSound}
-		class="bg-bg-surface border border-border rounded-[10px] px-5 py-4 gap-4 font-brand"
+		class="bg-bg-surface border border-border rounded-xl px-4 py-3.5 gap-4 font-brand"
 	/>
 	{#if pushUnavailable}
 		<div class="px-2 py-1.5 text-xs text-text-muted">Push notifications require HTTPS. Enable a certificate in the CLI settings.</div>
@@ -209,5 +209,5 @@
 	{:else if browserBlocked}
 		<div class="px-2 py-1.5 text-xs text-error">Browser alerts are blocked. Update site settings to allow notifications.</div>
 	{/if}
-	<button type="button" class="min-h-[44px] px-2 text-sm underline" onclick={() => window.dispatchEvent(new Event("conduit:alerts"))}>Open alert history and privacy controls</button>
+	<button type="button" class="min-h-[44px] px-2 text-sm text-accent hover:text-accent-hover underline cursor-pointer bg-transparent border-none" onclick={() => window.dispatchEvent(new Event("conduit:alerts"))}>Open alert history and privacy controls</button>
 </div>

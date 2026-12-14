@@ -33,7 +33,6 @@
 	import DiffView, {
 		type DiffLineCommentSelection,
 	} from "../chat/DiffView.svelte";
-	import BlockGrid from "../shared/BlockGrid.svelte";
 	import Icon from "../shared/Icon.svelte";
 
 	let {
@@ -567,24 +566,55 @@
 		}
 	}
 
+	let dialogEl: HTMLDialogElement | undefined = $state();
+	let previouslyFocused: HTMLElement | null = null;
+
 	$effect(() => {
-		if (!visible) return;
-		function onKeyDown(e: KeyboardEvent) {
-			if (
-				e.defaultPrevented ||
-				uiState.confirmDialog ||
-				document.querySelector("dialog[open]")
-			) {
-				return;
+		const el = dialogEl;
+		if (!el) return;
+		if (visible) {
+			if (!el.open) {
+				previouslyFocused =
+					document.activeElement instanceof HTMLElement
+						? document.activeElement
+						: null;
+				if (typeof el.showModal === "function") {
+					el.showModal();
+				} else {
+					el.setAttribute("open", "");
+				}
 			}
-			if (e.key === "Escape") {
-				e.preventDefault();
-				onClose?.();
+		} else if (el.open) {
+			if (typeof el.close === "function") {
+				el.close();
+			} else {
+				el.removeAttribute("open");
 			}
+			previouslyFocused?.focus();
+			previouslyFocused = null;
 		}
-		document.addEventListener("keydown", onKeyDown);
-		return () => document.removeEventListener("keydown", onKeyDown);
 	});
+
+	function handleDialogCancel(e: Event) {
+		e.preventDefault();
+		if (uiState.confirmDialog) return;
+		onClose?.();
+	}
+
+	function handleBackdropClick(e: MouseEvent) {
+		if (e.target === dialogEl && !uiState.confirmDialog) {
+			onClose?.();
+		}
+	}
+
+	function handleDialogKeydown(e: KeyboardEvent) {
+		if (e.defaultPrevented || uiState.confirmDialog) return;
+		if (e.key === "Escape") {
+			e.preventDefault();
+			e.stopPropagation();
+			onClose?.();
+		}
+	}
 
 	function statusColor(status: string): string {
 		switch (status) {
@@ -604,19 +634,20 @@
 </script>
 
 {#if visible}
-	<!-- Backdrop -->
+	<!-- Native top-layer slide-over dialog -->
 	<!-- svelte-ignore a11y_click_events_have_key_events -->
-	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<div class="fixed inset-0 z-[150] bg-black/40" onclick={onClose}></div>
-
-	<!-- Slide-over -->
-	<div
-		role="dialog"
+	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+	<dialog
+		bind:this={dialogEl}
 		aria-modal="true"
 		aria-label="Source Control"
-		class="fixed top-0 right-0 z-[151] h-dvh w-full max-w-[640px] flex flex-col bg-bg-alt border-l border-border shadow-[0_0_24px_rgba(var(--shadow-rgb),0.4)]"
+		oncancel={handleDialogCancel}
+		onkeydown={handleDialogKeydown}
+		onclick={handleBackdropClick}
+		class="glass-dialog fixed inset-y-0 right-0 left-auto m-0 h-dvh max-h-none w-full max-w-[640px] overflow-hidden rounded-none border-y-0 border-r-0 p-0"
 		data-testid="vcs-panel"
 	>
+		<div class="flex h-full w-full flex-col">
 		<!-- Header -->
 		<div
 			class="flex items-center gap-2 px-4 py-2.5 border-b border-border-subtle shrink-0 min-h-[44px]"
@@ -777,7 +808,7 @@
 			<!-- File List Section -->
 			{#if loading && files.length === 0}
 				<div class="flex items-center justify-center py-10 text-text-dimmer text-sm">
-					<BlockGrid cols={5} mode="fast" blockSize={1.5} gap={0.5} class="shrink-0" />
+					<Icon name="loader-circle" size={16} class="shrink-0 icon-spin-inline text-accent" />
 					<span class="ml-2">Loading…</span>
 				</div>
 			{:else if activeFiles.length === 0}
@@ -907,7 +938,7 @@
 								<div class="px-1 pb-2 pt-1">
 									{#if diffLoading && !fileDiff}
 										<div class="flex items-center justify-center py-4 text-text-dimmer text-xs">
-											<BlockGrid cols={5} mode="fast" blockSize={1.5} gap={0.5} class="shrink-0" />
+											<Icon name="loader-circle" size={14} class="shrink-0 icon-spin-inline text-accent" />
 											<span class="ml-2">Loading diff…</span>
 										</div>
 									{:else if fileDiff}
@@ -941,7 +972,7 @@
 				{#if showDiff}
 					{#if diffLoading}
 						<div class="flex items-center justify-center py-6 text-text-dimmer text-sm">
-							<BlockGrid cols={5} mode="fast" blockSize={1.5} gap={0.5} class="shrink-0" />
+							<Icon name="loader-circle" size={16} class="shrink-0 icon-spin-inline text-accent" />
 							<span class="ml-2">Loading diff…</span>
 						</div>
 					{:else if activeDiffs.length === 0}
@@ -1091,5 +1122,6 @@
 				</div>
 			</details>
 		</div>
-	</div>
+		</div>
+	</dialog>
 {/if}

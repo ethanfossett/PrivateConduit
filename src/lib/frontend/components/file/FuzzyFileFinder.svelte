@@ -21,7 +21,6 @@
 		type FuzzyFileMatch,
 		fuzzyMatchFiles,
 	} from "../../utils/fuzzy-file-search.js";
-	import BlockGrid from "../shared/BlockGrid.svelte";
 	import Icon from "../shared/Icon.svelte";
 
 	let {
@@ -208,7 +207,7 @@
 		oncancel={handleDialogCancel}
 		onkeydown={handleKeydown}
 		onclick={handleBackdropClick}
-		class="fixed mx-auto mt-[8dvh] md:mt-[12dvh] mb-auto w-[calc(100%-1.5rem)] max-w-xl max-h-[80dvh] overflow-hidden rounded-xl border border-border bg-bg-alt p-0 text-text shadow-[0_12px_40px_rgba(var(--shadow-rgb),0.45)] backdrop:bg-[rgba(var(--overlay-rgb),0.55)] backdrop:backdrop-blur-[2px]"
+		class="glass-dialog fixed mx-auto mt-[8dvh] md:mt-[12dvh] mb-auto w-[calc(100%-1.5rem)] max-w-xl max-h-[80dvh] overflow-hidden rounded-2xl p-0"
 	>
 		<div
 			class="w-full max-h-[80dvh] flex flex-col overflow-hidden"
@@ -260,7 +259,7 @@
 			>
 				{#if fileTreeState.loading && !fileTreeState.loaded}
 					<div class="flex items-center justify-center py-8 text-text-dimmer text-sm">
-						<BlockGrid cols={5} mode="fast" blockSize={1.5} gap={0.5} class="shrink-0" />
+						<Icon name="loader-circle" size={16} class="shrink-0 icon-spin-inline text-accent" />
 						<span class="ml-2">Loading file index…</span>
 					</div>
 				{:else if results.length === 0}

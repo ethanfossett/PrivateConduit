@@ -22,6 +22,7 @@
 	import StepPwa from "../components/setup/StepPwa.svelte";
 	import StepPush from "../components/setup/StepPush.svelte";
 	import StepDone from "../components/setup/StepDone.svelte";
+	import BrandMark from "../components/shared/BrandMark.svelte";
 
 	// ─── Props ──────────────────────────────────────────────────────────────
 	let {
@@ -276,20 +277,24 @@
 
 {#if loading}
 	<div
-		class="flex items-center justify-center min-h-dvh bg-bg text-text font-sans"
+		class="glass-canvas flex flex-col items-center justify-center gap-3 min-h-dvh text-text font-sans pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)]"
 	>
+		<BrandMark size={36} animated />
 		<div class="text-text-muted text-sm">Loading setup...</div>
 	</div>
 {:else}
 	<div
-		class="min-h-dvh bg-bg text-text font-sans flex justify-center pt-[env(safe-area-inset-top,0)] px-5 pb-10"
+		class="glass-canvas min-h-dvh text-text font-sans flex items-start sm:items-center justify-center pt-[calc(env(safe-area-inset-top,0px)+1.5rem)] pb-[calc(env(safe-area-inset-bottom,0px)+2rem)] pl-[calc(env(safe-area-inset-left,0px)+1.25rem)] pr-[calc(env(safe-area-inset-right,0px)+1.25rem)] overflow-y-auto"
 	>
-		<div class="max-w-[480px] w-full pt-10">
+		<div class="glass-modal max-w-[500px] w-full rounded-2xl p-6 sm:p-7">
 			<!-- Header -->
-			<h1 class="text-text text-2xl font-semibold text-center mb-1">
-				Conduit
-			</h1>
-			<p class="text-center text-text-muted text-base mb-7">
+			<div class="flex flex-col items-center gap-2.5 mb-2">
+				<BrandMark size={36} />
+				<h1 class="text-text text-2xl font-semibold font-brand tracking-[-0.015em] text-center">
+					Private Conduit
+				</h1>
+			</div>
+			<p class="text-center text-text-muted text-sm mb-7">
 				Setup your device for the best experience
 			</p>
 

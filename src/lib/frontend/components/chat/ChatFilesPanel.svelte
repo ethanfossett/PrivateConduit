@@ -236,9 +236,13 @@
 	}
 </script>
 
+<!-- svelte-ignore a11y_click_events_have_key_events -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <dialog bind:this={dialog} oncancel={(event) => { event.preventDefault(); if (!working) onClose(); }}
+	onclick={(event) => { if (event.target === dialog && !working) onClose(); }}
 	aria-labelledby="chat-files-title"
-	class="fixed m-auto max-h-[90dvh] w-[calc(100%-1rem)] max-w-3xl overflow-auto rounded-xl border border-border bg-bg-surface p-4 text-text backdrop:bg-black/50">
+	class="glass-dialog fixed m-auto max-h-[90dvh] w-[calc(100%-1rem)] max-w-3xl overflow-hidden rounded-2xl p-0">
+	<div class="max-h-[90dvh] overflow-auto p-4">
 	<header class="mb-4 flex items-center justify-between gap-4">
 		<h2 id="chat-files-title" class="break-words text-lg font-semibold">{view ? view.name : "Files"}</h2>
 		<button type="button" class="shrink-0 rounded border border-border px-3 py-2 text-sm" disabled={working} onclick={onClose}>Close</button>
@@ -297,12 +301,12 @@
 					<p class="text-text-muted">Used in {uses.map((chat) => chat.title).join(", ")}.</p>
 				{/if}
 				{#if confirmDelete}
-					<p>Delete the original and its searchable text from Conduit?</p>
+					<p>Delete the original and its searchable text from Private Conduit?</p>
 					<label class="flex items-start gap-2">
 						<input type="checkbox" bind:checked={removeExcerpts} disabled={working} />
 						<span>Remove attached excerpts and citations from conversations</span>
 					</label>
-					<p class="text-xs text-text-muted">Earlier messages may still quote the PDF. With excerpts removed, Conduit leaves those earlier messages out of future model requests.</p>
+					<p class="text-xs text-text-muted">Earlier messages may still quote the PDF. With excerpts removed, Private Conduit leaves those earlier messages out of future model requests.</p>
 					<button type="button" class="me-3 text-error underline" disabled={working} onclick={remove}>Confirm file deletion</button>
 					<button type="button" class="underline" onclick={() => (confirmDelete = false)}>Cancel</button>
 				{:else}
@@ -318,7 +322,7 @@
 					const file = event.dataTransfer?.files[0];
 					if (file) uploadPdf(file);
 				}}>
-				<label class="inline-flex cursor-pointer rounded bg-accent px-4 py-2 text-sm text-bg">
+				<label class="inline-flex min-h-[44px] items-center cursor-pointer rounded-xl bg-accent px-4 py-2 text-sm font-medium text-accent-fg hover:bg-accent-hover transition-colors">
 					Upload PDF <input type="file" accept="application/pdf,.pdf" class="sr-only" onchange={picked} disabled={working} />
 				</label>
 				<span class="hidden text-sm text-text-muted sm:inline">or drop a PDF here</span>
@@ -352,4 +356,5 @@
 			{:else if !working}<p class="text-sm text-text-muted">No files found.</p>{/if}
 		{/if}
 	{/if}
+	</div>
 </dialog>

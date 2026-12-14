@@ -451,7 +451,7 @@
 	data-uuid={message.uuid}
 	role="article"
 >
-	<div class="bg-bg-surface rounded-[10px] py-4 px-5 relative glow-brand-b transition-colors duration-150 {containerCopyClass}">
+	<div class="bg-bg-surface border border-border-subtle border-l-2 border-l-brand-b/60 rounded-xl py-4 px-5 relative transition-colors duration-150 {containerCopyClass}">
 		<!-- Action buttons — always visible on touch/mobile, hover-revealed on desktop -->
 		{#if message.finalized}
 			<div
@@ -460,7 +460,7 @@
 			>
 				<button
 					type="button"
-					class="flex items-center justify-center w-7 h-7 max-md:w-9 max-md:h-9 rounded-md border cursor-pointer transition-colors duration-150 backdrop-blur-sm {copyState === 'done' ? 'border-success/30 bg-success/10 text-success' : 'border-border-subtle/50 bg-bg-surface/80 text-text-muted hover:text-text-secondary'}"
+					class="flex items-center justify-center w-7 h-7 max-md:w-9 max-md:h-9 rounded-md border cursor-pointer transition-colors duration-150 {copyState === 'done' ? 'border-success/35 bg-success/10 text-success' : 'border-border-subtle bg-bg-surface text-text-muted hover:text-text hover:border-border'}"
 					title={copyState === "done" ? "Copied!" : "Copy message"}
 					aria-label="Copy message"
 					data-testid="assistant-copy-btn"
@@ -474,7 +474,7 @@
 				</button>
 				<button
 					type="button"
-					class="flex items-center justify-center w-7 h-7 max-md:w-9 max-md:h-9 rounded-md border border-border-subtle/50 bg-bg-surface/80 text-text-muted hover:text-text-secondary cursor-pointer transition-colors duration-150 backdrop-blur-sm"
+					class="flex items-center justify-center w-7 h-7 max-md:w-9 max-md:h-9 rounded-md border border-border-subtle bg-bg-surface text-text-muted hover:text-text hover:border-border cursor-pointer transition-colors duration-150"
 					title="Continue in Chat"
 					aria-label="Continue in Chat"
 					data-testid="assistant-handoff-chat-btn"
@@ -485,7 +485,7 @@
 				{#if message.messageId}
 					<button
 						type="button"
-						class="flex items-center justify-center w-7 h-7 max-md:w-9 max-md:h-9 rounded-md border border-border-subtle/50 bg-bg-surface/80 text-text-muted hover:text-text-secondary cursor-pointer transition-colors duration-150 backdrop-blur-sm"
+						class="flex items-center justify-center w-7 h-7 max-md:w-9 max-md:h-9 rounded-md border border-border-subtle bg-bg-surface text-text-muted hover:text-text hover:border-border cursor-pointer transition-colors duration-150"
 						title="Fork from here"
 						aria-label="Fork from here"
 						onclick={handleFork}
@@ -519,7 +519,7 @@
 
 <SecretReviewModal
 	open={handoffSecretReview !== null}
-	providerLabel="PrivateConduit Chat"
+	providerLabel="Private Conduit · Chat"
 	localityLabel="Code → Chat Handoff"
 	matches={handoffSecretReview?.matches ?? []}
 	onRedactAndSend={() => resolveHandoffSecretReview("redact")}

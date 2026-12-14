@@ -45,7 +45,7 @@
 		</div>
 		<div class="flex gap-2 mt-5">
 			<button
-				class="w-full inline-flex items-center justify-center gap-2 bg-accent text-bg px-6 py-3 rounded-xl font-semibold text-sm border-none cursor-pointer font-sans hover:opacity-90 transition-opacity"
+				class="w-full min-h-[44px] inline-flex items-center justify-center gap-2 bg-accent text-accent-fg px-6 py-3 rounded-xl font-semibold text-sm border-none cursor-pointer font-sans hover:bg-accent-hover transition-colors disabled:opacity-40 disabled:cursor-default"
 				onclick={onnextstep}
 			>
 				Finish anyway
@@ -79,7 +79,7 @@
 	{#if pushStatus === "warn"}
 		<div class="flex gap-2 mt-5">
 			<button
-				class="w-full inline-flex items-center justify-center gap-2 bg-accent text-bg px-6 py-3 rounded-xl font-semibold text-sm border-none cursor-pointer font-sans hover:opacity-90 transition-opacity"
+				class="w-full min-h-[44px] inline-flex items-center justify-center gap-2 bg-accent text-accent-fg px-6 py-3 rounded-xl font-semibold text-sm border-none cursor-pointer font-sans hover:bg-accent-hover transition-colors disabled:opacity-40 disabled:cursor-default"
 				onclick={onnextstep}
 			>
 				Finish anyway

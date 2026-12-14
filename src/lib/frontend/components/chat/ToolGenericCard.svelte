@@ -9,7 +9,6 @@
 	import type { ToolMessage } from "../../types.js";
 	import { TOOL_CONTENT_LOAD_TIMEOUT_MS } from "../../ui-constants.js";
 	import { extractToolSummary } from "../../utils/group-tools.js";
-	import BlockGrid from "../shared/BlockGrid.svelte";
 	import Icon from "../shared/Icon.svelte";
 	import DiffView from "./DiffView.svelte";
 
@@ -81,9 +80,18 @@
 
 	const statusIconClass = $derived.by(() => {
 		if (message.status === "running" || message.status === "pending")
-			return "text-text-muted";
+			return "text-accent";
 		if (message.status === "error") return "text-error";
+		if (message.status === "completed") return "text-success";
 		return "text-text-dimmer";
+	});
+
+	const leftHairlineClass = $derived.by(() => {
+		if (message.status === "error") return "border-l-2 border-l-error";
+		if (message.status === "running" || message.status === "pending")
+			return "border-l-2 border-l-warning";
+		if (message.status === "completed") return "border-l-2 border-l-success/75";
+		return "";
 	});
 
 	const subtitleText = $derived.by(() => {
@@ -183,16 +191,16 @@
 </script>
 
 <div
-	class="{message.status === 'completed' ? '' : 'bg-bg-surface'} {groupRadius} relative overflow-hidden {message.status === 'error' ? 'glow-tool-error' : message.status === 'completed' ? 'glow-brand-b' : message.status === 'running' ? 'glow-tool-running' : ''}"
+	class="bg-bg-surface border border-border-subtle {leftHairlineClass} {groupRadius} relative overflow-hidden"
 >
 	{#if message.status === 'running'}
 		<div
 			class="absolute inset-0 pointer-events-none"
-			style="background: linear-gradient(90deg, transparent 0%, rgba(234,179,8,0.04) 50%, transparent 100%); animation: tool-shimmer-slide 2s ease-in-out infinite;"
+			style="background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--color-warning) 5%, transparent) 50%, transparent 100%); animation: tool-shimmer-slide 2s ease-in-out infinite;"
 		></div>
 	{/if}
 
-	<div class="flex items-center hover:bg-bg-surface transition-colors duration-150">
+	<div class="flex items-center hover:bg-bg-alt/50 transition-colors duration-150">
 		<button
 			type="button"
 			class="tool-header flex items-center gap-2.5 flex-1 min-w-0 py-2 px-3 cursor-pointer select-none text-xs text-text-dimmer bg-transparent border-none text-left"
@@ -206,7 +214,9 @@
 			</span>
 
 			{#if message.status === 'running'}
-				<BlockGrid cols={5} mode="fast" blockSize={1.5} gap={0.5} class="shrink-0 self-center" />
+				<span class="tool-status-icon shrink-0 text-accent [&_.lucide]:w-3.5 [&_.lucide]:h-3.5">
+					<Icon name="loader-circle" size={14} class="icon-spin-inline" />
+				</span>
 			{:else}
 				<span class="tool-status-icon shrink-0 [&_.lucide]:w-3.5 [&_.lucide]:h-3.5 {statusIconClass}">
 					<Icon name={statusIconName} size={14} />

@@ -31,7 +31,7 @@
 	class="max-h-[30dvh] space-y-3 overflow-auto border-b border-border bg-bg-surface px-4 py-3 text-xs"
 >
 	<p class="text-text-muted">
-		Conduit recalls relevant messages in this chat. Pin a message to carry it forward, or exclude it from future replies. Excluding a prompt also omits its immediate reply.
+		Private Conduit recalls relevant messages in this chat. Pin a message to carry it forward, or exclude it from future replies. Excluding a prompt also omits its immediate reply.
 	</p>
 	<button
 		type="button"

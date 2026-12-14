@@ -208,7 +208,7 @@
 		oncancel={handleCancel}
 		onkeydown={handleKeydown}
 		onclick={handleDialogClick}
-		class="fixed m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-lg overflow-hidden rounded-xl border border-border bg-bg-alt p-0 text-text shadow-[0_8px_32px_rgba(var(--shadow-rgb),0.4)] backdrop:bg-[rgba(var(--overlay-rgb),0.5)] backdrop:backdrop-blur-[2px]"
+		class="glass-dialog fixed m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-lg overflow-hidden rounded-2xl p-0"
 	>
 		<div class="modal-dialog flex max-h-[90dvh] flex-col overflow-y-auto p-5">
 			<div class="flex items-center gap-2 mb-1">
@@ -254,7 +254,7 @@
 					</button>
 					<button
 						type="button"
-						class="bg-accent border-none text-bg rounded-lg py-1.5 px-4 max-md:min-h-[44px] text-sm font-medium cursor-pointer hover:bg-accent-hover disabled:opacity-40 disabled:cursor-default"
+						class="bg-accent border-none text-accent-fg rounded-lg py-1.5 px-4 max-md:min-h-[44px] text-sm font-medium cursor-pointer hover:bg-accent-hover transition-colors disabled:opacity-40 disabled:cursor-default"
 						onclick={() => void save()}
 						disabled={!hasSession || !dirty}
 					>

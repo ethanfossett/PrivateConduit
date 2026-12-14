@@ -76,7 +76,7 @@
     oncancel={handleDialogCancel}
     onkeydown={handleKeydown}
     onclick={handleDialogClick}
-    class="fixed m-auto max-h-[90dvh] w-[90%] max-w-80 overflow-hidden rounded-xl border border-border bg-bg-alt p-0 text-text shadow-[0_8px_32px_rgba(var(--shadow-rgb),0.4)] backdrop:bg-[rgba(var(--overlay-rgb),0.5)] backdrop:backdrop-blur-[2px]"
+    class="glass-dialog fixed m-auto max-h-[90dvh] w-[90%] max-w-80 overflow-hidden rounded-2xl p-0"
   >
     <div class="modal-dialog py-5 px-6 max-h-[90dvh] overflow-y-auto">
       <p id="confirm-modal-message" class="text-sm text-text leading-normal mb-4">
@@ -92,7 +92,7 @@
         </button>
         <button
           type="button"
-          class="min-h-[44px] sm:min-h-[36px] bg-accent border-none text-bg rounded-lg py-1.5 px-4 text-base font-medium cursor-pointer hover:bg-accent-hover"
+          class="min-h-[44px] sm:min-h-[36px] bg-accent border-none text-accent-fg rounded-lg py-1.5 px-4 text-base font-medium cursor-pointer hover:bg-accent-hover transition-colors"
           onclick={handleAction}
         >
           {uiState.confirmDialog.actionLabel}

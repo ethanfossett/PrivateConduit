@@ -44,7 +44,7 @@
 
 {#if open}
 	<div
-		class="fixed inset-0 z-40 bg-black/50 backdrop-blur-[2px] md:hidden"
+		class="fixed inset-0 z-40 bg-[var(--glass-scrim)] md:hidden"
 		onclick={onClose}
 		role="presentation"
 	></div>
@@ -52,8 +52,9 @@
 
 <aside
 	aria-label="Conversations sidebar"
-	class="flex flex-col gap-3 overflow-y-auto border-r border-border-subtle bg-bg-surface p-3 md:static md:flex md:w-64 md:shrink-0 lg:w-72 max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-50 max-md:w-[min(85vw,320px)] max-md:pt-[calc(env(safe-area-inset-top,0px)+12px)] max-md:pb-[calc(env(safe-area-inset-bottom,0px)+12px)] max-md:pl-[calc(env(safe-area-inset-left,0px)+12px)]"
+	class="flex flex-col gap-3 overflow-y-auto border-r border-border-subtle bg-sidebar-bg p-3 md:static md:flex md:w-64 md:shrink-0 lg:w-72 max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-50 max-md:w-[min(85vw,320px)] max-md:pt-[calc(env(safe-area-inset-top,0px)+12px)] max-md:pb-[calc(env(safe-area-inset-bottom,0px)+12px)] max-md:pl-[calc(env(safe-area-inset-left,0px)+12px)]"
 	class:max-md:hidden={!open}
+	class:glass-bar={open}
 >
 	<div class="flex items-center justify-between md:hidden">
 		<span class="text-sm font-semibold text-text">Conversations</span>
@@ -70,7 +71,7 @@
 	<div class="flex flex-wrap gap-2 text-sm">
 		<button
 			type="button"
-			class="min-h-[40px] flex-1 rounded-xl bg-accent px-3 py-2 font-medium text-bg transition-opacity hover:opacity-90 disabled:opacity-50"
+			class="min-h-[44px] md:min-h-[40px] flex-1 rounded-xl bg-accent px-3 py-2 font-medium text-accent-fg transition-colors hover:bg-accent-hover disabled:opacity-50"
 			disabled={busy}
 			onclick={() => {
 				onClose();
@@ -81,7 +82,7 @@
 		</button>
 		<button
 			type="button"
-			class="min-h-[40px] rounded-xl border border-border bg-bg px-3 py-2 text-text-secondary transition-colors hover:bg-bg-alt hover:text-text disabled:opacity-50"
+			class="min-h-[44px] md:min-h-[40px] rounded-xl border border-border bg-bg-surface/80 px-3 py-2 text-text-secondary transition-colors hover:bg-bg-alt hover:text-text disabled:opacity-50"
 			disabled={busy}
 			onclick={() => {
 				onClose();
@@ -139,10 +140,9 @@
 			<li>
 				<button
 					type="button"
-					class="flex min-h-[40px] md:min-h-[34px] w-full items-center truncate rounded-lg px-2.5 py-1.5 text-left text-sm text-text-secondary transition-colors hover:bg-bg-alt hover:text-text"
-					class:bg-bg-alt={activeId === summary.id}
-					class:text-text={activeId === summary.id}
-					class:font-medium={activeId === summary.id}
+					class="flex min-h-[40px] md:min-h-[34px] w-full items-center truncate rounded-lg border px-2.5 py-1.5 text-left text-sm transition-colors {activeId === summary.id
+						? 'bg-accent/12 border-accent/25 text-text font-medium'
+						: 'border-transparent text-text-secondary hover:bg-sidebar-hover hover:text-text'}"
 					disabled={busy}
 					onclick={() => {
 						onClose();

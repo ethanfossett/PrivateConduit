@@ -45,7 +45,7 @@
 		<div class="text-sm leading-relaxed">
 			Download the certificate.<br />
 			<a
-				class="inline-flex items-center justify-center gap-2 bg-accent text-bg no-underline px-6 py-3 rounded-xl font-semibold text-sm mt-2 hover:opacity-90 transition-opacity"
+				class="inline-flex min-h-[44px] items-center justify-center gap-2 bg-accent text-accent-fg no-underline px-6 py-3 rounded-xl font-semibold text-sm mt-2 hover:bg-accent-hover transition-colors"
 				href="/ca/download">Download Certificate</a
 			>
 		</div>
@@ -110,14 +110,14 @@
 	<div class="flex gap-2 mt-5">
 		{#if certStatus === "warn"}
 			<button
-				class="flex-1 inline-flex items-center justify-center gap-2 bg-transparent text-text px-6 py-3 rounded-xl font-semibold text-sm cursor-pointer font-sans border-[1.5px] border-border hover:border-text-muted transition-colors"
+				class="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 bg-transparent text-text px-6 py-3 rounded-xl font-semibold text-sm cursor-pointer font-sans border-[1.5px] border-border hover:border-text-muted transition-colors"
 				onclick={onretryhttps}
 			>
 				Retry
 			</button>
 		{/if}
 		<button
-			class="flex-1 inline-flex items-center justify-center gap-2 bg-accent text-bg px-6 py-3 rounded-xl font-semibold text-sm border-none cursor-pointer font-sans hover:opacity-90 transition-opacity disabled:opacity-40 disabled:cursor-default"
+			class="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 bg-accent text-accent-fg px-6 py-3 rounded-xl font-semibold text-sm border-none cursor-pointer font-sans hover:bg-accent-hover transition-colors disabled:opacity-40 disabled:cursor-default"
 			onclick={onnextstep}
 			disabled={certStatus !== "ok"}
 		>

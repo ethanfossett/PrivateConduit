@@ -266,9 +266,9 @@
 	function lineClass(type: DiffOp["type"]): string {
 		switch (type) {
 			case "add":
-				return "diff-line diff-add group flex min-h-[20px] whitespace-pre bg-success/[0.08]";
+				return "diff-line diff-add group flex min-h-[20px] whitespace-pre bg-success/[0.09]";
 			case "remove":
-				return "diff-line diff-remove group flex min-h-[20px] whitespace-pre bg-error/[0.08]";
+				return "diff-line diff-remove group flex min-h-[20px] whitespace-pre bg-error/[0.09]";
 			default:
 				return "diff-line diff-equal group flex min-h-[20px] whitespace-pre";
 		}
@@ -436,11 +436,11 @@
 	{/if}
 {/snippet}
 
-<div class="diff-container">
+<div class="diff-container rounded-xl border border-border bg-code-bg overflow-hidden">
 	<!-- Header / Toolbar -->
 	{#if filename || !compact}
 		<div
-			class="diff-header flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 bg-code-bg border border-border-subtle border-b-0 rounded-t-lg"
+			class="diff-header flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-bg-surface border-b border-border-subtle"
 		>
 			<div class="flex items-center gap-2 min-w-0 flex-1">
 				{#if filename}
@@ -510,7 +510,7 @@
 	{:else}
 		<!-- Compact stats bar when no filename -->
 		<div
-			class="diff-stats flex items-center justify-between gap-2 px-2.5 py-1 text-xs bg-code-bg border border-border-subtle border-b-0 rounded-t-lg"
+			class="diff-stats flex items-center justify-between gap-2 px-3 py-1 text-xs bg-bg-surface border-b border-border-subtle"
 		>
 			<div class="flex items-center gap-2">
 				{#if stats.additions > 0}
@@ -538,7 +538,7 @@
 
 	{#if truncatedReason}
 		<div
-			class="px-3 py-1.5 text-xs text-amber-300 bg-amber-500/10 border-x border-border-subtle"
+			class="px-3 py-1.5 text-xs text-warning bg-warning-bg border-b border-border-subtle"
 			data-testid="diff-truncated-banner"
 		>
 			{truncatedReason}
@@ -547,7 +547,7 @@
 
 	{#if patchNotice && ops.length === 0}
 		<div
-			class="px-3 py-3 text-xs font-mono text-text-muted bg-code-bg border border-border-subtle rounded-b-lg"
+			class="px-3 py-3 text-xs font-mono text-text-muted bg-code-bg"
 			data-testid="diff-notice"
 		>
 			{patchNotice}
@@ -555,7 +555,7 @@
 	{:else if effectiveViewMode === "unified"}
 		<!-- Unified view -->
 		<div
-			class="diff-viewer font-mono text-xs leading-normal overflow-x-auto bg-code-bg border border-border-subtle rounded-b-lg"
+			class="diff-viewer font-mono text-xs leading-normal overflow-x-auto bg-code-bg"
 		>
 			{#if isPatchMode && hunks.length > 0}
 				{#each hunks as hunk, hIdx (hIdx + ":" + hunk.header)}
@@ -577,7 +577,7 @@
 					{/each}
 				{/each}
 				{#if patchNotice}
-					<div class="px-3 py-1.5 text-[11px] text-amber-300 bg-amber-500/10 border-t border-border-subtle">
+					<div class="px-3 py-1.5 text-[11px] text-warning bg-warning-bg border-t border-border-subtle">
 						{patchNotice}
 					</div>
 				{/if}
@@ -604,7 +604,7 @@
 	{:else}
 		<!-- Split (side-by-side) view (desktop only) -->
 		<div
-			class="diff-split-view overflow-x-auto bg-code-bg border border-border-subtle rounded-b-lg"
+			class="diff-split-view overflow-x-auto bg-code-bg !border-0 !rounded-none"
 		>
 			<table class="diff-table w-full font-mono text-xs leading-normal border-collapse">
 				<tbody>

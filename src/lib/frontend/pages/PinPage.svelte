@@ -5,6 +5,7 @@
 <!-- svelte-ignore state_referenced_locally -->
 <script lang="ts">
 	import { onMount } from "svelte";
+	import BrandMark from "../components/shared/BrandMark.svelte";
 	import { replaceRoute } from "../stores/router.svelte.js";
 	import { restorePushSubscription } from "../stores/ws-notifications.js";
 
@@ -114,12 +115,17 @@
 	}
 </script>
 
-<div class="bg-bg min-h-dvh flex items-center justify-center p-5">
-	<div class="max-w-[320px] w-full text-center">
-		<h1 class="text-text text-2xl mb-2 font-semibold">
-			Conduit
-		</h1>
-		<div class="text-text-muted text-sm mb-8">Enter PIN to continue</div>
+<div
+	class="glass-canvas min-h-dvh flex items-center justify-center pt-[calc(env(safe-area-inset-top,0px)+1.25rem)] pb-[calc(env(safe-area-inset-bottom,0px)+1.25rem)] pl-[calc(env(safe-area-inset-left,0px)+1.25rem)] pr-[calc(env(safe-area-inset-right,0px)+1.25rem)] font-sans"
+>
+	<div class="glass-modal max-w-[360px] w-full rounded-2xl p-6 sm:p-7 text-center">
+		<div class="flex flex-col items-center gap-3 mb-2">
+			<BrandMark size={44} />
+			<h1 class="text-text text-2xl font-semibold font-brand tracking-[-0.015em]">
+				Private Conduit
+			</h1>
+		</div>
+		<div class="text-text-muted text-sm mb-7">Enter PIN to continue</div>
 		<input
 			bind:this={inputEl}
 			bind:value={pin}
@@ -128,10 +134,11 @@
 			placeholder="PIN (4-8 digits)"
 			autocomplete="off"
 			inputmode="numeric"
+			aria-label="PIN"
 			{disabled}
 			onkeydown={handleKeydown}
 			oninput={handleInput}
-			class="w-full bg-bg border border-border rounded-xl text-text text-2xl tracking-[12px] text-center py-3.5 outline-none font-sans focus:border-text-muted placeholder:tracking-normal placeholder:text-lg placeholder:text-text-dimmer"
+			class="w-full min-h-[48px] bg-bg-surface/80 border border-border rounded-xl text-text text-2xl tracking-[12px] text-center py-3 outline-none font-sans focus:border-accent placeholder:tracking-normal placeholder:text-[16px] placeholder:text-text-dimmer transition-colors"
 			style="-webkit-text-security: disc"
 		/>
 		<div class="mt-4 grid transition-all duration-200 ease-out" style="grid-template-rows: {showButton ? '1fr' : '0fr'}; opacity: {showButton ? 1 : 0}">
@@ -140,13 +147,13 @@
 					type="button"
 					{disabled}
 					onclick={submitPin}
-					class="w-full bg-accent text-bg px-6 py-3 rounded-xl font-semibold text-sm border-none cursor-pointer font-sans hover:opacity-90 transition-opacity disabled:opacity-40 disabled:cursor-default"
+					class="w-full min-h-[44px] bg-accent text-accent-fg px-6 py-3 rounded-xl font-semibold text-sm border-none cursor-pointer font-sans hover:bg-accent-hover transition-colors disabled:opacity-40 disabled:cursor-default"
 				>
 					Continue
 				</button>
 			</div>
 		</div>
-		<div class="text-error text-base mt-3 min-h-[1.3em]">
+		<div class="text-error text-sm mt-3 min-h-[1.3em]" role="alert">
 			{error}
 		</div>
 	</div>

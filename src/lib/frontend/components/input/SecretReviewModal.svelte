@@ -90,7 +90,7 @@
 		oncancel={handleCancel}
 		onkeydown={handleKeydown}
 		onclick={handleDialogClick}
-		class="fixed m-auto max-h-[90dvh] w-[calc(100%-1.5rem)] max-w-lg overflow-hidden rounded-xl border border-border bg-bg-alt p-0 text-text shadow-[0_8px_32px_rgba(var(--shadow-rgb),0.45)] backdrop:bg-[rgba(var(--overlay-rgb),0.55)] backdrop:backdrop-blur-[2px]"
+		class="glass-dialog fixed m-auto max-h-[90dvh] w-[calc(100%-1.5rem)] max-w-lg overflow-hidden rounded-2xl p-0"
 	>
 		<div class="modal-dialog flex max-h-[90dvh] flex-col p-5">
 			<div class="flex items-start gap-2.5 mb-2">
@@ -120,7 +120,7 @@
 						class="text-xs text-text-muted leading-normal mt-1"
 					>
 						<span class="font-medium text-text">{providerLabel}</span> runs in the
-						cloud. Conduit paused this send after spotting {matches.length === 1
+						cloud. Private Conduit paused this send after spotting {matches.length === 1
 							? "1 item that looks like a secret"
 							: `${matches.length} items that look like secrets`}. Mask them before
 						sending, or cancel to edit.
@@ -174,7 +174,7 @@
 				<button
 					type="button"
 					data-testid="secret-redact-send"
-					class="min-h-[44px] bg-accent border-none text-bg rounded-lg py-2 px-4 text-sm font-medium cursor-pointer hover:bg-accent-hover"
+					class="min-h-[44px] bg-accent border-none text-accent-fg rounded-lg py-2 px-4 text-sm font-medium cursor-pointer hover:bg-accent-hover transition-colors"
 					onclick={onRedactAndSend}
 				>
 					Mask secrets &amp; send (Recommended)

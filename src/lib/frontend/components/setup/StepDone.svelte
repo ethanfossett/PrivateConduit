@@ -17,9 +17,9 @@
 		the app.
 	</div>
 	<button
-		class="inline-flex items-center justify-center gap-2 bg-accent text-bg no-underline px-6 py-3 rounded-xl font-semibold text-sm border-none cursor-pointer font-sans hover:opacity-90 transition-opacity"
+		class="inline-flex min-h-[44px] items-center justify-center gap-2 bg-accent text-accent-fg no-underline px-6 py-3 rounded-xl font-semibold text-sm border-none cursor-pointer font-sans hover:bg-accent-hover transition-colors"
 		onclick={ongotodone}
 	>
-		Open Conduit
+		Open Private Conduit
 	</button>
 </div>

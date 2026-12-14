@@ -6,7 +6,6 @@
 	import type { ToolGroup } from "../../utils/group-tools.js";
 	import ToolGroupItem from "./ToolGroupItem.svelte";
 	import Icon from "../shared/Icon.svelte";
-	import BlockGrid from '../shared/BlockGrid.svelte';
 
 	let { group }: { group: ToolGroup } = $props();
 	let expanded = $state(false);
@@ -28,9 +27,18 @@
 
 	const statusIconClass = $derived.by(() => {
 		if (group.status === "running" || group.status === "pending")
-			return "text-text-muted";
+			return "text-accent";
 		if (group.status === "error") return "text-error";
+		if (group.status === "completed") return "text-success";
 		return "text-text-dimmer";
+	});
+
+	const leftHairlineClass = $derived.by(() => {
+		if (group.status === "error") return "border-l-2 border-l-error";
+		if (group.status === "running" || group.status === "pending")
+			return "border-l-2 border-l-warning";
+		if (group.status === "completed") return "border-l-2 border-l-success/75";
+		return "";
 	});
 
 	function handleToggle() {
@@ -39,13 +47,14 @@
 </script>
 
 <div class="max-w-[760px] mx-auto px-5 my-1.5">
-	<div class="{group.status === 'completed' ? '' : 'bg-bg-surface'} rounded-[10px] relative overflow-hidden {group.status === 'error' ? 'glow-tool-error' : group.status === 'completed' ? 'glow-brand-b' : group.status === 'running' ? 'glow-tool-running' : ''}">
+	<div class="bg-bg-surface border border-border-subtle {leftHairlineClass} rounded-xl relative overflow-hidden">
 		{#if group.status === 'running'}
-			<div class="absolute inset-0 pointer-events-none rounded-[10px]" style="background: linear-gradient(90deg, transparent 0%, rgba(234,179,8,0.04) 50%, transparent 100%); animation: tool-shimmer-slide 2s ease-in-out infinite;"></div>
+			<div class="absolute inset-0 pointer-events-none rounded-xl" style="background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--color-warning) 5%, transparent) 50%, transparent 100%); animation: tool-shimmer-slide 2s ease-in-out infinite;"></div>
 		{/if}
 		<!-- Header button -->
 		<button
-			class="flex items-center gap-2.5 w-full py-2 px-3 cursor-pointer select-none text-xs text-text-dimmer hover:bg-bg-surface transition-colors duration-150 border-none text-left"
+			type="button"
+			class="flex items-center gap-2.5 w-full py-2 px-3 cursor-pointer select-none text-xs text-text-dimmer hover:bg-bg-alt/50 transition-colors duration-150 bg-transparent border-none text-left"
 			onclick={handleToggle}
 		>
 			<span
@@ -56,7 +65,9 @@
 			</span>
 
 		{#if group.status === 'running'}
-			<BlockGrid cols={5} mode="fast" blockSize={1.5} gap={0.5} class="shrink-0 self-center" />
+			<span class="shrink-0 text-accent [&_.lucide]:w-3.5 [&_.lucide]:h-3.5">
+				<Icon name="loader-circle" size={14} class="icon-spin-inline" />
+			</span>
 		{:else}
 			<span class="shrink-0 [&_.lucide]:w-3.5 [&_.lucide]:h-3.5 {statusIconClass}">
 				<Icon name={statusIconName} size={14} />

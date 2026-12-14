@@ -1,5 +1,5 @@
 <!-- ─── Settings: Server Tab ──────────────────────────────────────────────── -->
-<!-- OpenCode & Conduit version identity and live configuration reload button. -->
+<!-- OpenCode & Private Conduit version identity and live configuration reload. -->
 
 <script lang="ts">
 	import {
@@ -21,7 +21,7 @@
 </script>
 
 <div class="space-y-3 font-brand">
-	<div class="bg-bg-surface border border-border rounded-[10px] px-5 py-4 space-y-1.5">
+	<div class="bg-bg-surface border border-border rounded-xl px-4 py-3.5 space-y-1.5">
 		<div class="flex items-center justify-between gap-2">
 			<span class="text-sm text-text-secondary">OpenCode server</span>
 			<span class="text-sm text-text font-mono" data-testid="server-version">
@@ -37,8 +37,8 @@
 				<div class="text-xs text-text-muted truncate font-mono">{url}</div>
 			{/each}
 		{/if}
-		<div class="flex items-center justify-between gap-2 pt-1 border-t border-border-subtle">
-			<span class="text-sm text-text-secondary">Conduit</span>
+		<div class="flex items-center justify-between gap-2 pt-1.5 border-t border-border-subtle">
+			<span class="text-sm text-text-secondary">Private Conduit</span>
 			<span class="text-sm text-text font-mono" data-testid="conduit-version">
 				{versionState.current ? `v${versionState.current}` : "unknown"}
 			</span>
@@ -47,7 +47,7 @@
 
 	<button
 		type="button"
-		class="flex items-center gap-2 w-full min-h-[44px] px-3 text-sm rounded-lg border border-border text-text hover:bg-white/[0.05] cursor-pointer bg-transparent"
+		class="flex items-center gap-2 w-full min-h-[44px] px-3.5 text-sm rounded-xl border border-border text-text hover:bg-[rgba(var(--overlay-rgb),0.06)] transition-colors cursor-pointer bg-transparent"
 		data-testid="reload-config-btn"
 		onclick={handleReloadConfig}
 	>

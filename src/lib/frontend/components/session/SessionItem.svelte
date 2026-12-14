@@ -81,11 +81,11 @@
 	const indicator = $derived(getSessionIndicator(session.id, sessionState.currentId));
 
 	const itemClass = $derived(
-		"session-item group flex items-center gap-1 px-2.5 rounded-md cursor-pointer relative text-base transition-colors duration-100" +
+		"session-item group flex items-center gap-1 px-2.5 rounded-lg cursor-pointer relative text-base border transition-colors duration-100" +
 			(isRenaming ? " py-1.5" : "") +
 			(active
-				? " active bg-bg-surface text-text"
-				: " text-text-secondary hover:bg-sidebar-hover hover:text-text"),
+				? " active bg-accent/12 border-accent/25 text-text font-medium"
+				: " border-transparent text-text-secondary hover:bg-sidebar-hover hover:text-text"),
 	);
 
 	// ─── Handlers ───────────────────────────────────────────────────────────────
@@ -168,14 +168,13 @@
 
 <div
 	class={itemClass}
-	style={active ? "box-shadow: inset 3px 0 0 var(--color-brand-a), inset 3px 0 12px rgba(255,45,123,0.1);" : ""}
 	data-session-id={session.id}
 >
 	<!-- Selection circle (cleanup mode) -->
 	{#if cleanupMode}
 		<button
 			type="button"
-			class="shrink-0 w-6 h-6 border-none rounded p-0 bg-transparent cursor-pointer flex items-center justify-center transition-colors duration-100 {active ? (selected ? 'text-brand-a' : 'text-text-muted') : (selected ? 'text-accent' : 'text-text-dimmer')}"
+			class="shrink-0 w-6 h-6 border-none rounded p-0 bg-transparent cursor-pointer flex items-center justify-center transition-colors duration-100 {active ? (selected ? 'text-accent' : 'text-text-muted') : (selected ? 'text-accent' : 'text-text-dimmer')}"
 			onclick={handleSelectionToggle}
 		>
 			<Icon name={selected ? "circle-check" : "circle"} size={16} />
@@ -190,7 +189,7 @@
 			<span class="w-[7px] h-[7px] rounded-full shrink-0 border-[1.5px] border-brand-b bg-transparent"></span>
 		{:else if isProcessing}
 			<span
-				class="session-processing-dot w-[7px] h-[7px] rounded-full shrink-0 animate-pulse-dot {active ? 'bg-brand-a' : 'bg-accent'}"
+				class="session-processing-dot w-[7px] h-[7px] rounded-full shrink-0 animate-pulse-dot bg-accent"
 			></span>
 		{/if}
 
@@ -230,7 +229,7 @@
 				<span class="w-[7px] h-[7px] rounded-full shrink-0 border-[1.5px] border-brand-b bg-transparent"></span>
 			{:else if isProcessing}
 				<span
-					class="session-processing-dot w-[7px] h-[7px] rounded-full shrink-0 animate-pulse-dot {active ? 'bg-brand-a' : 'bg-accent'}"
+					class="session-processing-dot w-[7px] h-[7px] rounded-full shrink-0 animate-pulse-dot bg-accent"
 				></span>
 			{/if}
 

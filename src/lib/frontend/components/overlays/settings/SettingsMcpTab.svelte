@@ -31,7 +31,7 @@
 	</span>
 	<button
 		type="button"
-		class="flex items-center gap-1.5 px-2.5 min-h-[44px] md:min-h-[36px] text-xs rounded border border-border text-text-muted hover:text-text hover:border-text-muted transition-colors cursor-pointer font-brand"
+		class="flex items-center gap-1.5 px-2.5 min-h-[44px] md:min-h-[36px] text-xs rounded-lg border border-border text-text-muted hover:text-text hover:border-text-muted transition-colors cursor-pointer bg-transparent font-brand"
 		data-testid="mcp-refresh-btn"
 		onclick={() => requestMcp(wsSend)}
 	>
@@ -41,9 +41,9 @@
 </div>
 
 {#if mcpServers.length > 0}
-	<div id="mcp-server-list" class="space-y-1 font-brand">
+	<div id="mcp-server-list" class="space-y-2 font-brand">
 		{#each mcpServers as server (server.name)}
-			<div class="border border-border rounded-lg px-3 py-2.5" data-testid="mcp-server-row">
+			<div class="bg-bg-surface border border-border rounded-xl px-3.5 py-2.5" data-testid="mcp-server-row">
 				<div class="flex items-center gap-2 min-w-0">
 					<span class={"w-2 h-2 rounded-full shrink-0 " + mcpStatusColor(server)}></span>
 					<span class="font-medium text-text truncate">{server.name}</span>
@@ -60,7 +60,7 @@
 						{#if mcpCanConnect(server)}
 							<button
 								type="button"
-								class="px-3 min-h-[44px] md:min-h-[36px] text-xs rounded border border-border text-text hover:bg-white/[0.05] cursor-pointer bg-transparent"
+								class="px-3 min-h-[44px] md:min-h-[36px] text-xs rounded-lg border border-border text-text hover:bg-[rgba(var(--overlay-rgb),0.06)] transition-colors cursor-pointer bg-transparent"
 								data-testid="mcp-connect-btn"
 								onclick={() => handleMcpConnect(server.name)}
 							>Connect</button>
@@ -68,7 +68,7 @@
 						{#if mcpCanDisconnect(server)}
 							<button
 								type="button"
-								class="px-3 min-h-[44px] md:min-h-[36px] text-xs rounded border border-border text-text hover:bg-white/[0.05] cursor-pointer bg-transparent"
+								class="px-3 min-h-[44px] md:min-h-[36px] text-xs rounded-lg border border-border text-text hover:bg-[rgba(var(--overlay-rgb),0.06)] transition-colors cursor-pointer bg-transparent"
 								data-testid="mcp-disconnect-btn"
 								onclick={() => handleMcpDisconnect(server.name)}
 							>Disconnect</button>

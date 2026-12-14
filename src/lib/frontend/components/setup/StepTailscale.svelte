@@ -32,7 +32,7 @@
 		{totalSteps}
 		{currentIdx}
 		title="Connect via Tailscale"
-		description="Tailscale creates a private VPN so you can access Conduit from anywhere. It needs to be installed on both the server (the machine running Conduit) and this device."
+		description="Tailscale creates a private VPN so you can access Private Conduit from anywhere. It needs to be installed on both the server (the machine running Private Conduit) and this device."
 	/>
 
 	<!-- Instruction 1 -->
@@ -43,7 +43,7 @@
 			1
 		</div>
 		<div class="text-sm leading-relaxed">
-			<b>Server:</b> Install Tailscale on the machine running Conduit.
+			<b>Server:</b> Install Tailscale on the machine running Private Conduit.
 			<div class="text-xs text-text-muted mt-1">
 				If you are viewing this page, the server likely already has
 				Tailscale. You can verify by checking its 100.x.x.x IP.
@@ -64,7 +64,7 @@
 			{#if isIOS}
 				<div class="mt-2">
 					<a
-						class="inline-flex items-center justify-center gap-2 bg-accent text-bg no-underline px-6 py-3 rounded-xl font-semibold text-sm hover:opacity-90 transition-opacity"
+						class="inline-flex min-h-[44px] items-center justify-center gap-2 bg-accent text-accent-fg no-underline px-6 py-3 rounded-xl font-semibold text-sm hover:bg-accent-hover transition-colors"
 						href="https://apps.apple.com/app/tailscale/id1470499037"
 						target="_blank"
 						rel="noopener">App Store</a
@@ -73,7 +73,7 @@
 			{:else if isAndroid}
 				<div class="mt-2">
 					<a
-						class="inline-flex items-center justify-center gap-2 bg-accent text-bg no-underline px-6 py-3 rounded-xl font-semibold text-sm hover:opacity-90 transition-opacity"
+						class="inline-flex min-h-[44px] items-center justify-center gap-2 bg-accent text-accent-fg no-underline px-6 py-3 rounded-xl font-semibold text-sm hover:bg-accent-hover transition-colors"
 						href="https://play.google.com/store/apps/details?id=com.tailscale.ipn"
 						target="_blank"
 						rel="noopener">Google Play</a
@@ -82,7 +82,7 @@
 			{:else}
 				<div class="mt-2">
 					<a
-						class="inline-flex items-center justify-center gap-2 bg-accent text-bg no-underline px-6 py-3 rounded-xl font-semibold text-sm hover:opacity-90 transition-opacity"
+						class="inline-flex min-h-[44px] items-center justify-center gap-2 bg-accent text-accent-fg no-underline px-6 py-3 rounded-xl font-semibold text-sm hover:bg-accent-hover transition-colors"
 						href="https://tailscale.com/download"
 						target="_blank"
 						rel="noopener">Download Tailscale</a
@@ -115,7 +115,7 @@
 	<!-- Actions -->
 	<div class="flex gap-2 mt-5">
 		<button
-			class="flex-1 inline-flex items-center justify-center gap-2 bg-accent text-bg px-6 py-3 rounded-xl font-semibold text-sm border-none cursor-pointer font-sans hover:opacity-90 transition-opacity"
+			class="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 bg-accent text-accent-fg px-6 py-3 rounded-xl font-semibold text-sm border-none cursor-pointer font-sans hover:bg-accent-hover transition-colors"
 			onclick={onnextstep}
 		>
 			Next

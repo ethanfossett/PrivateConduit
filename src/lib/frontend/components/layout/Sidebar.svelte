@@ -5,7 +5,7 @@
 <script lang="ts">
 	import { onDestroy } from "svelte";
 	import Icon from "../shared/Icon.svelte";
-	import BlockGrid from "../shared/BlockGrid.svelte";
+	import BrandMark from "../shared/BrandMark.svelte";
 	import SessionList from "../session/SessionList.svelte";
 	import ProjectSwitcher from "../project/ProjectSwitcher.svelte";
 	import SidebarFilePanel from "../file/SidebarFilePanel.svelte";
@@ -128,7 +128,7 @@
 <!-- Sidebar overlay (mobile backdrop) -->
 <div
 	id="sidebar-overlay"
-	class="fixed inset-0 bg-[rgba(var(--overlay-rgb),0.45)] backdrop-blur-[2px] z-[350] transition-opacity duration-[250ms] ease-linear"
+	class="fixed inset-0 bg-[var(--glass-scrim)] z-[350] transition-opacity duration-[250ms] ease-linear"
 	class:hidden={!uiState.mobileSidebarOpen}
 	onclick={handleOverlayClick}
 	onkeydown={undefined}
@@ -139,8 +139,9 @@
 <div
 	bind:this={sidebarEl}
 	id="sidebar"
-	class="bg-bg-surface border-r border-border-subtle flex flex-col shrink-0 h-full overflow-hidden max-md:pt-[env(safe-area-inset-top,0px)] max-md:pl-[env(safe-area-inset-left,0px)]"
+	class="bg-sidebar-bg border-r border-border-subtle flex flex-col shrink-0 h-full overflow-hidden max-md:pt-[env(safe-area-inset-top,0px)] max-md:pl-[env(safe-area-inset-left,0px)]"
 	class:open={uiState.mobileSidebarOpen}
+	class:glass-bar={uiState.mobileSidebarOpen}
 	style={sidebarStyle}
 >
 	<!-- Sidebar header: logo + toggle -->
@@ -150,11 +151,11 @@
 	>
 		<a
 			href="/"
-			class="sidebar-logo flex items-center gap-2 no-underline"
+			class="sidebar-logo flex items-center gap-2 no-underline min-w-0"
 			onclick={handleLogoClick}
 		>
-			<span class="text-sm font-medium tracking-[0.14em] text-text font-brand">conduit</span>
-			<BlockGrid cols={10} mode="static" blockSize={2} gap={1} />
+			<BrandMark size={22} />
+			<span class="text-[15px] font-semibold tracking-[-0.015em] text-text font-brand truncate">Private Conduit</span>
 		</a>
 		<button
 			id="sidebar-toggle-btn"
@@ -185,7 +186,7 @@
 				disabled={sessionCreation.value.phase === "creating"}
 			>
 				{#if sessionCreation.value.phase === "creating"}
-					<BlockGrid cols={5} mode="fast" blockSize={1.5} gap={0.5} class="shrink-0" />
+					<Icon name="loader-circle" size={16} class="shrink-0 icon-spin-inline text-accent" />
 				{:else}
 					<Icon name="plus" size={16} class="shrink-0" />
 				{/if}
@@ -238,19 +239,16 @@
 		class="px-3.5 py-2.5 max-md:pb-[calc(env(safe-area-inset-bottom,0px)+12px)] border-t border-border-subtle shrink-0"
 	>
 		{#if versionState.latest}
-			<a
-				href="https://www.npmjs.com/package/conduit-code"
-				target="_blank"
-				rel="noopener noreferrer"
-			class="flex items-center gap-2 px-2 py-1.5 mb-1.5 rounded-md bg-brand-a/10 text-brand-a text-sm font-medium no-underline hover:bg-brand-a/15 transition-colors font-brand"
+			<div
+				class="flex items-center gap-2 px-2 py-1.5 mb-1.5 rounded-lg bg-accent/12 border border-accent/25 text-accent text-xs font-medium font-brand"
 			>
 				<Icon name="arrow-up-circle" size={13} />
 				<span>Update available: v{versionState.latest}</span>
-			</a>
+			</div>
 		{/if}
 		{#if versionState.current}
 			<div class="text-xs text-text-dimmer px-2 font-brand">
-				conduit v{versionState.current}
+				Private Conduit v{versionState.current}
 			</div>
 		{/if}
 	</div>

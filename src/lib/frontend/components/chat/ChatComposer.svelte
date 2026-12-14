@@ -230,10 +230,10 @@
 		{#if pdfReview}
 			<section
 				class="max-h-[32dvh] space-y-3 overflow-auto rounded-2xl border border-border bg-bg-surface p-3 text-sm"
-				aria-label="PDF excerpts for NodeCode"
+				aria-label={`PDF excerpts for ${modelChoice?.label ?? "Private Conduit"}`}
 			>
 				<div class="flex justify-between gap-3">
-					<h2 class="font-medium">PDF excerpts for NodeCode</h2>
+					<h2 class="font-medium">PDF excerpts for {modelChoice?.label ?? "Private Conduit"}</h2>
 					<button
 						type="button"
 						class="text-xs underline"
@@ -307,7 +307,7 @@
 
 		<form
 			bind:this={formEl}
-			class="flex flex-col rounded-3xl border border-border bg-input-bg px-2 py-1.5 transition-[border-color,box-shadow] duration-200 max-md:rounded-[20px] focus-within:border-text-dimmer focus-within:shadow-[0_0_0_1px_var(--color-border)]"
+			class="glass-bar flex flex-col rounded-[24px] max-md:rounded-[22px] border px-2 py-1.5 transition-[border-color,box-shadow] duration-200 focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/20"
 			onsubmit={onSend}
 		>
 			<div class="flex items-start">
@@ -315,7 +315,7 @@
 				<textarea
 					bind:this={textareaEl}
 					id="chat-message"
-					placeholder={`Message ${modelChoice?.label ?? "Cyber v1"}`}
+					placeholder={`Message ${modelChoice?.label ?? "Private Conduit"}`}
 					maxlength="24000"
 					rows="1"
 					enterkeyhint={isCoarsePointer ? "enter" : "send"}
@@ -552,7 +552,7 @@
 							aria-label={sendLabel}
 							title={sendLabel}
 							disabled={!canSend}
-							class="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] items-center justify-center rounded-xl bg-brand-a text-white transition-opacity hover:not-disabled:opacity-90 disabled:opacity-30"
+							class="inline-flex min-h-[44px] min-w-[44px] sm:min-h-[36px] sm:min-w-[36px] items-center justify-center rounded-xl bg-accent text-accent-fg transition-colors hover:not-disabled:bg-accent-hover disabled:opacity-30"
 						>
 							<Icon name="arrow-up" size={18} />
 						</button>
@@ -564,12 +564,12 @@
 		<div class="space-y-0.5 px-2 text-xs text-text-muted">
 			{#if liveEnabled && !modelChoice?.local}
 				<p>
-					Talk to Chat sends finalized speech text to {modelChoice?.label ?? "NodeCode"}. Audio stays on your devices.
+					Talk to Chat sends finalized speech text to {modelChoice?.label ?? "the selected provider"}. Audio stays on your devices.
 				</p>
 			{/if}
 			<p>
 				{pdfDraft.length
-					? "PDFs are stored on Conduit. Sending includes text excerpts from the selected pages."
+					? "PDFs are stored on Private Conduit. Sending includes text excerpts from the selected pages."
 					: modelChoice?.local
 						? "This model runs on your desktop."
 						: "The selected provider receives the message, selected context, and any text you attach."}

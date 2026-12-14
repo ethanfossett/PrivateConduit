@@ -107,10 +107,15 @@
 	}
 </script>
 
+<!-- svelte-ignore a11y_click_events_have_key_events -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <dialog
 	bind:this={dialog}
 	aria-labelledby="alerts-title"
-	class="m-auto max-h-[85dvh] w-[calc(100%-1.5rem)] max-w-lg overflow-hidden rounded-2xl border border-border bg-bg-surface p-0 text-text shadow-xl backdrop:bg-black/65"
+	onclick={(e) => {
+		if (e.target === dialog) dialog.close();
+	}}
+	class="glass-dialog m-auto max-h-[85dvh] w-[calc(100%-1.5rem)] max-w-lg overflow-hidden rounded-2xl p-0"
 >
 	<div class="flex max-h-[85dvh] flex-col">
 		<header class="flex items-center justify-between gap-4 border-b border-border px-4 py-2">

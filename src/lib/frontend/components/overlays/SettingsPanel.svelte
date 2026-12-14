@@ -34,6 +34,8 @@
 	}
 
 	let activeTab = $state<SettingsTabId>("notifications");
+	let dialogEl: HTMLDialogElement | undefined = $state();
+	let previouslyFocused: HTMLElement | null = null;
 
 	const TABS = [
 		{ id: "notifications", label: "Alerts" },
@@ -47,6 +49,32 @@
 		}
 	});
 
+	$effect(() => {
+		const el = dialogEl;
+		if (!el) return;
+		if (visible) {
+			if (!el.open) {
+				previouslyFocused =
+					document.activeElement instanceof HTMLElement
+						? document.activeElement
+						: null;
+				if (typeof el.showModal === "function") {
+					el.showModal();
+				} else {
+					el.setAttribute("open", "");
+				}
+			}
+		} else if (el.open) {
+			if (typeof el.close === "function") {
+				el.close();
+			} else {
+				el.removeAttribute("open");
+			}
+			previouslyFocused?.focus();
+			previouslyFocused = null;
+		}
+	});
+
 	// Lazily load server & MCP status only when the Advanced tab is viewed.
 	$effect(() => {
 		if (!visible) return;
@@ -56,61 +84,71 @@
 		}
 	});
 
-	function handleBackdropClick(e: MouseEvent) {
-		if (e.target === e.currentTarget) onClose?.();
+	function handleDialogCancel(e: Event) {
+		e.preventDefault();
+		if (uiState.confirmDialog) return;
+		onClose?.();
 	}
 
-	$effect(() => {
-		if (!visible) return;
-		function handleKeydown(e: KeyboardEvent) {
-			if (
-				e.defaultPrevented ||
-				uiState.confirmDialog ||
-				document.querySelector("dialog[open]")
-			) {
-				return;
-			}
-			if (e.key === "Escape") {
-				e.preventDefault();
-				onClose?.();
-			}
+	function handleBackdropClick(e: MouseEvent) {
+		if (e.target === dialogEl && !uiState.confirmDialog) {
+			onClose?.();
 		}
-		document.addEventListener("keydown", handleKeydown);
-		return () => document.removeEventListener("keydown", handleKeydown);
-	});
+	}
+
+	function handleKeydown(e: KeyboardEvent) {
+		if (e.defaultPrevented || uiState.confirmDialog) return;
+		if (e.key === "Escape") {
+			e.preventDefault();
+			e.stopPropagation();
+			onClose?.();
+		}
+	}
 </script>
 
 {#if visible}
 	<!-- svelte-ignore a11y_click_events_have_key_events -->
-	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<div class="fixed inset-0 z-[200] flex items-center justify-center bg-[rgba(var(--overlay-rgb),0.15)] backdrop-blur-sm" onclick={handleBackdropClick}>
-		<div
-			id="settings-panel"
-			role="dialog"
-			aria-modal="true"
-			aria-labelledby="settings-panel-title"
-			class="bg-bg border border-border rounded-xl shadow-2xl max-w-lg w-full mx-4 flex flex-col max-h-[80dvh] max-md:max-w-none max-md:mx-0 max-md:h-dvh max-md:max-h-none max-md:rounded-none"
-		>
+	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+	<dialog
+		bind:this={dialogEl}
+		id="settings-panel"
+		aria-modal="true"
+		aria-labelledby="settings-panel-title"
+		oncancel={handleDialogCancel}
+		onkeydown={handleKeydown}
+		onclick={handleBackdropClick}
+		class="glass-dialog fixed m-auto max-w-lg w-[calc(100%-2rem)] max-h-[82dvh] overflow-hidden rounded-2xl p-0 max-md:inset-0 max-md:m-0 max-md:w-full max-md:max-w-none max-md:h-dvh max-md:max-h-none max-md:rounded-none max-md:border-0"
+	>
+		<div class="flex flex-col max-h-[82dvh] max-md:h-dvh max-md:max-h-none">
 			<!-- Header -->
 			<div
-				class="flex items-center justify-between px-5 py-3 border-b border-border"
+				class="flex items-center justify-between px-5 py-3 border-b border-border-subtle shrink-0"
 				style="padding-top: calc(env(safe-area-inset-top, 0px) + 0.75rem); padding-left: calc(env(safe-area-inset-left, 0px) + 1.25rem); padding-right: calc(env(safe-area-inset-right, 0px) + 1.25rem);"
 			>
 				<h2 id="settings-panel-title" class="text-lg font-semibold text-text font-brand">Settings</h2>
-				<button type="button" aria-label="Close settings" class="text-text-muted hover:text-text p-1 max-md:min-w-[44px] max-md:min-h-[44px] flex items-center justify-center cursor-pointer border-none bg-transparent" onclick={() => onClose?.()}>
-					<Icon name="x" size={16} />
+				<button
+					type="button"
+					aria-label="Close settings"
+					class="min-w-[44px] min-h-[44px] -mr-2 rounded-lg text-text-muted hover:text-text hover:bg-[rgba(var(--overlay-rgb),0.06)] flex items-center justify-center cursor-pointer border-none bg-transparent transition-colors"
+					onclick={() => onClose?.()}
+				>
+					<Icon name="x" size={18} />
 				</button>
 			</div>
 
 			<!-- Tabs -->
 			<div
-				class="flex border-b border-border px-5 gap-1 font-brand overflow-x-auto [scrollbar-width:none]"
+				role="tablist"
+				aria-label="Settings sections"
+				class="flex border-b border-border-subtle px-5 gap-1 font-brand overflow-x-auto [scrollbar-width:none] shrink-0"
 				style="padding-left: calc(env(safe-area-inset-left, 0px) + 1.25rem); padding-right: calc(env(safe-area-inset-right, 0px) + 1.25rem);"
 			>
 				{#each TABS as tab}
 					<button
-						class="px-3 min-h-[44px] text-sm font-medium border-b-2 -mb-px transition-colors cursor-pointer border-none bg-transparent shrink-0 whitespace-nowrap {activeTab === tab.id ? 'border-brand-a text-text' : 'border-transparent text-text-muted hover:text-text'}"
-						style="border-bottom: 2px solid {activeTab === tab.id ? 'var(--color-brand-a)' : 'transparent'};"
+						type="button"
+						role="tab"
+						aria-selected={activeTab === tab.id}
+						class="px-3.5 min-h-[44px] text-sm font-medium -mb-px transition-colors cursor-pointer bg-transparent shrink-0 whitespace-nowrap border-x-0 border-t-0 border-b-2 {activeTab === tab.id ? 'border-accent text-text' : 'border-transparent text-text-muted hover:text-text'}"
 						onclick={() => (activeTab = tab.id)}
 					>
 						{tab.label}
@@ -120,7 +158,7 @@
 
 			<!-- Tab content -->
 			<div
-				class="flex-1 overflow-y-auto p-5"
+				class="flex-1 overflow-y-auto overscroll-contain p-5"
 				style="padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 1.25rem); padding-left: calc(env(safe-area-inset-left, 0px) + 1.25rem); padding-right: calc(env(safe-area-inset-right, 0px) + 1.25rem);"
 			>
 				{#if activeTab === "notifications"}
@@ -146,16 +184,16 @@
 								description="Shows WebSocket state transitions, timing, and lifecycle events."
 								checked={featureFlags.debug}
 								onchange={() => toggleFeature("debug")}
-								class="bg-bg-surface border border-border rounded-[10px] px-5 py-4 gap-4 font-brand"
+								class="bg-bg-surface border border-border rounded-xl px-4 py-3.5 gap-4 font-brand"
 							/>
 							<div class="text-xs text-text-dimmer space-y-1.5 px-1 font-brand">
-								<div>URL param: <code class="px-1 py-0.5 bg-white/[0.08] rounded text-text-muted">?feats=debug</code></div>
-								<div>Keyboard: <kbd class="px-1.5 py-0.5 bg-white/[0.08] rounded text-text-muted border border-border/50">Ctrl+Shift+D</kbd></div>
+								<div>URL param: <code class="px-1.5 py-0.5 bg-bg-alt rounded text-text-muted font-mono">?feats=debug</code></div>
+								<div>Keyboard: <kbd class="px-1.5 py-0.5 bg-bg-alt rounded text-text-muted border border-border/50 font-mono">Ctrl+Shift+D</kbd></div>
 							</div>
 						</section>
 					</div>
 				{/if}
 			</div>
 		</div>
-	</div>
+	</dialog>
 {/if}
