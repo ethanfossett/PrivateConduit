@@ -269,42 +269,20 @@ test.describe("Unified Rendering: Paginated History", () => {
 		relayUrl,
 		harness,
 	}) => {
-		// TODO: The OOM fix (eef1d21) changed resolveSessionHistory to use
-		// getMessagesPage(limit=50) instead of getMessages(). The mock's
-		// FIFO queue can't simulate cursor-based pagination — it needs
-		// either a pagination-aware mock handler or live OpenCode. Restore
-		// when the mock supports ?limit=N&before=cursor query params.
-		test.skip(true, "Requires mock pagination support (see TODO)");
 		const viewport = page.viewportSize();
 		const isDesktop = viewport ? viewport.width >= 1440 : false;
 		test.skip(!isDesktop, "Unified rendering tests run on desktop only");
 
-		// ── Force REST fallback with paginated mock responses ──
+		// ── Force REST fallback with cursor-paginated mock responses ──
 		// The SSE consumer caches all events in memory. Stop it, then clear
 		// the events cache so client-init falls through to REST history.
-		// Inject pre-built paginated message responses into the mock so the
-		// relay's getMessagesPage(limit=50) gets the correct page sequence.
 		await harness.stack.sseConsumer.disconnect();
 		const sessions = await harness.stack.client.listSessions();
 		const sessionId = sessions[0]?.id;
 		expect(sessionId).toBeDefined();
 		if (!sessionId) return; // TS narrowing (expect above catches test failures)
 
-		// Get full message cache (populated by SSE during harness creation)
-		const cachedEvents =
-			(await harness.stack.messageCache.getEvents(sessionId)) ?? [];
-		// Fall back to mock REST for the full list if no cached events
-		const allMsgs =
-			cachedEvents.length > 0
-				? await harness.stack.client.getMessages(sessionId)
-				: [];
-		if (allMsgs.length > 50) {
-			const page1 = allMsgs.slice(-50); // most recent 50
-			const page2 = allMsgs.slice(0, allMsgs.length - 50);
-			harness.mock.setMessagePages(sessionId, page1, page2);
-		}
-
-		// Clear cache so resolveSessionHistory falls back to REST
+		// Clear cache so resolveSessionHistory falls back to REST pagination
 		for (const s of sessions) {
 			harness.stack.messageCache.remove(s.id);
 		}
@@ -333,8 +311,6 @@ test.describe("Unified Rendering: Paginated History", () => {
 		page,
 		relayUrl,
 	}) => {
-		// TODO: Same as above — requires mock pagination support.
-		test.skip(true, "Requires mock pagination support (see TODO)");
 		const viewport = page.viewportSize();
 		const isDesktop = viewport ? viewport.width >= 1440 : false;
 		test.skip(!isDesktop, "Unified rendering tests run on desktop only");

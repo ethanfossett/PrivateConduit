@@ -361,6 +361,86 @@ export interface MockDiagnosticEntry {
 	detail?: string | undefined;
 }
 
+export interface MockOpenCodeServerOptions {
+	/** Optional Basic Auth password to enforce on HTTP and PTY WS upgrades. */
+	authPassword?: string;
+	/** Optional Basic Auth username (defaults to "opencode"). */
+	authUsername?: string;
+	/** When true, require Basic Auth (uses authPassword or "test-password"). */
+	requireAuth?: boolean;
+}
+
+interface OpaqueCursorPayload {
+	offset: number;
+	order?: string;
+}
+
+function encodeOpaqueCursor(offset: number, order?: string): string {
+	const payload: OpaqueCursorPayload =
+		order !== undefined ? { offset, order } : { offset };
+	return Buffer.from(JSON.stringify(payload), "utf-8").toString("base64url");
+}
+
+function decodeOpaqueCursor(cursor: string): OpaqueCursorPayload | null {
+	try {
+		const raw = Buffer.from(cursor, "base64url").toString("utf-8");
+		const parsed = JSON.parse(raw) as unknown;
+		if (
+			parsed &&
+			typeof parsed === "object" &&
+			typeof (parsed as OpaqueCursorPayload).offset === "number" &&
+			Number.isInteger((parsed as OpaqueCursorPayload).offset) &&
+			(parsed as OpaqueCursorPayload).offset >= 0
+		) {
+			return parsed as OpaqueCursorPayload;
+		}
+	} catch {
+		// Not an opaque cursor — caller may fall back to item-ID lookup
+	}
+	return null;
+}
+
+function paginateOrderedItems<T extends Record<string, unknown>>(
+	items: T[],
+	params: URLSearchParams,
+	order?: string,
+): { data: T[]; cursor: { previous: string | null; next: string | null } } {
+	const limitParam = params.get("limit");
+	const cursorParam = params.get("cursor");
+	const parsedLimit = limitParam ? Number.parseInt(limitParam, 10) : Number.NaN;
+	const limit =
+		Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : undefined;
+
+	let start = 0;
+	if (cursorParam) {
+		const decoded = decodeOpaqueCursor(cursorParam);
+		if (decoded) {
+			start = Math.min(decoded.offset, items.length);
+		} else {
+			// Support message/session ID passed as `cursor` (e.g., getMessagesPage({ before }))
+			const idx = items.findIndex((item) => item["id"] === cursorParam);
+			start = idx >= 0 ? idx + 1 : items.length;
+		}
+	}
+
+	const end =
+		limit !== undefined ? Math.min(start + limit, items.length) : items.length;
+	const page = items.slice(start, end);
+	const previous =
+		start > 0
+			? encodeOpaqueCursor(
+					limit !== undefined ? Math.max(0, start - limit) : 0,
+					order,
+				)
+			: null;
+	const next = end < items.length ? encodeOpaqueCursor(end, order) : null;
+
+	return {
+		data: page,
+		cursor: { previous, next },
+	};
+}
+
 export class MockOpenCodeServer {
 	private readonly recording: OpenCodeRecording;
 	private server: Server | undefined;
@@ -427,9 +507,39 @@ export class MockOpenCodeServer {
 	/** Default model derived from the recorded v1 /provider payload. */
 	private derivedDefaultModel: Json | null = null;
 
-	constructor(recording: OpenCodeRecording) {
+	/** Optional Basic Auth credentials for contract parity testing. */
+	private readonly authPassword: string | null;
+	private readonly authUsername: string;
+
+	constructor(
+		recording: OpenCodeRecording,
+		options?: MockOpenCodeServerOptions,
+	) {
 		this.recording = recording;
+		this.authPassword =
+			options?.authPassword ?? (options?.requireAuth ? "test-password" : null);
+		this.authUsername = options?.authUsername ?? "opencode";
 		this.buildQueues();
+	}
+
+	/** Verify HTTP Basic Auth (or optional PTY connect-token ticket) when enabled. */
+	private isAuthorized(req: IncomingMessage, allowTicket = false): boolean {
+		if (!this.authPassword) return true;
+		if (allowTicket && req.url) {
+			const query = req.url.split("?")[1] ?? "";
+			const params = new URLSearchParams(query);
+			if (params.get("ticket") === "mock-ticket") return true;
+		}
+		const header = req.headers.authorization;
+		if (!header || !/^Basic\s+/i.test(header)) return false;
+		const encoded = header.replace(/^Basic\s+/i, "").trim();
+		const decoded = Buffer.from(encoded, "base64").toString("utf-8");
+		const sep = decoded.indexOf(":");
+		if (sep < 0) return false;
+		const user = decoded.slice(0, sep);
+		const pass = decoded.slice(sep + 1);
+		if (pass !== this.authPassword) return false;
+		return user === this.authUsername || user === "";
 	}
 
 	/** Append a diagnostic entry. */
@@ -783,6 +893,15 @@ export class MockOpenCodeServer {
 		const method = req.method ?? "GET";
 		const basePath = stripApi(path);
 
+		if (!this.isAuthorized(req)) {
+			this.respondJson(
+				res,
+				{ _tag: "UnauthorizedError", message: "Unauthorized" },
+				401,
+			);
+			return;
+		}
+
 		// SSE endpoint (v2: /api/event)
 		if (basePath === "/event" && method === "GET") {
 			this.handleSse(res);
@@ -823,11 +942,19 @@ export class MockOpenCodeServer {
 			return;
 		}
 
-		if (
-			(method === "GET" || method === "POST") &&
-			/^\/pty\/[^/]+\/connect-token$/.test(ptyPath)
-		) {
-			this.respondJson(res, { data: { token: "mock-ticket" } });
+		if (/^\/pty\/[^/]+\/connect-token$/.test(ptyPath)) {
+			if (method !== "POST") {
+				this.respondJson(
+					res,
+					{ _tag: "InvalidRequestError", message: "Method not allowed" },
+					405,
+				);
+				return;
+			}
+			this.respondJson(res, {
+				location: { directory: this.cwd },
+				data: { ticket: "mock-ticket", expires_in: 60 },
+			});
 			return;
 		}
 
@@ -928,10 +1055,52 @@ export class MockOpenCodeServer {
 					);
 				}
 
-				this.respondJson(res, {
-					data: list.map((s) => sessionV2(s)),
-					cursor: { previous: null, next: null },
-				});
+				const parentIdParam = params.get("parentID");
+				if (parentIdParam !== null) {
+					if (parentIdParam === "null" || parentIdParam === "") {
+						list = list.filter((s) => !s["parentID"]);
+					} else {
+						list = list.filter((s) => s["parentID"] === parentIdParam);
+					}
+				}
+
+				const directoryParam = params.get("directory");
+				if (directoryParam) {
+					list = list.filter((s) => {
+						const dir =
+							typeof s["directory"] === "string" ? s["directory"] : this.cwd;
+						return dir === directoryParam;
+					});
+				}
+
+				const mapped = list.map((s) => sessionV2(s));
+				const orderParam = params.get("order") ?? undefined;
+				if (orderParam) {
+					const getTime = (s: Json, field: "created" | "updated"): number => {
+						const t = asRecord(s["time"]);
+						const v = t?.[field];
+						return typeof v === "number" ? v : 0;
+					};
+					if (orderParam === "updated_asc" || orderParam === "asc") {
+						mapped.sort(
+							(a, b) => getTime(a, "updated") - getTime(b, "updated"),
+						);
+					} else if (orderParam === "updated_desc" || orderParam === "desc") {
+						mapped.sort(
+							(a, b) => getTime(b, "updated") - getTime(a, "updated"),
+						);
+					} else if (orderParam === "created_asc") {
+						mapped.sort(
+							(a, b) => getTime(a, "created") - getTime(b, "created"),
+						);
+					} else if (orderParam === "created_desc") {
+						mapped.sort(
+							(a, b) => getTime(b, "created") - getTime(a, "created"),
+						);
+					}
+				}
+
+				this.respondJson(res, paginateOrderedItems(mapped, params, orderParam));
 				return;
 			}
 		}
@@ -963,10 +1132,8 @@ export class MockOpenCodeServer {
 				const injected = this.injectedSessions.get(id);
 				if (injected) injected["title"] = title;
 			}
-			const fallbackList = this.getSessionListFallback();
-			const found = fallbackList.find((s) => s["id"] === id);
-			const session = found ?? { id, title: title ?? "mock-title" };
-			this.respondJson(res, { data: sessionV2(session) });
+			res.writeHead(204);
+			res.end();
 			return;
 		}
 
@@ -1037,32 +1204,43 @@ export class MockOpenCodeServer {
 		// ── Generic queued response (falls back to synthetic v2 endpoints) ───
 		const queue = this.findRestQueue(method, path);
 		if (!queue) {
-			const synthetic = this.syntheticFallback(method, basePath, rawBody);
+			const synthetic = this.syntheticFallback(method, basePath, path, rawBody);
 			if (synthetic) {
 				if (synthetic.status === 204) {
 					res.writeHead(204);
 					res.end();
+				} else if (synthetic.contentType) {
+					res.writeHead(synthetic.status, {
+						"Content-Type": synthetic.contentType,
+					});
+					res.end(synthetic.body as string | Buffer);
 				} else {
 					this.respondJson(res, synthetic.body, synthetic.status);
 				}
 				return;
 			}
-			res.writeHead(404);
-			res.end(
-				JSON.stringify({
-					error: "no queued response",
+			this.respondJson(
+				res,
+				{
+					_tag: "NotFoundError",
+					message: "no queued response",
 					exact: exactKey(method, stripApi(path)),
 					normalized: normalizedKey(method, stripApi(path)),
-				}),
+				},
+				404,
 			);
 			return;
 		}
 
-		const shifted = queue.length > 1 ? queue.shift() : undefined;
+		const hadMultipleQueued = queue.length > 1;
+		const shifted = hadMultipleQueued ? queue.shift() : undefined;
 		const entry = shifted ?? queue[0];
 		if (!entry) {
-			res.writeHead(404);
-			res.end(JSON.stringify({ error: "empty queue" }));
+			this.respondJson(
+				res,
+				{ _tag: "NotFoundError", message: "empty queue" },
+				404,
+			);
 			return;
 		}
 
@@ -1082,10 +1260,14 @@ export class MockOpenCodeServer {
 
 		// The recording path (post-rename) drives response translation.
 		const recordingPath = this.resolveRecordingPath(method, stripApi(path));
+		const queryString = path.split("?")[1] ?? "";
+		const params = new URLSearchParams(queryString);
 		const translated = this.translateRestResponse(
 			method,
 			recordingPath,
 			entry.responseBody,
+			params,
+			hadMultipleQueued,
 		);
 		this.respondJson(res, translated, entry.status);
 	}
@@ -1113,6 +1295,8 @@ export class MockOpenCodeServer {
 		method: string,
 		path: string,
 		body: unknown,
+		params = new URLSearchParams(),
+		skipPaginationSlice = false,
 	): unknown {
 		if (body === null || body === undefined) return body;
 		const dir = this.cwd;
@@ -1174,10 +1358,14 @@ export class MockOpenCodeServer {
 		}
 
 		if (path === "/session" && method === "GET") {
-			return {
-				data: asArray(body).map((s) => sessionV2(s)),
-				cursor: { previous: null, next: null },
-			};
+			const mapped = asArray(body).map((s) => sessionV2(s));
+			return skipPaginationSlice
+				? { data: mapped, cursor: { previous: null, next: null } }
+				: paginateOrderedItems(
+						mapped,
+						params,
+						params.get("order") ?? undefined,
+					);
 		}
 
 		if (path === "/session" && method === "POST") {
@@ -1189,12 +1377,17 @@ export class MockOpenCodeServer {
 		}
 
 		if (/^\/session\/[^/]+\/message$/.test(path)) {
-			return {
-				data: asArray(body)
-					.map((m) => messageV2(m))
-					.filter((m): m is Json => m !== null),
-				cursor: { previous: null, next: null },
-			};
+			const order = params.get("order") === "asc" ? "asc" : "desc";
+			const mapped = asArray(body)
+				.map((m) => messageV2(m))
+				.filter((m): m is Json => m !== null);
+			// C7: Real OpenCode v2 returns messages newest-first (order=desc) by
+			// default, and OpenCodeClient.getMessages() reverses them back to
+			// chronological oldest-first. Recorded v1 fixtures are oldest-first.
+			const ordered = order === "desc" ? [...mapped].reverse() : mapped;
+			return skipPaginationSlice
+				? { data: ordered, cursor: { previous: null, next: null } }
+				: paginateOrderedItems(ordered, params, order);
 		}
 
 		if (/^\/session\/[^/]+\/message\/[^/]+$/.test(path)) {
@@ -1252,10 +1445,21 @@ export class MockOpenCodeServer {
 	private syntheticFallback(
 		method: string,
 		basePath: string,
-		_rawBody: string | undefined,
-	): { status: number; body?: unknown } | null {
+		fullPath: string,
+		rawBody: string | undefined,
+	): { status: number; body?: unknown; contentType?: string } | null {
 		const dir = this.cwd;
 		const loc = { directory: dir };
+		const queryString = fullPath.split("?")[1] ?? "";
+		const params = new URLSearchParams(queryString);
+		let parsedBody: Record<string, unknown> | undefined;
+		if (rawBody) {
+			try {
+				parsedBody = asRecord(JSON.parse(rawBody));
+			} catch {
+				/* ignore */
+			}
+		}
 
 		if (method === "GET" && basePath === "/location") {
 			return {
@@ -1327,7 +1531,98 @@ export class MockOpenCodeServer {
 			};
 		}
 		if (method === "GET" && basePath.startsWith("/fs/read/")) {
-			return { status: 200, body: "" };
+			return {
+				status: 200,
+				body: Buffer.from(""),
+				contentType: "application/octet-stream",
+			};
+		}
+		if (method === "GET" && basePath === "/fs/find") {
+			const query = (
+				params.get("query") ??
+				params.get("pattern") ??
+				""
+			).toLowerCase();
+			const entries = [
+				{ path: "package.json", type: "file" },
+				{ path: "tsconfig.json", type: "file" },
+				{ path: "src", type: "directory" },
+				{ path: "test", type: "directory" },
+			];
+			const matched = query
+				? entries.filter((e) => e.path.toLowerCase().includes(query))
+				: entries;
+			return { status: 200, body: { location: loc, data: matched } };
+		}
+		if (method === "POST" && basePath === "/experimental/fs/write") {
+			const writtenPath =
+				typeof parsedBody?.["path"] === "string" ? parsedBody["path"] : "";
+			return {
+				status: 200,
+				body: { location: loc, data: { path: writtenPath } },
+			};
+		}
+		if (method === "GET" && basePath === "/vcs") {
+			return {
+				status: 200,
+				body: {
+					location: loc,
+					data: {
+						provider: "git",
+						branch: { current: "main", default: "main" },
+					},
+				},
+			};
+		}
+		if (method === "GET" && basePath === "/vcs/base") {
+			return { status: 200, body: { location: loc, data: null } };
+		}
+		if (method === "GET" && basePath === "/vcs/status") {
+			return { status: 200, body: { location: loc, data: [] } };
+		}
+		if (method === "GET" && basePath === "/vcs/branch") {
+			return { status: 200, body: { location: loc, data: ["main"] } };
+		}
+		if (method === "GET" && basePath === "/vcs/diff") {
+			return { status: 200, body: { location: loc, data: [] } };
+		}
+		if (method === "POST" && basePath === "/vcs/init") {
+			return { status: 204 };
+		}
+		if (method === "GET" && basePath === "/permission/saved") {
+			return { status: 200, body: { data: [] } };
+		}
+		if (method === "DELETE" && /^\/permission\/saved\/[^/]+$/.test(basePath)) {
+			return { status: 204 };
+		}
+		if (
+			method === "POST" &&
+			(/^\/permission\/[^/]+\/reply$/.test(basePath) ||
+				/^\/session\/[^/]+\/permission\/[^/]+\/reply$/.test(basePath))
+		) {
+			return { status: 204 };
+		}
+		if (
+			method === "POST" &&
+			/^\/session\/[^/]+\/revert\/stage$/.test(basePath)
+		) {
+			const messageID =
+				typeof parsedBody?.["messageID"] === "string"
+					? parsedBody["messageID"]
+					: "msg_mock000";
+			return { status: 200, body: { data: { messageID, files: [] } } };
+		}
+		if (method === "DELETE" && /^\/session\/[^/]+\/revert$/.test(basePath)) {
+			return { status: 204 };
+		}
+		if (
+			method === "POST" &&
+			/^\/session\/[^/]+\/revert\/commit$/.test(basePath)
+		) {
+			return { status: 204 };
+		}
+		if (method === "POST" && /^\/session\/[^/]+\/move$/.test(basePath)) {
+			return { status: 204 };
 		}
 		if (method === "POST" && /^\/session\/[^/]+\/interrupt$/.test(basePath)) {
 			return { status: 200, body: { interrupted: true } };
@@ -1347,12 +1642,6 @@ export class MockOpenCodeServer {
 		if (method === "POST" && /^\/session\/[^/]+\/fork$/.test(basePath)) {
 			const id = `ses_fork${String(++this.sessionCounter).padStart(3, "0")}`;
 			return { status: 200, body: { data: sessionV2({ id }) } };
-		}
-		if (
-			method === "POST" &&
-			/^\/session\/[^/]+\/permission\/[^/]+\/reply$/.test(basePath)
-		) {
-			return { status: 200, body: {} };
 		}
 		if (
 			method === "POST" &&
@@ -1768,6 +2057,18 @@ export class MockOpenCodeServer {
 		head: Buffer,
 		wss: WebSocketServer,
 	): void {
+		if (!this.isAuthorized(req, true)) {
+			const body = JSON.stringify({
+				_tag: "UnauthorizedError",
+				message: "Unauthorized",
+			});
+			socket.write(
+				`HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
+			);
+			socket.destroy();
+			return;
+		}
+
 		const urlPath = req.url ?? "";
 		const ptyMatch = /\/(?:pty|persistent-pty)\/([^/]+)\/connect/.exec(urlPath);
 

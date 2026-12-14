@@ -19,13 +19,18 @@ import {
 	type TestSession,
 } from "./helpers/session-helpers.js";
 
-let serverAvailable = false;
+const initialHealth = await checkServerHealth();
+const serverAvailable = initialHealth?.healthy === true;
+const skipLiveTests = !serverAvailable && !process.env["CI"];
 let testSession: TestSession | null = null;
 
-beforeAll(async () => {
-	const health = await checkServerHealth();
-	serverAvailable = health?.healthy === true;
+beforeAll(() => {
 	if (!serverAvailable) {
+		if (process.env["CI"]) {
+			throw new Error(
+				"OpenCode server not running (CI=true forbids skipping contract tests)",
+			);
+		}
 		console.warn("⚠️  OpenCode server not running — skipping contract tests");
 	}
 });
@@ -35,14 +40,6 @@ afterAll(async () => {
 		await deleteTestSession(testSession.id);
 	}
 });
-
-function skipIfNoServer() {
-	if (!serverAvailable) {
-		console.warn("SKIP: No OpenCode server available");
-		return true;
-	}
-	return false;
-}
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -140,8 +137,7 @@ function validateTransitionSequence(statuses: ToolStatus[]): {
 // ─── Tests ──────────────────────────────────────────────────────────────────
 
 describe("Tool SSE Transition Validation (live, v2)", () => {
-	it("SSE event stream is accessible", async () => {
-		if (skipIfNoServer()) return;
+	it.skipIf(skipLiveTests)("SSE event stream is accessible", async () => {
 		const events = await collectSSEEvents("/event", {
 			timeoutMs: 3_000,
 			maxEvents: 5,
@@ -153,56 +149,60 @@ describe("Tool SSE Transition Validation (live, v2)", () => {
 		let toolEvents: ToolPartEvent[] = [];
 		let toolGroups: Map<string, ToolPartEvent[]> = new Map();
 
-		it("sends a prompt and captures tool events via SSE", async () => {
-			if (skipIfNoServer()) return;
+		it.skipIf(skipLiveTests)(
+			"sends a prompt and captures tool events via SSE",
+			async (ctx) => {
+				testSession = await createTestSession("tool-transition-test");
+				expect(testSession.id).toBeTruthy();
 
-			testSession = await createTestSession("tool-transition-test");
-			expect(testSession.id).toBeTruthy();
+				const observed: V2Event[] = [];
+				const ssePromise = collectSSEEvents("/event", {
+					timeoutMs: 45_000,
+					maxEvents: 500,
+					until: (evt) => {
+						observed.push(evt);
+						// Stop at the end of the first turn regardless of whether a
+						// tool ran; the assertions below skip if none did.
+						return evt.type === "session.idle";
+					},
+				});
 
-			const observed: V2Event[] = [];
-			const ssePromise = collectSSEEvents("/event", {
-				timeoutMs: 45_000,
-				maxEvents: 500,
-				until: (evt) => {
-					observed.push(evt);
-					// Stop at the end of the first turn regardless of whether a
-					// tool ran; the assertions below skip if none did.
-					return evt.type === "session.idle";
-				},
-			});
-
-			await sendPrompt(
-				testSession.id,
-				"Read the file at /tmp/.conduit-tool-transition-test and tell me what it says. Create it first with the content 'tool-transition-test' if it doesn't exist. Use the bash tool.",
-			);
-
-			const events = await ssePromise;
-			toolEvents = extractToolEvents(events, testSession.id);
-			toolGroups = groupById(toolEvents);
-
-			if (toolEvents.length === 0) {
-				console.warn(
-					"SKIP: no tool events observed — the ephemeral server has no usable model/credentials for tool use",
+				await sendPrompt(
+					testSession.id,
+					"Read the file at /tmp/.conduit-tool-transition-test and tell me what it says. Create it first with the content 'tool-transition-test' if it doesn't exist. Use the bash tool.",
 				);
-				return;
-			}
-			expect(toolEvents.length).toBeGreaterThan(0);
-			expect(toolGroups.size).toBeGreaterThan(0);
-		}, 90_000);
 
-		it("every tool starts with pending or running", () => {
-			if (skipIfNoServer() || toolGroups.size === 0) return;
-			for (const [id, events] of toolGroups) {
-				const first = events[0]?.status;
-				expect(
-					first === "pending" || first === "running",
-					`Tool ${id} starts with ${first}`,
-				).toBe(true);
-			}
-		});
+				const events = await ssePromise;
+				toolEvents = extractToolEvents(events, testSession.id);
+				toolGroups = groupById(toolEvents);
 
-		it("every tool ends in a terminal state", () => {
-			if (skipIfNoServer() || toolGroups.size === 0) return;
+				if (toolEvents.length === 0) {
+					ctx.skip(
+						"no tool events observed — ephemeral server has no usable model/credentials for tool use",
+					);
+				}
+				expect(toolEvents.length).toBeGreaterThan(0);
+				expect(toolGroups.size).toBeGreaterThan(0);
+			},
+			90_000,
+		);
+
+		it.skipIf(skipLiveTests)(
+			"every tool starts with pending or running",
+			(ctx) => {
+				if (toolGroups.size === 0) ctx.skip("no tool events observed");
+				for (const [id, events] of toolGroups) {
+					const first = events[0]?.status;
+					expect(
+						first === "pending" || first === "running",
+						`Tool ${id} starts with ${first}`,
+					).toBe(true);
+				}
+			},
+		);
+
+		it.skipIf(skipLiveTests)("every tool ends in a terminal state", (ctx) => {
+			if (toolGroups.size === 0) ctx.skip("no tool events observed");
 			for (const [id, events] of toolGroups) {
 				const last = events[events.length - 1]?.status;
 				expect(
@@ -212,70 +212,85 @@ describe("Tool SSE Transition Validation (live, v2)", () => {
 			}
 		});
 
-		it("all transitions follow valid forward order", () => {
-			if (skipIfNoServer() || toolGroups.size === 0) return;
-			for (const [id, events] of toolGroups) {
-				const statuses = events.map((e) => e.status);
-				const { valid, violations } = validateTransitionSequence(statuses);
-				expect(valid, `Tool ${id}: ${violations.join(", ")}`).toBe(true);
-			}
-		});
+		it.skipIf(skipLiveTests)(
+			"all transitions follow valid forward order",
+			(ctx) => {
+				if (toolGroups.size === 0) ctx.skip("no tool events observed");
+				for (const [id, events] of toolGroups) {
+					const statuses = events.map((e) => e.status);
+					const { valid, violations } = validateTransitionSequence(statuses);
+					expect(valid, `Tool ${id}: ${violations.join(", ")}`).toBe(true);
+				}
+			},
+		);
 
-		it("REST final state matches SSE terminal state", async () => {
-			if (skipIfNoServer() || !testSession || toolGroups.size === 0) return;
-			await new Promise((r) => setTimeout(r, 2_000));
+		it.skipIf(skipLiveTests)(
+			"REST final state matches SSE terminal state",
+			async (ctx) => {
+				if (!testSession || toolGroups.size === 0) {
+					ctx.skip("no tool events observed");
+				}
+				await new Promise((r) => setTimeout(r, 2_000));
 
-			const messages = await getSessionMessages(testSession.id);
-			const restTools = new Map<string, string>();
-			for (const msg of messages) {
-				const content = (msg as Record<string, unknown>)["content"] as
-					| Array<Record<string, unknown>>
-					| undefined;
-				for (const part of content ?? []) {
-					if (part["type"] !== "tool") continue;
-					const id = part["id"] as string;
-					const state = part["state"] as Record<string, unknown> | undefined;
-					if (id && state?.["status"]) {
-						restTools.set(id, state["status"] as string);
+				// biome-ignore lint/style/noNonNullAssertion: guarded by ctx.skip above
+				const messages = await getSessionMessages(testSession!.id);
+				const restTools = new Map<string, string>();
+				for (const msg of messages) {
+					const content = (msg as Record<string, unknown>)["content"] as
+						| Array<Record<string, unknown>>
+						| undefined;
+					for (const part of content ?? []) {
+						if (part["type"] !== "tool") continue;
+						const id = part["id"] as string;
+						const state = part["state"] as Record<string, unknown> | undefined;
+						if (id && state?.["status"]) {
+							restTools.set(id, state["status"] as string);
+						}
 					}
 				}
-			}
 
-			const mapStatus = (s: ToolStatus): string =>
-				s === "pending" ? "streaming" : s;
-			for (const [id, events] of toolGroups) {
-				const lastEvent = events.at(-1);
-				if (!lastEvent) continue;
-				const rest = restTools.get(id);
-				if (rest) {
-					expect(rest).toBe(mapStatus(lastEvent.status));
-				}
-			}
-		}, 30_000);
-
-		it("session becomes idle after all tools complete", async () => {
-			if (skipIfNoServer() || !testSession) return;
-			const deadline = Date.now() + 15_000;
-			let idle = false;
-			while (Date.now() < deadline) {
-				try {
-					const res = (await (
-						await fetch(`${OPENCODE_BASE_URL}/session/active`, {
-							headers: { Accept: "application/json", ...authHeaders() },
-						})
-					).json()) as { data?: Record<string, { type?: string }> };
-					const entry = res.data?.[testSession.id];
-					if (!entry || entry.type !== "running") {
-						idle = true;
-						break;
+				const mapStatus = (s: ToolStatus): string =>
+					s === "pending" ? "streaming" : s;
+				for (const [id, events] of toolGroups) {
+					const lastEvent = events.at(-1);
+					if (!lastEvent) continue;
+					const rest = restTools.get(id);
+					if (rest) {
+						expect(rest).toBe(mapStatus(lastEvent.status));
 					}
-				} catch {
-					// ignore
 				}
-				await new Promise((r) => setTimeout(r, 500));
-			}
-			expect(idle).toBe(true);
-		}, 30_000);
+			},
+			30_000,
+		);
+
+		it.skipIf(skipLiveTests)(
+			"session becomes idle after all tools complete",
+			async (ctx) => {
+				if (!testSession) ctx.skip("no test session created");
+				const sessionId = testSession?.id ?? "";
+				const deadline = Date.now() + 15_000;
+				let idle = false;
+				while (Date.now() < deadline) {
+					try {
+						const res = (await (
+							await fetch(`${OPENCODE_BASE_URL}/session/active`, {
+								headers: { Accept: "application/json", ...authHeaders() },
+							})
+						).json()) as { data?: Record<string, { type?: string }> };
+						const entry = res.data?.[sessionId];
+						if (!entry || entry.type !== "running") {
+							idle = true;
+							break;
+						}
+					} catch {
+						// ignore
+					}
+					await new Promise((r) => setTimeout(r, 500));
+				}
+				expect(idle).toBe(true);
+			},
+			30_000,
+		);
 	});
 
 	describe("transition table completeness", () => {

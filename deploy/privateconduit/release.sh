@@ -3,7 +3,7 @@ set -Eeuo pipefail
 umask 077
 
 root="${PRIVATECONDUIT_RELEASE_ROOT:-$HOME/.local/share/privateconduit}"
-repo="${PRIVATECONDUIT_SOURCE_REPO:-$HOME/Projects/conduit-opencode}"
+repo="${PRIVATECONDUIT_SOURCE_REPO:-$HOME/Projects/PrivateConduit-Testing}"
 node_bin="${PRIVATECONDUIT_NODE:-$HOME/.local/bin/node}"
 python3_bin="${PRIVATECONDUIT_PYTHON:-$(command -v python3 || true)}"
 export PATH="$(dirname "$node_bin"):$PATH"
@@ -177,9 +177,47 @@ smoke_authenticated_chat() {
     fi
 }
 
+smoke_ws_code() {
+    local url="$1" origin="$2"
+    shift 2
+    curl -q -sS --http1.1 --proto =http --noproxy '*' --connect-timeout 1 --max-time 1 \
+        -H "Origin: $origin" \
+        -H 'Connection: Upgrade' \
+        -H 'Upgrade: websocket' \
+        -H 'Sec-WebSocket-Version: 13' \
+        -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+        "$@" \
+        -o /dev/null -w '%{http_code}' \
+        "$url" 2>/dev/null || true
+}
+
+smoke_static_assets() {
+    local origin="$1" html_body="$2"
+    local asset_path resp code body
+
+    # Verify service worker is served
+    resp="$(smoke_http "$origin/sw.js" || true)"
+    code="${resp##*$'\n'}"
+    body="${resp%$'\n'*}"
+    [[ "$code" == "200" && -n "$body" ]] || return 1
+
+    # Extract and probe hashed JS and CSS bundles referenced from index.html
+    local found_asset=0
+    while IFS= read -r asset_path; do
+        [[ -n "$asset_path" ]] || continue
+        resp="$(smoke_http "$origin$asset_path" || true)"
+        code="${resp##*$'\n'}"
+        body="${resp%$'\n'*}"
+        [[ "$code" == "200" && -n "$body" ]] || return 1
+        found_asset=1
+    done < <(grep -oE '/assets/[A-Za-z0-9._-]+\.(js|css)' <<<"$html_body" | sort -u | head -n 4 || true)
+
+    [[ "$found_asset" -eq 1 ]]
+}
+
 smoke_once() {
     local channel="$1" commit="$2" port="$3" origin="$4" access_mode="$5" has_pin="$6" projects_status="$7"
-    local resp code body
+    local resp code body index_body="" ws_code
 
     resp="$(smoke_http "$origin/release.json" || true)"
     code="${resp##*$'\n'}"
@@ -234,6 +272,9 @@ smoke_once() {
             [[ "$code" == "200" ]] &&
                 jq -e '.status == "ready" or .status == "registering" or .status == "error"' >/dev/null 2>&1 <<<"$body" ||
                 return 1
+
+            ws_code="$(smoke_ws_code "$origin/p/$coding_slug/ws" "$origin")"
+            [[ "$ws_code" == "101" ]] || return 1
         fi
 
         resp="$(smoke_http "$origin/api/chat" || true)"
@@ -243,6 +284,7 @@ smoke_once() {
 
         resp="$(smoke_http "$origin/chat" || true)"
         code="${resp##*$'\n'}"
+        index_body="${resp%$'\n'*}"
         [[ "$code" == "200" ]] || return 1
     else
         resp="$(smoke_http "$origin/api/status" || true)"
@@ -269,7 +311,18 @@ smoke_once() {
         resp="$(smoke_http "$origin/chat" || true)"
         code="${resp##*$'\n'}"
         [[ "$code" == "302" ]] || return 1
+
+        resp="$(smoke_http "$origin/auth" || true)"
+        code="${resp##*$'\n'}"
+        index_body="${resp%$'\n'*}"
+        [[ "$code" == "200" ]] || return 1
+
+        # Unauthenticated WS upgrade must be rejected in pin mode
+        ws_code="$(smoke_ws_code "$origin/p/_smoke/ws" "$origin")"
+        [[ "$ws_code" != "101" ]] || return 1
     fi
+
+    smoke_static_assets "$origin" "$index_body" || return 1
 
     ss -H -ltn "sport = :$port" |
         awk '$4 == "127.0.0.1:" port { good++ } END { exit !(NR == 1 && good == 1) }' port="$port"
@@ -307,6 +360,8 @@ smoke() {
         fi
         if [[ -n "$pin_file" ]]; then
             smoke_authenticated_chat "$channel" "$origin" "$pin_file"
+        else
+            echo "WARNING: smoke-pin not found ($HOME/.config/privateconduit/smoke-pin); skipping authenticated Chat smoke on $channel." >&2
         fi
     fi
 }
@@ -317,17 +372,75 @@ set_link() {
     mv -Tf "$stage" "$link"
 }
 
+active_staging=""
+
+cleanup_staging() {
+    local dir="${active_staging:-}"
+    active_staging=""
+    [[ -n "$dir" && -d "$dir" ]] || return 0
+    # Preserve only verification.log on failed builds; remove heavy source/node_modules/artifacts.
+    find "$dir" -mindepth 1 -maxdepth 1 ! -name 'verification.log' -exec rm -rf -- {} + 2>/dev/null || true
+    if [[ ! -f "$dir/verification.log" ]]; then
+        rmdir "$dir" 2>/dev/null || true
+    fi
+}
+
+prune_releases() {
+    local keep="${PRIVATECONDUIT_KEEP_RELEASES:-5}"
+    [[ "$keep" =~ ^[0-9]+$ ]] || keep=5
+    local -A pinned=()
+    local ch link_target rel_dir
+    for ch in production testing previous-production; do
+        if [[ -L "$root/channels/$ch" ]]; then
+            link_target="$(readlink -f "$root/channels/$ch" 2>/dev/null || true)"
+            if [[ -n "$link_target" ]]; then
+                rel_dir="$(dirname "$link_target")"
+                pinned["$rel_dir"]=1
+            fi
+        fi
+    done
+
+    local -a verified_dirs=()
+    while IFS= read -r rel_dir; do
+        [[ -n "$rel_dir" ]] && verified_dirs+=("$rel_dir")
+    done < <(
+        for v in "$root/releases"/*/verified; do
+            [[ -f "$v" ]] || continue
+            d="$(dirname "$v")"
+            printf '%s\t%s\n' "$(stat -c '%Y' "$v" 2>/dev/null || echo 0)" "$d"
+        done | sort -rn | cut -f2-
+    )
+
+    local idx=0
+    for rel_dir in "${verified_dirs[@]}"; do
+        if (( idx < keep )); then
+            pinned["$rel_dir"]=1
+        fi
+        idx=$((idx + 1))
+    done
+
+    local entry
+    for entry in "$root/releases"/*; do
+        [[ -d "$entry" ]] || continue
+        if [[ -z "${pinned[$entry]:-}" ]]; then
+            rm -rf -- "$entry"
+        fi
+    done
+}
+
 switch_channel() {
     local channel="$1" target="$2" unit="$3"
     local link="$root/channels/$channel" previous
     previous="$(readlink "$link" || true)"
     set_link "$link" "$target"
     if systemctl --user restart "$unit" && smoke "$channel" "$(basename "$(dirname "$target")")"; then
-        return
+        return 0
     fi
     if [[ -n "$previous" ]]; then
         set_link "$link" "$previous"
-        systemctl --user restart "$unit"
+        if ! systemctl --user restart "$unit" || ! smoke "$channel" "$(basename "$(dirname "$previous")")"; then
+            echo "CRITICAL: Rollback smoke check failed on $channel ($previous)." >&2
+        fi
     fi
     return 1
 }
@@ -338,13 +451,15 @@ refresh_refs() {
 
 build_release() {
     local sha="$1" release="$root/releases/$1" staging chromium_bin
-    [[ ! -f "$release/verified" ]] || return
+    [[ ! -f "$release/verified" ]] || return 0
     [[ -n "$python3_bin" && -x "$python3_bin" ]] || {
         echo "python3 is required to run Python worker tests (set PRIVATECONDUIT_PYTHON if non-standard)." >&2
         return 1
     }
     chromium_bin="$(resolve_chromium)"
     staging="$(mktemp -d "$root/releases/.build.XXXXXXXX")"
+    active_staging="$staging"
+    trap cleanup_staging EXIT
     echo "Building $sha. Logs are in $staging/verification.log"
     if ! (
         mkdir "$staging/source" &&
@@ -366,11 +481,14 @@ build_release() {
         touch "$staging/verified"
     ) >"$staging/verification.log" 2>&1; then
         tail -50 "$staging/verification.log" >&2
+        cleanup_staging
         echo "Build failed. Both running apps keep their current release." >&2
         return 1
     fi
     # Node resolution follows each release's own frozen dependencies.
     mv -T "$staging" "$release"
+    active_staging=""
+    prune_releases
     echo "Verification logs are in $release/verification.log"
 }
 
@@ -407,14 +525,20 @@ main() {
             if ! git_repo push origin "$sha:refs/heads/main"; then
                 if [[ -n "$previous" ]]; then
                     set_link "$root/channels/production" "$previous"
-                    systemctl --user restart conduit-iphone-preview.service
+                    if systemctl --user restart conduit-iphone-preview.service && smoke production "$(basename "$(dirname "$previous")")"; then
+                        echo "GitHub rejected promotion. Restored the previous running release." >&2
+                    else
+                        echo "CRITICAL: GitHub rejected promotion and rollback smoke check failed on production." >&2
+                    fi
+                else
+                    echo "GitHub rejected promotion. No previous release to restore." >&2
                 fi
-                echo "GitHub rejected promotion. Restored the previous running release." >&2
                 exit 1
             fi
             if [[ -n "$previous" && "$previous" != "$release/production" ]]; then
                 set_link "$root/channels/previous-production" "$previous"
             fi
+            prune_releases
             echo "Production is running $sha and GitHub main matches."
             ;;
         rollback)

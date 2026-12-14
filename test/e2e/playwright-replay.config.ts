@@ -33,7 +33,7 @@ export default defineConfig({
 	],
 	fullyParallel: true,
 	forbidOnly: !!process.env["CI"],
-	retries: 1,
+	retries: process.env["CI"] ? 1 : 0,
 	workers: "100%",
 	reporter: process.env["CI"]
 		? [["github"], ["html", { open: "never" }]]

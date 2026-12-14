@@ -9,14 +9,21 @@ import {
 	getPinnedVersion,
 } from "./helpers/server-connection.js";
 
+const serverHealth = await checkServerHealth();
+const serverAvailable = serverHealth?.healthy === true;
+const skipLiveTests = !serverAvailable && !process.env["CI"];
+
 describe("AC7 — Version Pinning", () => {
-	let serverHealth: { healthy: boolean; version: string } | null = null;
 	let pinnedVersion: string;
 
-	beforeAll(async () => {
+	beforeAll(() => {
 		pinnedVersion = getPinnedVersion();
-		serverHealth = await checkServerHealth();
-		if (!serverHealth) {
+		if (!serverAvailable) {
+			if (process.env["CI"]) {
+				throw new Error(
+					"OpenCode server not running (CI=true forbids skipping contract tests)",
+				);
+			}
 			console.warn("⚠️  OpenCode server not running — skipping contract tests");
 		}
 	});
@@ -26,38 +33,35 @@ describe("AC7 — Version Pinning", () => {
 		expect(pinnedVersion).toMatch(/^\d+\.\d+\.\d+/);
 	});
 
-	it("should connect to a running OpenCode server", () => {
-		if (!serverHealth) {
-			console.warn("SKIP: No OpenCode server available");
-			return;
-		}
-		expect(serverHealth.healthy).toBe(true);
-		expect(typeof serverHealth.version).toBe("string");
-	});
+	it.skipIf(skipLiveTests)(
+		"should connect to a running OpenCode server",
+		() => {
+			expect(serverHealth).not.toBeNull();
+			expect(serverHealth?.healthy).toBe(true);
+			expect(typeof serverHealth?.version).toBe("string");
+		},
+	);
 
-	it("should match the pinned version", () => {
-		if (!serverHealth) {
-			console.warn("SKIP: No OpenCode server available");
-			return;
-		}
-		if (serverHealth.version !== pinnedVersion) {
+	it.skipIf(skipLiveTests)("should match the pinned version", () => {
+		expect(serverHealth).not.toBeNull();
+		if (serverHealth && serverHealth.version !== pinnedVersion) {
 			console.warn(
 				`⚠️  Version mismatch: server=${serverHealth.version}, pinned=${pinnedVersion}`,
 			);
 		}
-		expect(serverHealth.version).toBe(pinnedVersion);
+		expect(serverHealth?.version).toBe(pinnedVersion);
 	});
 
-	it("health probe returns { healthy: boolean, version: string }", () => {
-		if (!serverHealth) {
-			console.warn("SKIP: No OpenCode server available");
-			return;
-		}
-		expect(serverHealth).toHaveProperty("healthy");
-		expect(serverHealth).toHaveProperty("version");
-		expect(typeof serverHealth.healthy).toBe("boolean");
-		expect(typeof serverHealth.version).toBe("string");
-		// Should NOT have the old v1 "ok" field
-		expect(serverHealth).not.toHaveProperty("ok");
-	});
+	it.skipIf(skipLiveTests)(
+		"health probe returns { healthy: boolean, version: string }",
+		() => {
+			expect(serverHealth).not.toBeNull();
+			expect(serverHealth).toHaveProperty("healthy");
+			expect(serverHealth).toHaveProperty("version");
+			expect(typeof serverHealth?.healthy).toBe("boolean");
+			expect(typeof serverHealth?.version).toBe("string");
+			// Should NOT have the old v1 "ok" field
+			expect(serverHealth).not.toHaveProperty("ok");
+		},
+	);
 });

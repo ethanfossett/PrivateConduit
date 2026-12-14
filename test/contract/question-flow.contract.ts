@@ -12,38 +12,36 @@ import {
 	loadOpenApiSnapshot,
 } from "./helpers/server-connection.js";
 
-let serverAvailable = false;
+const initialHealth = await checkServerHealth();
+const serverAvailable = initialHealth?.healthy === true;
+const skipLiveTests = !serverAvailable && !process.env["CI"];
 
-beforeAll(async () => {
-	const health = await checkServerHealth();
-	serverAvailable = health?.healthy === true;
+beforeAll(() => {
 	if (!serverAvailable) {
+		if (process.env["CI"]) {
+			throw new Error(
+				"OpenCode server not running (CI=true forbids skipping contract tests)",
+			);
+		}
 		console.warn("⚠️  OpenCode server not running — skipping contract tests");
 	}
 });
 
-function skipIfNoServer() {
-	if (!serverAvailable) {
-		console.warn("SKIP: No OpenCode server available");
-		return true;
-	}
-	return false;
-}
-
 describe("AC4 — Question/Form Flow Shape Validation (v2)", () => {
 	describe("GET /api/form (empty state)", () => {
-		it("returns { location, data: [] }", async () => {
-			if (skipIfNoServer()) return;
+		it.skipIf(skipLiveTests)("returns { location, data: [] }", async () => {
 			const res = await apiGet<{ location: unknown; data: unknown[] }>("/form");
 			expect(res.location).toBeDefined();
 			expect(Array.isArray(res.data)).toBe(true);
 		});
 
-		it("data is empty when no forms are pending", async () => {
-			if (skipIfNoServer()) return;
-			const res = await apiGet<{ data: unknown[] }>("/form");
-			expect(res.data.length).toBe(0);
-		});
+		it.skipIf(skipLiveTests)(
+			"data is empty when no forms are pending",
+			async () => {
+				const res = await apiGet<{ data: unknown[] }>("/form");
+				expect(res.data.length).toBe(0);
+			},
+		);
 	});
 
 	describe("Form reply endpoint shape (from the v2 snapshot)", () => {

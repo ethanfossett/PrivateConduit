@@ -32,7 +32,7 @@
 		"format": "biome check --write .",
 		"test": "vitest run",
 		"test:unit": "vitest run test/unit",
-		"test:fixture": "vitest run test/fixture",
+		"test:fixture": "vitest run test/fixtures",
 		"test:pbt": "vitest run test/unit --testNamePattern 'property|PBT|fc\\.'",
 		"test:watch": "vitest",
 		"test:integration": "vitest run --config vitest.integration.config.ts",

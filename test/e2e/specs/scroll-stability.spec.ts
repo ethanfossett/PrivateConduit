@@ -44,12 +44,50 @@ async function getClientHeight(page: Page): Promise<number> {
 	});
 }
 
+async function waitForFrames(page: Page, frames = 2): Promise<void> {
+	await page.evaluate(
+		(n) =>
+			new Promise<void>((resolve) => {
+				let remaining = n;
+				const step = () => {
+					remaining -= 1;
+					if (remaining <= 0) resolve();
+					else requestAnimationFrame(step);
+				};
+				requestAnimationFrame(step);
+			}),
+		frames,
+	);
+}
+
+async function waitForInitialRender(
+	page: Page,
+	minMessages = 1,
+): Promise<void> {
+	await page.waitForFunction(
+		(min) => document.querySelectorAll(".msg-container").length >= min,
+		minMessages,
+		{ timeout: 10_000 },
+	);
+	await waitForFrames(page, 3);
+}
+
+async function getDistanceFromBottom(page: Page): Promise<number> {
+	return page.evaluate(() => {
+		const el = document.getElementById("messages");
+		return el ? el.scrollHeight - el.scrollTop - el.clientHeight : -1;
+	});
+}
+
 async function scrollTo(page: Page, scrollTop: number): Promise<void> {
 	await page.evaluate((st) => {
 		const el = document.getElementById("messages");
-		if (el) el.scrollTop = st;
+		if (el) {
+			el.scrollTop = st;
+			el.dispatchEvent(new Event("scroll"));
+		}
 	}, scrollTop);
-	await page.waitForTimeout(300);
+	await waitForFrames(page, 3);
 }
 
 /**
@@ -62,21 +100,21 @@ async function scrollUpIncrementally(
 	page: Page,
 	totalPixels: number,
 	stepPx = 120,
-	stepDelay = 60,
 ): Promise<void> {
 	let remaining = totalPixels;
 	while (remaining > 0) {
 		const step = Math.min(stepPx, remaining);
 		await page.evaluate((px) => {
 			const el = document.getElementById("messages");
-			if (el) el.scrollTop = Math.max(0, el.scrollTop - px);
+			if (el) {
+				el.scrollTop = Math.max(0, el.scrollTop - px);
+				el.dispatchEvent(new Event("scroll"));
+			}
 		}, step);
 		remaining -= step;
-		if (remaining > 0) {
-			await page.waitForTimeout(stepDelay);
-		}
+		await waitForFrames(page, 1);
 	}
-	await page.waitForTimeout(500);
+	await waitForFrames(page, 3);
 }
 
 // ─── Message generation ─────────────────────────────────────────────────────
@@ -240,29 +278,12 @@ test.describe("Scroll Stability — Mobile", () => {
 		});
 
 		// Wait for all messages to render + initial scroll to bottom
-		await page.waitForTimeout(2000);
+		await waitForInitialRender(page, 10);
 
 		// Verify enough scrollable content exists
 		const scrollHeight = await getScrollHeight(page);
 		const clientHeight = await getClientHeight(page);
 		expect(scrollHeight).toBeGreaterThan(clientHeight * 3);
-
-		// ─── Simulate the mobile race condition ──────────────────────────
-		// On real mobile browsers, viewport changes (address bar show/hide)
-		// and content-visibility layout shifts can cause the user to appear
-		// "near bottom" (within the detach threshold) even while they are
-		// actually reading content above. When this happens, the scroll
-		// controller hasn't detached, so auto-scroll would fire.
-		//
-		// We simulate this by scrolling to just within the threshold (90px
-		// from bottom), then injecting a user_message that changes
-		// chatState.messages.length — the primary $effect trigger.
-		//
-		// With the buggy code: the $effect fires, scrollCtrl.isDetached is
-		//   false (we're within the threshold), scrollToBottom() fires →
-		//   snaps to exact bottom → scroll position changes.
-		// With the fix: the scroll controller only auto-scrolls when
-		//   actively streaming/processing, not on idle background events.
 
 		// Position ourselves 90px from bottom (within the 100px threshold)
 		const nearBottom = scrollHeight - clientHeight - 90;
@@ -276,8 +297,11 @@ test.describe("Scroll Stability — Mobile", () => {
 			text: "A message from another browser tab",
 		});
 
-		// Wait for reactive effects to settle
-		await page.waitForTimeout(1000);
+		// Wait for the injected message to render and reactive effects to settle
+		await expect(page.locator("#messages")).toContainText(
+			"A message from another browser tab",
+		);
+		await waitForFrames(page, 3);
 
 		// Assert: scroll should NOT have snapped to exact bottom.
 		// A new message was appended, but on an inactive session the
@@ -304,13 +328,12 @@ test.describe("Scroll Stability — Mobile", () => {
 			timeout: 15_000,
 		});
 
-		await page.waitForTimeout(2000);
+		await waitForInitialRender(page, 10);
 
 		// Scroll very far up — near the top of the conversation
 		const scrollHeight = await getScrollHeight(page);
 		const targetScroll = Math.max(0, Math.floor(scrollHeight * 0.1));
 		await scrollTo(page, targetScroll);
-		await page.waitForTimeout(800);
 
 		const scrollBefore = await getScrollTop(page);
 
@@ -335,7 +358,10 @@ test.describe("Scroll Stability — Mobile", () => {
 		});
 		wsMock.sendMessage({ type: "client_count", count: 4 });
 
-		await page.waitForTimeout(1000);
+		await expect(page.locator("#messages")).toContainText(
+			"Burst message from another tab",
+		);
+		await waitForFrames(page, 3);
 
 		const scrollAfter = await getScrollTop(page);
 		const drift = Math.abs(scrollAfter - scrollBefore);
@@ -359,14 +385,17 @@ test.describe("Scroll Stability — Mobile", () => {
 			timeout: 15_000,
 		});
 
-		await page.waitForTimeout(2000);
+		await waitForInitialRender(page, 10);
 
 		// First, force scroll to bottom to establish baseline
 		await page.evaluate(() => {
 			const el = document.getElementById("messages");
-			if (el) el.scrollTop = el.scrollHeight;
+			if (el) {
+				el.scrollTop = el.scrollHeight;
+				el.dispatchEvent(new Event("scroll"));
+			}
 		});
-		await page.waitForTimeout(500);
+		await waitForFrames(page, 3);
 
 		const scrollBtn = page.locator("#scroll-btn");
 
@@ -378,7 +407,6 @@ test.describe("Scroll Stability — Mobile", () => {
 
 		// Click it — should return to bottom
 		await scrollBtn.click();
-		await page.waitForTimeout(800);
 
 		// After clicking, button should be hidden (we're at bottom)
 		await expect(scrollBtn).toBeHidden({ timeout: 3000 });
@@ -455,7 +483,7 @@ test.describe("Scroll Controller — History Load", () => {
 			timeout: 15_000,
 		});
 
-		await page.waitForTimeout(2000);
+		await waitForInitialRender(page, 20);
 
 		// Count rendered message containers
 		const msgContainerCount = await page.evaluate(() => {
@@ -491,11 +519,10 @@ test.describe("Scroll Controller — Streaming", () => {
 			timeout: 15_000,
 		});
 
-		await page.waitForTimeout(2000);
+		await waitForInitialRender(page, 10);
 
 		// Simulate streaming: status:processing, then deltas
 		wsMock.sendMessage({ type: "status", status: "processing" });
-		await page.waitForTimeout(200);
 
 		// Send streaming deltas
 		for (let i = 0; i < 10; i++) {
@@ -503,16 +530,17 @@ test.describe("Scroll Controller — Streaming", () => {
 				type: "delta",
 				text: `Streaming content line ${i}. This is a fairly long line to ensure the scroll height changes meaningfully with each delta. `,
 			});
-			await page.waitForTimeout(100);
+			await waitForFrames(page, 1);
 		}
 
-		// While streaming, scroll should be near the bottom (auto-following)
-		const scrollTop = await getScrollTop(page);
-		const scrollHeight = await getScrollHeight(page);
-		const clientHeight = await getClientHeight(page);
-		const distFromBottom = scrollHeight - scrollTop - clientHeight;
+		await expect(page.locator("#messages")).toContainText(
+			"Streaming content line 9.",
+		);
 
-		expect(distFromBottom).toBeLessThan(100);
+		// While streaming, scroll should be near the bottom (auto-following)
+		await expect
+			.poll(() => getDistanceFromBottom(page), { timeout: 5_000 })
+			.toBeLessThan(100);
 
 		// Clean up streaming
 		wsMock.sendMessage({ type: "done", code: 0 });
@@ -535,25 +563,25 @@ test.describe("Scroll Controller — Streaming", () => {
 			timeout: 15_000,
 		});
 
-		await page.waitForTimeout(2000);
+		await waitForInitialRender(page, 10);
 
 		// Start streaming
 		wsMock.sendMessage({ type: "status", status: "processing" });
-		await page.waitForTimeout(200);
 		wsMock.sendMessage({ type: "delta", text: "Starting response..." });
-		await page.waitForTimeout(200);
+		await expect(page.locator("#messages")).toContainText(
+			"Starting response...",
+		);
 
 		// Scroll up while streaming using mouse wheel
 		const messagesEl = page.locator("#messages");
 		await messagesEl.hover();
 		await page.mouse.wheel(0, -500);
-		await page.waitForTimeout(300);
-
-		const scrollAfterWheel = await getScrollTop(page);
 
 		// Scroll-to-bottom button should be visible (we detached)
 		const scrollBtn = page.locator("#scroll-btn");
 		await expect(scrollBtn).toBeVisible({ timeout: 3000 });
+
+		const scrollAfterWheel = await getScrollTop(page);
 
 		// Continue streaming — should NOT snap back to bottom
 		for (let i = 0; i < 5; i++) {
@@ -561,8 +589,12 @@ test.describe("Scroll Controller — Streaming", () => {
 				type: "delta",
 				text: `More streaming content ${i}. `,
 			});
-			await page.waitForTimeout(150);
+			await waitForFrames(page, 1);
 		}
+		await expect(page.locator("#messages")).toContainText(
+			"More streaming content 4.",
+		);
+		await waitForFrames(page, 2);
 
 		// Scroll position should NOT have been forced to bottom
 		const scrollAfterMoreStreaming = await getScrollTop(page);
@@ -582,16 +614,12 @@ test.describe("Scroll Controller — Streaming", () => {
 
 		// Click button to re-follow
 		await scrollBtn.click();
-		await page.waitForTimeout(500);
 
-		// Now we should be at the bottom
-		const scrollAfterFollow = await getScrollTop(page);
-		const finalDist = scrollHeight - scrollAfterFollow - clientHeight;
-		// May not be exactly 0 due to timing, but should be close
-		expect(finalDist).toBeLessThan(150);
-
-		// Button should be hidden
+		// Button should be hidden and we should be near bottom
 		await expect(scrollBtn).toBeHidden({ timeout: 3000 });
+		await expect
+			.poll(() => getDistanceFromBottom(page), { timeout: 5_000 })
+			.toBeLessThan(150);
 
 		// Clean up
 		wsMock.sendMessage({ type: "done", code: 0 });
@@ -619,7 +647,7 @@ test.describe("Scroll Stability — Desktop", () => {
 			timeout: 15_000,
 		});
 
-		await page.waitForTimeout(2000);
+		await waitForInitialRender(page, 10);
 
 		const scrollHeight = await getScrollHeight(page);
 		const clientHeight = await getClientHeight(page);
@@ -647,7 +675,10 @@ test.describe("Scroll Stability — Desktop", () => {
 			text: "Desktop burst message",
 		});
 
-		await page.waitForTimeout(1000);
+		await expect(page.locator("#messages")).toContainText(
+			"Desktop burst message",
+		);
+		await waitForFrames(page, 3);
 
 		const scrollAfter = await getScrollTop(page);
 		const drift = Math.abs(scrollAfter - scrollBefore);
@@ -751,25 +782,20 @@ test.describe("Scroll Controller — Session Lifecycle", () => {
 			state: "hidden",
 			timeout: 15_000,
 		});
-		await page.waitForTimeout(2000);
+		await waitForInitialRender(page, 10);
 
 		// Session A should be at the bottom
-		const distA = await page.evaluate(() => {
-			const el = document.getElementById("messages");
-			return el ? el.scrollHeight - el.scrollTop - el.clientHeight : -1;
-		});
-		expect(distA).toBeLessThan(50);
+		await expect
+			.poll(() => getDistanceFromBottom(page), { timeout: 5_000 })
+			.toBeLessThan(50);
 
 		// Click on Session B in the sidebar
 		await page.locator('text="Session B"').click();
-		await page.waitForTimeout(3000);
 
 		// Session B should also be scrolled to the bottom
-		const distB = await page.evaluate(() => {
-			const el = document.getElementById("messages");
-			return el ? el.scrollHeight - el.scrollTop - el.clientHeight : -1;
-		});
-		expect(distB).toBeLessThan(50);
+		await expect
+			.poll(() => getDistanceFromBottom(page), { timeout: 5_000 })
+			.toBeLessThan(50);
 
 		// Verify Session B actually has content (not empty)
 		const msgCount = await page.evaluate(() => {
@@ -796,7 +822,7 @@ test.describe("Scroll Controller — Session Lifecycle", () => {
 			state: "hidden",
 			timeout: 15_000,
 		});
-		await page.waitForTimeout(2000);
+		await waitForInitialRender(page, 20);
 
 		// Count initial messages
 		const initialCount = await page.evaluate(() => {
@@ -807,8 +833,8 @@ test.describe("Scroll Controller — Session Lifecycle", () => {
 		await scrollUpIncrementally(page, 3000);
 		const scrollBefore = await getScrollTop(page);
 
-		// Wait for prepend to happen (HistoryLoader fires, loads from buffer)
-		await page.waitForTimeout(2000);
+		// Wait for layout/IntersectionObserver to settle
+		await waitForFrames(page, 5);
 
 		// Check if more messages were loaded
 		const afterCount = await page.evaluate(() => {
@@ -898,7 +924,7 @@ test.describe("Scroll Controller — Session Lifecycle", () => {
 			state: "hidden",
 			timeout: 15_000,
 		});
-		await page.waitForTimeout(1000);
+		await waitForFrames(page, 3);
 
 		// Simulate: user sent a message, server starts processing
 		wsMock.sendMessage({
@@ -906,7 +932,9 @@ test.describe("Scroll Controller — Session Lifecycle", () => {
 			text: "Hello, can you help me?",
 		});
 		wsMock.sendMessage({ type: "status", status: "processing" });
-		await page.waitForTimeout(300);
+		await expect(page.locator("#messages")).toContainText(
+			"Hello, can you help me?",
+		);
 
 		// Stream response
 		for (let i = 0; i < 8; i++) {
@@ -914,17 +942,17 @@ test.describe("Scroll Controller — Session Lifecycle", () => {
 				type: "delta",
 				text: `This is line ${i} of the response. It contains enough text to create vertical height in the scroll container for testing purposes. `,
 			});
-			await page.waitForTimeout(100);
+			await waitForFrames(page, 1);
 		}
 
-		await page.waitForTimeout(500);
+		await expect(page.locator("#messages")).toContainText(
+			"This is line 7 of the response.",
+		);
 
 		// Should be near the bottom — auto-scroll working for empty session
-		const distFromBottom = await page.evaluate(() => {
-			const el = document.getElementById("messages");
-			return el ? el.scrollHeight - el.scrollTop - el.clientHeight : -1;
-		});
-		expect(distFromBottom).toBeLessThan(100);
+		await expect
+			.poll(() => getDistanceFromBottom(page), { timeout: 5_000 })
+			.toBeLessThan(100);
 
 		// Should have rendered messages
 		const msgCount = await page.evaluate(() => {
@@ -953,29 +981,28 @@ test.describe("Scroll Controller — Session Lifecycle", () => {
 			state: "hidden",
 			timeout: 15_000,
 		});
-		await page.waitForTimeout(2000);
+		await waitForInitialRender(page, 10);
 
 		// ── Turn 1: stream and complete ──
 		wsMock.sendMessage({ type: "status", status: "processing" });
-		await page.waitForTimeout(200);
 
 		for (let i = 0; i < 5; i++) {
 			wsMock.sendMessage({
 				type: "delta",
 				text: `Turn 1 content line ${i}. Adding enough text to grow the scroll height meaningfully. `,
 			});
-			await page.waitForTimeout(80);
+			await waitForFrames(page, 1);
 		}
 		wsMock.sendMessage({ type: "done", code: 0 });
 		wsMock.sendMessage({ type: "status", status: "idle" });
-		await page.waitForTimeout(500);
+		await expect(page.locator("#messages")).toContainText(
+			"Turn 1 content line 4.",
+		);
 
 		// Should be at bottom after turn 1
-		let dist = await page.evaluate(() => {
-			const el = document.getElementById("messages");
-			return el ? el.scrollHeight - el.scrollTop - el.clientHeight : -1;
-		});
-		expect(dist).toBeLessThan(100);
+		await expect
+			.poll(() => getDistanceFromBottom(page), { timeout: 5_000 })
+			.toBeLessThan(100);
 
 		// ── Turn 2: new user message then stream ──
 		wsMock.sendMessage({
@@ -983,25 +1010,24 @@ test.describe("Scroll Controller — Session Lifecycle", () => {
 			text: "Follow-up question for turn 2",
 		});
 		wsMock.sendMessage({ type: "status", status: "processing" });
-		await page.waitForTimeout(200);
 
 		for (let i = 0; i < 5; i++) {
 			wsMock.sendMessage({
 				type: "delta",
 				text: `Turn 2 content line ${i}. More text to ensure scrolling continues to work on subsequent turns. `,
 			});
-			await page.waitForTimeout(80);
+			await waitForFrames(page, 1);
 		}
 		wsMock.sendMessage({ type: "done", code: 0 });
 		wsMock.sendMessage({ type: "status", status: "idle" });
-		await page.waitForTimeout(500);
+		await expect(page.locator("#messages")).toContainText(
+			"Turn 2 content line 4.",
+		);
 
 		// Should still be at bottom after turn 2
-		dist = await page.evaluate(() => {
-			const el = document.getElementById("messages");
-			return el ? el.scrollHeight - el.scrollTop - el.clientHeight : -1;
-		});
-		expect(dist).toBeLessThan(100);
+		await expect
+			.poll(() => getDistanceFromBottom(page), { timeout: 5_000 })
+			.toBeLessThan(100);
 	});
 
 	test("large session replay buffer consumed on scroll-up", async ({
@@ -1022,7 +1048,7 @@ test.describe("Scroll Controller — Session Lifecycle", () => {
 			state: "hidden",
 			timeout: 15_000,
 		});
-		await page.waitForTimeout(3000);
+		await waitForInitialRender(page, 20);
 
 		// Count initial messages (should be ~50 due to paging)
 		const initialCount = await page.evaluate(() => {
@@ -1032,11 +1058,8 @@ test.describe("Scroll Controller — Session Lifecycle", () => {
 		expect(initialCount).toBeGreaterThan(20);
 
 		// Scroll to the very top to trigger HistoryLoader
-		await page.evaluate(() => {
-			const el = document.getElementById("messages");
-			if (el) el.scrollTop = 0;
-		});
-		await page.waitForTimeout(2000);
+		await scrollTo(page, 0);
+		await waitForFrames(page, 5);
 
 		// More messages should have loaded from the replay buffer
 		const afterCount = await page.evaluate(() => {
@@ -1131,14 +1154,12 @@ test.describe("Scroll Controller — Session Lifecycle", () => {
 			state: "hidden",
 			timeout: 15_000,
 		});
-		await page.waitForTimeout(2000);
+		await waitForInitialRender(page, 10);
 
 		// Verify Session A is at bottom
-		let dist = await page.evaluate(() => {
-			const el = document.getElementById("messages");
-			return el ? el.scrollHeight - el.scrollTop - el.clientHeight : -1;
-		});
-		expect(dist).toBeLessThan(50);
+		await expect
+			.poll(() => getDistanceFromBottom(page), { timeout: 5_000 })
+			.toBeLessThan(50);
 
 		// Scroll way up in Session A
 		await scrollUpIncrementally(page, SCROLL_UP_PX);
@@ -1149,14 +1170,11 @@ test.describe("Scroll Controller — Session Lifecycle", () => {
 
 		// Switch to Session B
 		await page.locator('text="Session B (short)"').click();
-		await page.waitForTimeout(3000);
 
 		// Session B should be at the bottom, regardless of A's scroll state
-		dist = await page.evaluate(() => {
-			const el = document.getElementById("messages");
-			return el ? el.scrollHeight - el.scrollTop - el.clientHeight : -1;
-		});
-		expect(dist).toBeLessThan(50);
+		await expect
+			.poll(() => getDistanceFromBottom(page), { timeout: 5_000 })
+			.toBeLessThan(50);
 
 		// Scroll-to-bottom button should NOT be visible on new session
 		await expect(scrollBtn).toBeHidden({ timeout: 3000 });

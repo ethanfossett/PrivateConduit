@@ -13,23 +13,20 @@ import {
 	OPENCODE_BASE_URL,
 } from "./helpers/server-connection.js";
 
-let serverAvailable = false;
+const initialHealth = await checkServerHealth();
+const serverAvailable = initialHealth?.healthy === true;
+const skipLiveTests = !serverAvailable && !process.env["CI"];
 
-beforeAll(async () => {
-	const health = await checkServerHealth();
-	serverAvailable = health?.healthy === true;
+beforeAll(() => {
 	if (!serverAvailable) {
+		if (process.env["CI"]) {
+			throw new Error(
+				"OpenCode server not running (CI=true forbids skipping contract tests)",
+			);
+		}
 		console.warn("⚠️  OpenCode server not running — skipping contract tests");
 	}
 });
-
-function skipIfNoServer() {
-	if (!serverAvailable) {
-		console.warn("SKIP: No OpenCode server available");
-		return true;
-	}
-	return false;
-}
 
 describe("AC1 — SSE Event Shape Validation (v2)", () => {
 	// Pure parsing checks (no server required).
@@ -53,103 +50,109 @@ describe("AC1 — SSE Event Shape Validation (v2)", () => {
 	});
 
 	describe("Project event stream (/api/event)", () => {
-		it("emits a v2 server.connected event on connection", async () => {
-			if (skipIfNoServer()) return;
+		it.skipIf(skipLiveTests)(
+			"emits a v2 server.connected event on connection",
+			async () => {
+				const events: Array<{ type: string; data: string }> = [];
+				const { controller, ready } = connectSSE("/event", (evt) => {
+					events.push(evt);
+				});
 
-			const events: Array<{ type: string; data: string }> = [];
-			const { controller, ready } = connectSSE("/event", (evt) => {
-				events.push(evt);
-			});
+				await ready;
+				await new Promise((r) => setTimeout(r, 1000));
+				controller.abort();
 
-			await ready;
-			await new Promise((r) => setTimeout(r, 1000));
-			controller.abort();
+				expect(events.length).toBeGreaterThanOrEqual(1);
+				// biome-ignore lint/style/noNonNullAssertion: guarded by prior assertion
+				const first = JSON.parse(events[0]!.data);
+				expect(typeof first.type).toBe("string");
+				expect(first.type).toBe("server.connected");
+				expect(typeof first.data).toBe("object");
+				expect(typeof first.id).toBe("string");
+				// `created` and `location` are present on session-scoped events; the
+				// connection event may omit them. Validate when present.
+				if (first.created !== undefined) {
+					expect(typeof first.created).toBe("number");
+				}
+				if (first.location !== undefined) {
+					expect(typeof first.location).toBe("object");
+				}
+			},
+		);
 
-			expect(events.length).toBeGreaterThanOrEqual(1);
-			// biome-ignore lint/style/noNonNullAssertion: guarded by prior assertion
-			const first = JSON.parse(events[0]!.data);
-			expect(typeof first.type).toBe("string");
-			expect(first.type).toBe("server.connected");
-			expect(typeof first.data).toBe("object");
-			expect(typeof first.id).toBe("string");
-			// `created` and `location` are present on session-scoped events; the
-			// connection event may omit them. Validate when present.
-			if (first.created !== undefined) {
-				expect(typeof first.created).toBe("number");
-			}
-			if (first.location !== undefined) {
-				expect(typeof first.location).toBe("object");
-			}
-		});
+		it.skipIf(skipLiveTests)(
+			"events have { type, data } (plus optional id/created/location)",
+			async () => {
+				const events: Array<{ type: string; data: string }> = [];
+				const { controller, ready } = connectSSE("/event", (evt) => {
+					events.push(evt);
+				});
 
-		it("events have { type, data } (plus optional id/created/location)", async () => {
-			if (skipIfNoServer()) return;
+				await ready;
+				await new Promise((r) => setTimeout(r, 1000));
+				controller.abort();
 
-			const events: Array<{ type: string; data: string }> = [];
-			const { controller, ready } = connectSSE("/event", (evt) => {
-				events.push(evt);
-			});
-
-			await ready;
-			await new Promise((r) => setTimeout(r, 1000));
-			controller.abort();
-
-			for (const evt of events) {
-				const parsed = JSON.parse(evt.data);
-				expect(typeof parsed.type).toBe("string");
-				expect(typeof parsed.data).toBe("object");
-			}
-		});
+				for (const evt of events) {
+					const parsed = JSON.parse(evt.data);
+					expect(typeof parsed.type).toBe("string");
+					expect(typeof parsed.data).toBe("object");
+				}
+			},
+		);
 	});
 
 	describe("Event type enumeration", () => {
-		it("server.connected identifies the stream", async () => {
-			if (skipIfNoServer()) return;
+		it.skipIf(skipLiveTests)(
+			"server.connected identifies the stream",
+			async () => {
+				const events: Array<{ type: string; data: string }> = [];
+				const { controller, ready } = connectSSE("/event", (evt) => {
+					events.push(evt);
+				});
 
-			const events: Array<{ type: string; data: string }> = [];
-			const { controller, ready } = connectSSE("/event", (evt) => {
-				events.push(evt);
-			});
+				await ready;
+				await new Promise((r) => setTimeout(r, 500));
+				controller.abort();
 
-			await ready;
-			await new Promise((r) => setTimeout(r, 500));
-			controller.abort();
-
-			const connected = events
-				.map((e) => JSON.parse(e.data))
-				.find((e: { type: string }) => e.type === "server.connected");
-			expect(connected).toBeDefined();
-			expect(connected.data?.stream).toMatch(/\S/);
-		});
+				const connected = events
+					.map((e) => JSON.parse(e.data))
+					.find((e: { type: string }) => e.type === "server.connected");
+				expect(connected).toBeDefined();
+				expect(connected.data?.stream).toMatch(/\S/);
+			},
+		);
 	});
 
 	describe("SSE wire format", () => {
-		it("events are delivered as 'data:' lines with valid JSON", async () => {
-			if (skipIfNoServer()) return;
+		it.skipIf(skipLiveTests)(
+			"events are delivered as 'data:' lines with valid JSON",
+			async () => {
+				const controller = new AbortController();
+				const res = await fetch(`${OPENCODE_BASE_URL}/event`, {
+					signal: controller.signal,
+					headers: { Accept: "text/event-stream", ...authHeaders() },
+				});
 
-			const controller = new AbortController();
-			const res = await fetch(`${OPENCODE_BASE_URL}/event`, {
-				signal: controller.signal,
-				headers: { Accept: "text/event-stream", ...authHeaders() },
-			});
+				expect(res.ok).toBe(true);
+				const contentType = res.headers.get("content-type") ?? "";
+				expect(contentType).toContain("text/event-stream");
 
-			expect(res.ok).toBe(true);
-			const contentType = res.headers.get("content-type") ?? "";
-			expect(contentType).toContain("text/event-stream");
+				// biome-ignore lint/style/noNonNullAssertion: guarded by res.ok
+				const reader = res.body!.getReader();
+				const { value } = await reader.read();
+				controller.abort();
 
-			// biome-ignore lint/style/noNonNullAssertion: guarded by res.ok
-			const reader = res.body!.getReader();
-			const { value } = await reader.read();
-			controller.abort();
+				const text = new TextDecoder().decode(value);
+				const dataLines = text
+					.split("\n")
+					.filter((l) => l.startsWith("data: "));
+				expect(dataLines.length).toBeGreaterThanOrEqual(1);
 
-			const text = new TextDecoder().decode(value);
-			const dataLines = text.split("\n").filter((l) => l.startsWith("data: "));
-			expect(dataLines.length).toBeGreaterThanOrEqual(1);
-
-			for (const line of dataLines) {
-				const json = line.slice(6);
-				expect(() => JSON.parse(json)).not.toThrow();
-			}
-		});
+				for (const line of dataLines) {
+					const json = line.slice(6);
+					expect(() => JSON.parse(json)).not.toThrow();
+				}
+			},
+		);
 	});
 });

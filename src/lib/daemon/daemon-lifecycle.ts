@@ -239,22 +239,41 @@ export function startHttpServer(ctx: DaemonLifecycleContext): Promise<void> {
 }
 
 /** Gracefully close the HTTP server. */
-export function closeHttpServer(ctx: DaemonLifecycleContext): Promise<void> {
+export function closeHttpServer(
+	ctx: DaemonLifecycleContext,
+	timeoutMs = SHUTDOWN_TIMEOUT_MS,
+): Promise<void> {
 	return new Promise((resolve) => {
-		if (!ctx.httpServer) {
+		const server = ctx.httpServer;
+		if (!server) {
 			resolve();
 			return;
 		}
+		const upgradeServer = ctx.upgradeServer;
 
-		const timeout = setTimeout(() => {
-			resolve();
-		}, SHUTDOWN_TIMEOUT_MS);
-
-		ctx.httpServer.close(() => {
+		let settled = false;
+		const finish = () => {
+			if (settled) return;
+			settled = true;
 			clearTimeout(timeout);
 			ctx.httpServer = null;
+			ctx.upgradeServer = null;
 			resolve();
+		};
+
+		const timeout = setTimeout(() => {
+			server.closeAllConnections?.();
+			upgradeServer?.closeAllConnections?.();
+			finish();
+		}, timeoutMs);
+
+		server.close(() => {
+			finish();
 		});
+		// Close idle keep-alive sockets immediately so shutdown doesn't stall
+		// for SHUTDOWN_TIMEOUT_MS waiting on idle browser/proxy pools.
+		server.closeIdleConnections?.();
+		upgradeServer?.closeIdleConnections?.();
 	});
 }
 
@@ -438,22 +457,33 @@ export function startOnboardingServer(
 /** Gracefully close the onboarding server. */
 export function closeOnboardingServer(
 	ctx: DaemonLifecycleContext,
+	timeoutMs = SHUTDOWN_TIMEOUT_MS,
 ): Promise<void> {
 	return new Promise((resolve) => {
-		if (!ctx.onboardingServer) {
+		const server = ctx.onboardingServer;
+		if (!server) {
 			resolve();
 			return;
 		}
 
-		const timeout = setTimeout(() => {
-			resolve();
-		}, SHUTDOWN_TIMEOUT_MS);
-
-		ctx.onboardingServer.close(() => {
+		let settled = false;
+		const finish = () => {
+			if (settled) return;
+			settled = true;
 			clearTimeout(timeout);
 			ctx.onboardingServer = null;
 			resolve();
+		};
+
+		const timeout = setTimeout(() => {
+			server.closeAllConnections?.();
+			finish();
+		}, timeoutMs);
+
+		server.close(() => {
+			finish();
 		});
+		server.closeIdleConnections?.();
 	});
 }
 

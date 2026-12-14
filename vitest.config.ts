@@ -28,7 +28,7 @@ export default defineConfig({
 				extends: true,
 				test: {
 					name: "unit",
-					include: ["test/unit/**/*.test.ts", "test/fixture/**/*.test.ts"],
+					include: ["test/unit/**/*.test.ts", "test/fixtures/**/*.test.ts"],
 					exclude: ["test/unit/components/**/*.test.ts"],
 					testTimeout: 10_000,
 					hookTimeout: 10_000,
@@ -38,18 +38,8 @@ export default defineConfig({
 		],
 		coverage: {
 			provider: "v8",
-			include: [
-				"src/lib/instance/instance-manager.ts",
-				"src/lib/daemon/daemon.ts",
-				"src/lib/daemon/daemon-ipc.ts",
-				"src/lib/daemon/ipc-protocol.ts",
-				"src/lib/bridges/client-init.ts",
-				"src/lib/daemon/config-persistence.ts",
-				"src/lib/frontend/stores/instance.svelte.ts",
-				"src/bin/cli-utils.ts",
-				"src/bin/cli-core.ts",
-				"src/lib/shared-types.ts",
-			],
+			include: ["src/lib/**/*.ts"],
+			exclude: ["src/lib/**/*.d.ts", "src/lib/frontend/main.ts"],
 			reporter: ["text", "json-summary"],
 			thresholds: {
 				lines: 70,
