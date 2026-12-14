@@ -39,12 +39,12 @@ export default defineConfig({
 		coverage: {
 			provider: "v8",
 			include: [
-				"src/lib/instance-manager.ts",
-				"src/lib/daemon.ts",
-				"src/lib/daemon-ipc.ts",
-				"src/lib/ipc-protocol.ts",
-				"src/lib/client-init.ts",
-				"src/lib/config-persistence.ts",
+				"src/lib/instance/instance-manager.ts",
+				"src/lib/daemon/daemon.ts",
+				"src/lib/daemon/daemon-ipc.ts",
+				"src/lib/daemon/ipc-protocol.ts",
+				"src/lib/bridges/client-init.ts",
+				"src/lib/daemon/config-persistence.ts",
 				"src/lib/frontend/stores/instance.svelte.ts",
 				"src/bin/cli-utils.ts",
 				"src/bin/cli-core.ts",

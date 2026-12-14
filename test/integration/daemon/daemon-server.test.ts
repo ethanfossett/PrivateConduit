@@ -11,7 +11,7 @@
 // - WS upgrade rejection for non-matching URLs
 // - Instance status broadcast and health checking
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -62,7 +62,9 @@ describe("Daemon WS upgrade — waitForRelay integration", () => {
 		const port = d.port;
 
 		// Add project without relay (simulates no OpenCode instance available)
-		await d.addProject("/home/user/ws-test-app");
+		const projectDir = join(tmpDir, "ws-test-app");
+		mkdirSync(projectDir, { recursive: true });
+		await d.addProject(projectDir);
 		const slug = "ws-test-app";
 
 		// Project should be registering (no relay yet)
@@ -84,6 +86,7 @@ describe("Daemon WS upgrade — waitForRelay integration", () => {
 			port,
 			path: `/p/${slug}/ws`,
 			headers: {
+				Origin: `http://127.0.0.1:${port}`,
 				Connection: "Upgrade",
 				Upgrade: "websocket",
 				"Sec-WebSocket-Version": "13",
@@ -120,31 +123,43 @@ describe("Daemon WS upgrade — waitForRelay integration", () => {
 		await d.start();
 		const port = d.port;
 
-		const error = await new Promise<Error>((resolve) => {
-			const req = http.request({
-				hostname: "127.0.0.1",
-				port,
-				path: "/p/ghost/ws",
-				headers: {
-					Connection: "Upgrade",
-					Upgrade: "websocket",
-					"Sec-WebSocket-Version": "13",
-					"Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
-				},
-			});
-			const timeout = setTimeout(() => {
-				req.destroy();
-				resolve(new Error("timed out"));
-			}, 5000);
-			req.on("error", (err) => {
-				clearTimeout(timeout);
-				resolve(err);
-			});
-			req.end();
-		});
+		const result = await new Promise<{ statusCode: number } | { error: Error }>(
+			(resolve) => {
+				const req = http.request({
+					hostname: "127.0.0.1",
+					port,
+					path: "/p/ghost/ws",
+					headers: {
+						Origin: `http://127.0.0.1:${port}`,
+						Connection: "Upgrade",
+						Upgrade: "websocket",
+						"Sec-WebSocket-Version": "13",
+						"Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+					},
+				});
+				const timeout = setTimeout(() => {
+					req.destroy();
+					resolve({ error: new Error("timed out") });
+				}, 5000);
+				req.on("response", (res) => {
+					clearTimeout(timeout);
+					res.resume();
+					resolve({ statusCode: res.statusCode ?? 0 });
+				});
+				req.on("error", (err) => {
+					clearTimeout(timeout);
+					resolve({ error: err });
+				});
+				req.end();
+			},
+		);
 
-		// Socket should be destroyed by the daemon (connection reset or closed)
-		expect(error).toBeDefined();
+		// Daemon immediately rejects non-existent slug (503 or socket reset, never timing out)
+		if ("error" in result) {
+			expect(result.error.message).not.toBe("timed out");
+		} else {
+			expect(result.statusCode).toBe(503);
+		}
 
 		await d.stop();
 	});
@@ -155,7 +170,9 @@ describe("Daemon WS upgrade — waitForRelay integration", () => {
 		const port = d.port;
 
 		// Add a project, then make it enter "error" state
-		await d.addProject("/home/user/error-app");
+		const errorProjectDir = join(tmpDir, "error-app");
+		mkdirSync(errorProjectDir, { recursive: true });
+		await d.addProject(errorProjectDir);
 		const slug = "error-app";
 
 		// Start relay with a factory that rejects — this transitions to "error" state
@@ -176,6 +193,7 @@ describe("Daemon WS upgrade — waitForRelay integration", () => {
 					port,
 					path: `/p/${slug}/ws`,
 					headers: {
+						Origin: `http://127.0.0.1:${port}`,
 						Connection: "Upgrade",
 						Upgrade: "websocket",
 						"Sec-WebSocket-Version": "13",
@@ -220,6 +238,7 @@ describe("Daemon WS upgrade — waitForRelay integration", () => {
 				port,
 				path: "/invalid",
 				headers: {
+					Origin: `http://127.0.0.1:${port}`,
 					Connection: "Upgrade",
 					Upgrade: "websocket",
 					"Sec-WebSocket-Version": "13",

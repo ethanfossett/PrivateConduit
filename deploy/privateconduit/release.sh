@@ -85,6 +85,9 @@ run_playwright_replay() {
     env \
         -u CONDUIT_PIN_HASH \
         -u CONDUIT_DEPLOYMENT_CHANNEL \
+        -u CONDUIT_ALLOWED_ROOTS \
+        -u CONDUIT_ALLOW_SENSITIVE_FILES \
+        -u OPENCODE_SERVER_PASSWORD \
         -u CONDUIT_CHAT_NODECODE_API_KEY \
         -u CONDUIT_CHAT_OPENCODE_URL \
         -u CONDUIT_CHAT_OPENCODE_PASSWORD \
@@ -107,6 +110,16 @@ run_playwright_replay() {
             --output="$staging/e2e-artifacts" \
             test/e2e/specs/conversation.spec.ts \
             test/e2e/specs/pin-page.spec.ts \
+            test/e2e/specs/smoke.spec.ts \
+            test/e2e/specs/chat.spec.ts \
+            test/e2e/specs/chat-lifecycle.spec.ts \
+            test/e2e/specs/sessions.spec.ts \
+            test/e2e/specs/client-recovery.spec.ts \
+            test/e2e/specs/terminal.spec.ts \
+            test/e2e/specs/permissions.spec.ts \
+            test/e2e/specs/track3-ux-privacy.spec.ts \
+            test/e2e/specs/track4-workspace.spec.ts \
+            test/e2e/specs/coding-workflows.spec.ts \
             </dev/null
 }
 
@@ -200,11 +213,29 @@ smoke_once() {
     code="${resp##*$'\n'}"
     body="${resp%$'\n'*}"
     [[ "$code" == "$projects_status" ]] || return 1
+    local coding_slug=""
     if [[ "$projects_status" == "200" ]]; then
         jq -e '.projects | type == "array"' >/dev/null 2>&1 <<<"$body" || return 1
+        coding_slug="$(jq -r '([.projects[] | select(.status == "ready" or .status == "registering")][0].slug // .projects[0].slug) // empty' <<<"$body" 2>/dev/null || true)"
     fi
 
     if [[ "$access_mode" == "tailnet" ]]; then
+        resp="$(smoke_http "$origin/api/status" || true)"
+        code="${resp##*$'\n'}"
+        body="${resp%$'\n'*}"
+        [[ "$code" == "200" ]] &&
+            jq -e '.ok == true and (.projects | type == "array")' >/dev/null 2>&1 <<<"$body" ||
+            return 1
+
+        if [[ -n "$coding_slug" && "$coding_slug" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            resp="$(smoke_http "$origin/p/$coding_slug/api/status" || true)"
+            code="${resp##*$'\n'}"
+            body="${resp%$'\n'*}"
+            [[ "$code" == "200" ]] &&
+                jq -e '.status == "ready" or .status == "registering" or .status == "error"' >/dev/null 2>&1 <<<"$body" ||
+                return 1
+        fi
+
         resp="$(smoke_http "$origin/api/chat" || true)"
         code="${resp##*$'\n'}"
         body="${resp%$'\n'*}"
@@ -214,6 +245,20 @@ smoke_once() {
         code="${resp##*$'\n'}"
         [[ "$code" == "200" ]] || return 1
     else
+        resp="$(smoke_http "$origin/api/status" || true)"
+        code="${resp##*$'\n'}"
+        body="${resp%$'\n'*}"
+        [[ "$code" == "401" ]] &&
+            jq -e '.error.code == "AUTH_REQUIRED"' >/dev/null 2>&1 <<<"$body" ||
+            return 1
+
+        resp="$(smoke_http "$origin/p/_smoke/api/status" || true)"
+        code="${resp##*$'\n'}"
+        body="${resp%$'\n'*}"
+        [[ "$code" == "401" ]] &&
+            jq -e '.error.code == "AUTH_REQUIRED"' >/dev/null 2>&1 <<<"$body" ||
+            return 1
+
         resp="$(smoke_http "$origin/api/chat" || true)"
         code="${resp##*$'\n'}"
         body="${resp%$'\n'*}"
@@ -252,7 +297,7 @@ smoke() {
         sleep 0.5
     done
     if [[ "$ready" -ne 1 ]]; then
-        echo "Health, authentication, or Chat check failed on $channel." >&2
+        echo "Health, authentication, Chat, or Coding check failed on $channel." >&2
         return 1
     fi
     if [[ "$access_mode" == "pin" ]]; then
@@ -312,6 +357,10 @@ build_release() {
         "$python3_bin" -B -m unittest discover -s deploy/search -v &&
         "$python3_bin" -B -m unittest discover -s deploy/chat/voice -v &&
         pnpm build &&
+        pnpm exec vitest run --config vitest.build.config.ts &&
+        env -u OPENCODE_SERVER_PASSWORD -u CONDUIT_ALLOWED_ROOTS -u CONDUIT_ALLOW_SENSITIVE_FILES \
+            pnpm exec vitest run --config vitest.integration.config.ts \
+            --exclude test/integration/media-generation.integration.ts &&
         run_playwright_replay "$staging" "$chromium_bin" &&
         "$node_bin" "$staging/source/deploy/privateconduit/stamp.mjs" "$staging" "$sha" &&
         touch "$staging/verified"

@@ -325,8 +325,11 @@ describe("Integration: Per-Tab Sessions", () => {
 			providerId: "per-tab-test-provider",
 		});
 
-		// Client2 should receive model_info (same session)
-		const modelMsg = await client2.waitFor("model_info", { timeout: 5000 });
+		// Client2 should receive the updated model_info (same session)
+		const modelMsg = await client2.waitFor("model_info", {
+			timeout: 5000,
+			predicate: (m) => m["model"] === "per-tab-test-model",
+		});
 		expect(modelMsg["model"]).toBe("per-tab-test-model");
 		expect(modelMsg["provider"]).toBe("per-tab-test-provider");
 

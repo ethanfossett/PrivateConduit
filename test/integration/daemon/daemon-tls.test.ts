@@ -264,12 +264,18 @@ describe("Daemon TLS integration", () => {
 			await d.start();
 			const port = d.port;
 
-			// HTTPS GET /health should work
+			// HTTPS GET /health stays minimal (unauthenticated), while /api/status exposes tlsEnabled
 			const { status, body } = await httpsGet(port, "/health");
 			expect(status).toBe(200);
 			const parsed = JSON.parse(body);
 			expect(parsed.ok).toBe(true);
-			expect(parsed.tlsEnabled).toBe(true);
+			expect(parsed.tlsEnabled).toBeUndefined();
+
+			const statusRes = await httpsGet(port, "/api/status");
+			expect(statusRes.status).toBe(200);
+			const statusParsed = JSON.parse(statusRes.body);
+			expect(statusParsed.ok).toBe(true);
+			expect(statusParsed.tlsEnabled).toBe(true);
 
 			await d.stop();
 		},

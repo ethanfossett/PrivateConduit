@@ -2,35 +2,18 @@
 // Background daemon that persists across terminal sessions. Manages the HTTP
 // server, multiple projects, and communicates with CLI via Unix socket IPC.
 
-import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import type { Server as HttpServer } from "node:http";
 import type { Server as NetServer, Socket } from "node:net";
-import { homedir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AuthManager } from "../auth.js";
-import {
-	type ChatService,
-	configuredChatPorts,
-	createConfiguredChat,
-} from "../chat/service.js";
-import {
-	ensureCerts,
-	getAllIPs,
-	getTailscaleIP,
-	type TlsCerts,
-} from "../cli/tls.js";
-import {
-	DAEMON_SHUTDOWN_DELAY_MS,
-	DEFAULT_OPENCODE_PORT,
-	DEFAULT_OPENCODE_URL,
-} from "../constants.js";
+import { type ChatService, configuredChatPorts } from "../chat/service.js";
+import { getAllIPs, getTailscaleIP, type TlsCerts } from "../cli/tls.js";
+import { DEFAULT_OPENCODE_PORT } from "../constants.js";
 import { DEFAULT_CONFIG_DIR, DEFAULT_PORT } from "../env.js";
 import { formatErrorDetail } from "../errors.js";
-import {
-	InstanceManager,
-	isLoopbackUrl,
-} from "../instance/instance-manager.js";
+import { InstanceManager } from "../instance/instance-manager.js";
 import {
 	detectSandboxPosture,
 	type SandboxPosture,
@@ -44,12 +27,7 @@ import {
 	setLogLevel,
 } from "../logger.js";
 import type { ProjectRelay } from "../relay/relay-stack.js";
-import { RequestRouter } from "../server/http-router.js";
-import { isAllowedWsOrigin } from "../server/origin.js";
-import {
-	isHardBlockedPath,
-	validateWorkspaceDirectory,
-} from "../server/path-containment.js";
+import type { RequestRouter } from "../server/http-router.js";
 import type { PushNotificationManager } from "../server/push.js";
 import type { OpenCodeInstance, StoredProject } from "../types.js";
 import { generateSlug } from "../utils.js";
@@ -57,11 +35,32 @@ import { AsyncTracker } from "./async-tracker.js";
 import {
 	clearCrashInfo,
 	type DaemonConfig,
-	loadDaemonConfig,
 	saveDaemonConfig,
-	syncRecentProjects,
 } from "./config-persistence.js";
 import { CrashCounter } from "./crash-counter.js";
+import {
+	buildDaemonIPCCallbacks,
+	buildDaemonRelayFactory,
+	createDaemonChatService,
+	createDaemonRequestRouter,
+	initPushManager,
+	setupDaemonTls,
+	startBackgroundServices,
+	wireInstanceHealthAndStatus,
+} from "./daemon-bootstrap.js";
+import {
+	buildConfig as buildDaemonConfigImpl,
+	ConfigSaveQueue,
+	rehydrateDaemonConfig,
+	resolveAndValidateProjectPath,
+	syncDaemonRecentProjects,
+} from "./daemon-config-store.js";
+import {
+	discoverProjects as discoverProjectsImpl,
+	prefetchSessionCounts as prefetchSessionCountsImpl,
+	resolveSmartDefaultInstance,
+	startDaemonPortScanner,
+} from "./daemon-discovery.js";
 import {
 	closeHttpServer as closeHttpServerImpl,
 	closeIPCServer as closeIPCServerImpl,
@@ -75,29 +74,23 @@ import {
 	buildSpawnConfig as buildSpawnConfigImpl,
 	spawnDaemon,
 } from "./daemon-spawn.js";
-import {
-	findFreePort,
-	isOpencodeInstalled,
-	probeOpenCode,
-	probeOpenCodePort,
-} from "./daemon-utils.js";
-import { KeepAwake } from "./keep-awake.js";
+import { attachWebSocketUpgradeHandler } from "./daemon-ws-upgrade.js";
+import type { KeepAwake } from "./keep-awake.js";
 import {
 	cleanupStalePidFiles,
 	removePidFile,
 	removeSocketFile,
 	writePidFile,
 } from "./pid-manager.js";
-import { PortScanner, type ScanResult } from "./port-scanner.js";
+import type { PortScanner } from "./port-scanner.js";
 import { ProjectRegistry } from "./project-registry.js";
 import { ServiceRegistry } from "./service-registry.js";
 import {
 	installSignalHandlers,
 	removeSignalHandlers,
 } from "./signal-handlers.js";
-import { StorageMonitor } from "./storage-monitor.js";
-import { isVersionCheckEnabled, VersionChecker } from "./version-check.js";
-import { createCodeWorktree, readCodeReview } from "./workstation-git.js";
+import type { StorageMonitor } from "./storage-monitor.js";
+import type { VersionChecker } from "./version-check.js";
 
 /**
  * Default frontend directory resolved relative to this file.
@@ -249,8 +242,9 @@ export class Daemon {
 	private router: RequestRouter | null = null;
 	private chat: ChatService | undefined;
 
-	// Crash counter
+	// Crash counter & config save queue
 	private readonly crashCounter = new CrashCounter();
+	private readonly configSaveQueue = new ConfigSaveQueue();
 
 	// Structured logger — initialised in the constructor after setLogLevel()
 	private readonly log: Logger;
@@ -318,73 +312,11 @@ export class Daemon {
 			this.log.info({ slug }, "Project removed"),
 		);
 
-		// Inject auth-aware health checker so health polls authenticate with
-		// OpenCode's Basic Auth when OPENCODE_SERVER_PASSWORD is set.
-		// Supports per-instance passwords: instance.env.OPENCODE_SERVER_PASSWORD
-		// takes precedence over the global process.env.OPENCODE_SERVER_PASSWORD.
-		//
-		// Read directly from process.env (not ENV) because ENV captures values
-		// at module load time, but the daemon constructor may run after env vars
-		// are set (e.g. in tests or dynamic configuration).
-		const globalPassword = process.env["OPENCODE_SERVER_PASSWORD"];
-		const globalUsername =
-			process.env["OPENCODE_SERVER_USERNAME"] ?? "opencode";
-
-		this.instanceManager.setHealthChecker(
-			async (port: number, instance: OpenCodeInstance) => {
-				const configuredUrl =
-					this.instanceManager.getExternalUrl(instance.id) ??
-					`http://127.0.0.1:${port}`;
-				const baseUrl = configuredUrl.replace(/\/+$/, "");
-				const healthUrl = `${baseUrl}/api/location`;
-				const password =
-					instance.env?.["OPENCODE_SERVER_PASSWORD"] ??
-					(isLoopbackUrl(healthUrl) ? globalPassword : undefined);
-				const headers: Record<string, string> = {};
-				if (password) {
-					const username =
-						instance.env?.["OPENCODE_SERVER_USERNAME"] ?? globalUsername;
-					const encoded = Buffer.from(`${username}:${password}`).toString(
-						"base64",
-					);
-					headers["Authorization"] = `Basic ${encoded}`;
-				}
-				const initHeaders =
-					Object.keys(headers).length > 0 ? { headers } : undefined;
-				try {
-					const res = await fetch(healthUrl, {
-						...initHeaders,
-						signal: AbortSignal.any([
-							this.tracker.signal,
-							AbortSignal.timeout(5_000),
-						]),
-					});
-					if (res.ok) return true;
-					if (res.status === 404) {
-						const fallbackRes = await fetch(`${baseUrl}/health`, {
-							...initHeaders,
-							signal: AbortSignal.any([
-								this.tracker.signal,
-								AbortSignal.timeout(5_000),
-							]),
-						});
-						return fallbackRes.ok;
-					}
-					return false;
-				} catch {
-					return false;
-				}
-			},
+		wireInstanceHealthAndStatus(
+			this.instanceManager,
+			this.registry,
+			this.tracker,
 		);
-
-		// Broadcast instance status changes to all connected browser clients
-		this.instanceManager.on("status_changed", (instance: OpenCodeInstance) => {
-			this.registry.broadcastToAll({
-				type: "instance_status",
-				instanceId: instance.id,
-				status: instance.status,
-			});
-		});
 
 		// Backward compatibility: create "default" instance from opencodeUrl
 		const initialUrl = options?.opencodeUrl ?? null;
@@ -422,8 +354,6 @@ export class Daemon {
 
 		// Record crash for crash-counter tracking
 		this.crashCounter.record();
-
-		// Check crash counter
 		if (this.crashCounter.shouldGiveUp()) {
 			throw new Error(
 				"Daemon crashed too many times within crash window — giving up",
@@ -434,350 +364,86 @@ export class Daemon {
 		writePidFile(this.configDir, this.pidPath);
 		this.log.debug(`[startup:${elapsed()}] PID file + crash counter done`);
 
-		// Rehydrate instances from persisted config (so relays can pick them up
-		// before HTTP/IPC servers start).
-		const savedConfig = loadDaemonConfig(this.configDir);
+		// Rehydrate instances, projects, dismissed paths, and keep-awake config
 		const chatPorts = new Set(configuredChatPorts());
-		if (savedConfig?.instances) {
-			for (const inst of savedConfig.instances) {
-				if (
-					chatPorts.has(inst.port) &&
-					inst.id === `discovered-${inst.port}` &&
-					!inst.managed
-				)
-					continue;
-				const existing = this.instanceManager.getInstance(inst.id);
-				if (existing) {
-					// Apply saved name to constructor-created instances (e.g. "default")
-					if (inst.name && inst.name !== existing.name) {
-						try {
-							this.instanceManager.updateInstance(inst.id, {
-								name: inst.name,
-							});
-						} catch {
-							// Non-fatal — keep constructor name
-						}
-					}
-					continue;
-				}
-				try {
-					this.instanceManager.addInstance(inst.id, {
-						name: inst.name,
-						port: inst.port,
-						managed: inst.managed,
-						...(inst.env != null && { env: inst.env }),
-						...(inst.url != null && { url: inst.url }),
-					});
-				} catch (err) {
-					// Log unexpected errors (e.g. maxInstances exceeded) but don't crash startup
-					this.log.warn(
-						`Failed to rehydrate instance "${inst.id}":`,
-						formatErrorDetail(err),
-					);
-				}
-			}
-		}
-
-		// Rehydrate projects from persisted config (so they survive daemon restarts).
-		if (savedConfig?.projects) {
-			for (const proj of savedConfig.projects) {
-				if (!proj.path || !proj.slug) continue;
-				// Preserve session counts from previous run for instant display
-				if (proj.sessionCount != null && proj.sessionCount > 0) {
-					this.persistedSessionCounts.set(proj.slug, proj.sessionCount);
-				}
-				// Skip if already registered
-				if (this.registry.has(proj.slug)) continue;
-				const project: StoredProject = {
-					slug: proj.slug,
-					directory: proj.path,
-					title: proj.title ?? proj.slug,
-					lastUsed: proj.addedAt ?? Date.now(),
-					...(proj.instanceId != null && { instanceId: proj.instanceId }),
-				};
-				this.registry.addWithoutRelay(project, { silent: true });
-			}
-			if (this.registry.size > 0) {
-				this.log.info(
-					`Rehydrated ${this.registry.size} project(s) from saved config`,
-				);
-			}
-		}
+		const savedConfig = rehydrateDaemonConfig({
+			configDir: this.configDir,
+			chatPorts,
+			instanceManager: this.instanceManager,
+			registry: this.registry,
+			persistedSessionCounts: this.persistedSessionCounts,
+			dismissedPaths: this.dismissedPaths,
+			setKeepAwakeCommand: (cmd) => {
+				this.keepAwakeCommand = cmd;
+			},
+			setKeepAwakeArgs: (args) => {
+				this.keepAwakeArgs = args;
+			},
+			log: this.log,
+		});
 
 		this.log.info(
 			`[startup:${elapsed()}] Rehydrated config (${this.registry.size} projects, ${savedConfig?.instances?.length ?? 0} instances)`,
 		);
-
-		// Rehydrate dismissed paths (directories the user explicitly removed)
-		if (savedConfig?.dismissedPaths) {
-			for (const p of savedConfig.dismissedPaths) {
-				if (typeof p === "string") this.dismissedPaths.add(p);
-			}
-		}
-
-		// Rehydrate keep-awake command overrides
-		if (savedConfig?.keepAwakeCommand) {
-			this.keepAwakeCommand = savedConfig.keepAwakeCommand;
-		}
-		if (savedConfig?.keepAwakeArgs) {
-			this.keepAwakeArgs = savedConfig.keepAwakeArgs;
-		}
-
 		this.log.debug(`[startup:${elapsed()}] Rehydration complete`);
 
-		// ── Probe-and-convert: if the "default" instance was created as
-		// unmanaged (via opencodeUrl from CLI), check whether it's actually
-		// reachable.  If not, convert to managed so we auto-spawn OpenCode.
-		const existingDefault = this.instanceManager.getInstance("default");
-		if (this.smartDefault && existingDefault && !existingDefault.managed) {
-			const url = `http://localhost:${existingDefault.port}`;
-			const reachable = await probeOpenCode(url);
-
-			if (!reachable) {
-				if (!(await isOpencodeInstalled())) {
-					throw new Error(
-						`OpenCode is not running at ${url} and the "opencode" binary ` +
-							"was not found on PATH.\n" +
-							"Install OpenCode first: https://opencode.ai\n" +
-							"Or start it manually: opencode serve --port " +
-							`${existingDefault.port}`,
-					);
-				}
-				// Convert to managed — remove and re-add
-				const { name, port: originalPort } = existingDefault;
-				this.instanceManager.removeInstance("default");
-				const port = await findFreePort(originalPort);
-				this.instanceManager.addInstance("default", {
-					name,
-					port,
-					managed: true,
-				});
-				this.log.info(
-					`OpenCode not reachable at ${url} — will spawn managed instance on port ${port}`,
-				);
-			}
-		}
-
-		this.log.debug(`[startup:${elapsed()}] Probe-and-convert done`);
-
-		// Smart default: if no "default" instance exists (neither from constructor
-		// opencodeUrl nor from rehydrated config), probe localhost:4096 to decide
-		// whether to connect as unmanaged or spawn as managed.
-		if (this.smartDefault && !this.instanceManager.getInstance("default")) {
-			const probeUrl = DEFAULT_OPENCODE_URL;
-			const reachable = await probeOpenCode(probeUrl);
-
-			if (reachable) {
-				// OpenCode is already running — connect as unmanaged
-				this.instanceManager.addInstance("default", {
-					name: "Default",
-					port: DEFAULT_OPENCODE_PORT,
-					managed: false,
-					url: probeUrl,
-				});
-				this.log.info(
-					"Detected running OpenCode at localhost:4096 — connecting as unmanaged",
-				);
-			} else {
-				// OpenCode not running — spawn as managed
-				if (!(await isOpencodeInstalled())) {
-					throw new Error(
-						`OpenCode is not running at ${probeUrl} and the "opencode" ` +
-							"binary was not found on PATH.\n" +
-							"Install OpenCode first: https://opencode.ai\n" +
-							`Or start it manually: opencode serve --port ${DEFAULT_OPENCODE_PORT}`,
-					);
-				}
-				const port = await findFreePort(DEFAULT_OPENCODE_PORT);
-				this.instanceManager.addInstance("default", {
-					name: "Default",
-					port,
-					managed: true,
-				});
-				this.log.info(
-					`No OpenCode detected — will spawn managed instance on port ${port}`,
-				);
-			}
-		}
-
-		this.log.debug(`[startup:${elapsed()}] Smart default detection done`);
-
-		// Auto-start managed default instance (if it was just created by smart
-		// detection or rehydrated from config). Non-fatal if it fails.
-		const defaultInst = this.instanceManager.getInstance("default");
-		if (defaultInst?.managed && defaultInst.status === "stopped") {
-			try {
-				await this.instanceManager.startInstance("default");
-			} catch (err) {
-				this.log.warn(
-					"Failed to auto-start default instance:",
-					formatErrorDetail(err),
-				);
-			}
-		}
-
-		this.log.debug(`[startup:${elapsed()}] Instance auto-start done`);
+		// Smart-default OpenCode detection / managed spawn / auto-start
+		await resolveSmartDefaultInstance(
+			{
+				smartDefault: this.smartDefault,
+				instanceManager: this.instanceManager,
+				log: this.log,
+			},
+			elapsed,
+		);
 
 		// Start IPC server early so the CLI can send commands while the rest
 		// of the daemon initialises (TLS, HTTP, relays, port scanning).
-		// IPC handlers use closures over `this.*` that resolve at call time,
-		// and addProject() gracefully handles a missing httpServer by
-		// registering without a relay (caught later by the relay startup loop
-		// or the instance_status_changed listener).
 		await this.startIPCServer();
-
 		this.log.debug(`[startup:${elapsed()}] IPC server listening`);
 
 		// Initialize push notification manager (non-fatal if it fails)
-		try {
-			const { PushNotificationManager } = await import("../server/push.js");
-			this.pushManager = new PushNotificationManager({
-				configDir: this.configDir,
-			});
-			await this.pushManager.init();
-		} catch (err) {
-			this.log.warn("Push notifications unavailable:", formatErrorDetail(err));
-			this.pushManager = null;
-		}
-
+		this.pushManager = await initPushManager(this.configDir, this.log);
 		this.log.debug(`[startup:${elapsed()}] Push notifications init done`);
 
 		// Load TLS certificates when TLS is enabled.
-		// ensureCerts auto-generates via mkcert if available; falls back to HTTP if not.
-		if (this.tlsEnabled) {
-			try {
-				this.tlsCerts = await ensureCerts({ configDir: this.configDir });
-				if (!this.tlsCerts) {
-					this.log.warn(
-						"TLS enabled but mkcert not available — falling back to HTTP",
-					);
-					this.tlsEnabled = false;
-				} else if (!this.hostExplicit) {
-					// With TLS, bind to all interfaces so the daemon is accessible
-					// over Tailscale / LAN (the cert covers all routable IPs).
-					this.host = "0.0.0.0";
-				}
-			} catch (err) {
-				this.log.warn(
-					"TLS cert loading failed — falling back to HTTP:",
-					formatErrorDetail(err),
-				);
-				this.tlsEnabled = false;
-			}
-		}
-
+		const tlsResult = await setupDaemonTls({
+			tlsEnabled: this.tlsEnabled,
+			host: this.host,
+			hostExplicit: this.hostExplicit,
+			configDir: this.configDir,
+			log: this.log,
+		});
+		this.tlsEnabled = tlsResult.tlsEnabled;
+		this.tlsCerts = tlsResult.tlsCerts;
+		this.host = tlsResult.host;
 		this.log.info(
 			`[startup:${elapsed()}] TLS certs ${this.tlsEnabled ? "loaded" : "skipped"}`,
 		);
 
-		// Create HTTP request router
-		let chat: ChatService | undefined;
-		try {
-			chat = createConfiguredChat(
-				join(this.configDir, "chat"),
-				() =>
-					this.instanceManager.getInstances().map((instance) => instance.port),
-				(id, failed) => {
-					void this.pushManager
-						?.sendToAll({
-							type: failed ? "error" : "done",
-							title: failed
-								? "Conduit Chat · Reply failed"
-								: "Conduit Chat · Reply ready",
-							body: failed
-								? "Tap to review this conversation."
-								: "Tap to read your reply.",
-							tag: `conduit-chat:${id}`,
-							url: `/chat?c=${encodeURIComponent(id)}`,
-						})
-						.catch(() => this.log.warn("Chat push delivery failed"));
-				},
-			);
-		} catch (err) {
-			this.log.warn(
-				{ error: formatErrorDetail(err) },
-				"Chat configuration rejected",
-			);
-		}
-		this.chat = chat;
-		this.router = new RequestRouter({
-			...(chat && { chat }),
+		// Create ChatService and HTTP RequestRouter
+		this.chat = createDaemonChatService({
+			configDir: this.configDir,
+			instanceManager: this.instanceManager,
+			pushManager: this.pushManager,
+			log: this.log,
+		});
+		this.router = createDaemonRequestRouter({
+			chat: this.chat,
 			auth: this.auth,
 			staticDir: this.staticDir,
-			getProjects: () => {
-				// Use allProjects() for consistent lastUsed-descending sort order
-				return this.registry.allProjects().map((project) => {
-					// biome-ignore lint/style/noNonNullAssertion: safe — slug comes from registry
-					const entry = this.registry.get(project.slug)!;
-					const relay = entry.status === "ready" ? entry.relay : undefined;
-					return {
-						slug: project.slug,
-						directory: project.directory,
-						title: project.title,
-						status: entry.status,
-						...(entry.status === "error" && { error: entry.error }),
-						clients: relay?.wsHandler.getClientCount() ?? 0,
-						sessions:
-							relay?.sessionMgr.getLastKnownSessionCount() ||
-							relay?.messageCache.sessionCount() ||
-							this.persistedSessionCounts.get(project.slug) ||
-							0,
-						isProcessing: relay?.isAnySessionProcessing() ?? false,
-					} satisfies import("../server/http-router.js").RouterProject;
-				});
-			},
-			codeReview: (slug) => {
-				const project = this.registry.get(slug)?.project;
-				if (!project) throw new Error("Project not found");
-				return readCodeReview(
-					project.directory,
-					join(this.configDir, "worktrees"),
-				);
-			},
-			createWorktree: async (slug) => {
-				const project = this.registry.get(slug)?.project;
-				if (!project) throw new Error("Project not found");
-				const worktree = await createCodeWorktree(
-					project.directory,
-					join(this.configDir, "worktrees"),
-				);
-				const registered = await this.addProject(
-					worktree.directory,
-					undefined,
-					project.instanceId,
-				);
-				return { ...worktree, slug: registered.slug };
-			},
-
-			addProject: async (dir) => {
-				const p = await this.addProject(dir);
-				return {
-					slug: p.slug,
-					directory: p.directory,
-					title: p.title,
-					status: "ready",
-					sessions: 0,
-					clients: 0,
-					isProcessing: false,
-				};
-			},
-			removeProject: (slug) => this.removeProject(slug),
+			configDir: this.configDir,
+			registry: this.registry,
+			persistedSessionCounts: this.persistedSessionCounts,
 			port: this.port,
-			isTls: this.tlsEnabled,
-			...(this.pushManager != null && { pushManager: this.pushManager }),
-			...(this.tlsCerts?.caRoot != null && {
-				caRootPath: this.tlsCerts.caRoot,
-			}),
-			...(this.tlsCerts?.caCertDer != null && {
-				caCertDer: this.tlsCerts.caCertDer,
-			}),
-			authExemptPaths: ["/setup", "/health", "/api/setup-info", "/api/themes"],
-			getHealthResponse: () => ({
-				ok: true,
-				status: "ok",
-				pinEnabled: this.pinHash !== null,
-			}),
-			getStatusResponse: () => this.getStatus(),
+			tlsEnabled: this.tlsEnabled,
+			pushManager: this.pushManager,
+			tlsCerts: this.tlsCerts,
+			hasPin: () => this.pinHash !== null,
+			getStatus: () => this.getStatus(),
+			addProject: (dir, slug, instanceId) =>
+				this.addProject(dir, slug, instanceId),
+			removeProject: (slug) => this.removeProject(slug),
 		});
 
 		// Start HTTP server
@@ -790,172 +456,47 @@ export class Daemon {
 		}
 
 		// WebSocket upgrade router — routes /p/{slug}/ws to the correct relay's WSS.
-		// Must be registered after HTTP server starts but before any relays are added.
-		// When protocol detection is active, upgrades fire on the inner HTTPS server.
 		const wsServer = this.upgradeServer ?? this.httpServer;
 		// biome-ignore lint/style/noNonNullAssertion: safe — initialized by startHttpServer above
-		wsServer!.on("upgrade", async (req, socket, head) => {
-			if (!isAllowedWsOrigin(req, this.tlsEnabled)) {
-				this.log.warn(
-					{ origin: req.headers.origin, url: req.url },
-					"WS upgrade rejected: invalid origin",
-				);
-				socket.destroy();
-				return;
-			}
-			const match = req.url?.match(/^\/p\/([^/]+)\/ws(?:\?|$)/);
-			if (!match) {
-				this.log.debug(
-					{ url: req.url },
-					"WS upgrade rejected: URL does not match /p/{slug}/ws",
-				);
-				socket.destroy();
-				return;
-			}
-			// biome-ignore lint/style/noNonNullAssertion: safe — regex capture group exists when match is truthy
-			const slug = match[1]!;
-
-			// Auth gate — check before waiting for relay (fail fast on bad credentials)
-			// biome-ignore lint/style/noNonNullAssertion: safe — router initialized before relays
-			if (this.auth.hasPin() && !this.router!.checkAuth(req)) {
-				this.log.warn({ slug }, "WS upgrade rejected: auth failed");
-				socket.destroy();
-				return;
-			}
-
-			try {
-				// Lazy relay start: trigger creation on first WS connection
-				this.ensureRelayStarted(slug);
-				const relay = await this.registry.waitForRelay(slug, 10_000);
-				if (socket.destroyed || this.shuttingDown) {
-					if (!socket.destroyed) socket.destroy();
-					return;
-				}
-				this.log.debug({ slug }, "WS upgrade accepted");
-				this.registry.touchLastUsed(slug);
-				relay.wsHandler.handleUpgrade(req, socket, head);
-			} catch (err) {
-				const errMsg = err instanceof Error ? err.message : String(err);
-				this.log.warn(
-					{ slug, error: formatErrorDetail(err) },
-					`WS upgrade rejected: ${errMsg}`,
-				);
-				if (!socket.destroyed) {
-					if (socket.writable) {
-						socket.write("HTTP/1.1 503 Service Unavailable\r\n\r\n");
-					}
-					socket.destroy();
-				}
-			}
+		attachWebSocketUpgradeHandler(wsServer!, {
+			isTlsEnabled: () => this.tlsEnabled,
+			hasPin: () => this.auth.hasPin(),
+			// biome-ignore lint/style/noNonNullAssertion: safe — router initialized before HTTP server
+			checkAuth: (req) => this.router!.checkAuth(req),
+			isShuttingDown: () => this.shuttingDown,
+			ensureRelayStarted: (slug) => this.ensureRelayStarted(slug),
+			waitForRelay: (slug, timeoutMs) =>
+				this.registry.waitForRelay(slug, timeoutMs),
+			touchLastUsed: (slug) => this.registry.touchLastUsed(slug),
+			log: this.log,
 		});
 
-		// ── Port scanner for auto-discovery ──
-		// Scans ports 4096–4110 every 30s for running OpenCode instances.
-		// Discovered instances are auto-registered as unmanaged.
-		// Lost instances (gone for 3 consecutive scans) are auto-removed if unmanaged.
-		// NOTE: Scanner must be created BEFORE starting rehydrated relays so that
-		// buildRelayFactory closures see this.scanner when they evaluate lazily.
-		// Skipped when smartDefault is false (tests that don't want network probing).
+		// Port scanner for auto-discovery (skipped when smartDefault is false)
 		if (this.smartDefault) {
-			this.scanner = new PortScanner(
-				this.serviceRegistry,
-				{
-					portRange: [4096, 4110],
-					intervalMs: 30_000,
-					probeTimeoutMs: 2000,
-					removalThreshold: 3,
-				},
-				(port) => probeOpenCodePort(port),
-			);
-
-			// Exclude ports already occupied by managed instances
-			const managedPorts = new Set(
-				this.instanceManager
-					.getInstances()
-					.filter((i) => i.managed)
-					.map((i) => i.port),
-			);
-			for (const port of chatPorts) managedPorts.add(port);
-			this.scanner.excludePorts(managedPorts);
-
-			this.scanner.on("scan", (result: ScanResult) => {
-				for (const port of result.discovered) {
-					// Skip if an instance already occupies this port
-					const existing = this.instanceManager
-						.getInstances()
-						.find((i) => i.port === port);
-					if (existing) continue;
-
-					const id = `discovered-${port}`;
-					try {
-						this.instanceManager.addInstance(id, {
-							name: `OpenCode :${port}`,
-							port,
-							managed: false,
-						});
-						this.log.info(`Auto-discovered OpenCode instance on port ${port}`);
-					} catch (err) {
-						// Max instances or other error — non-fatal
-						this.log.warn(
-							`Failed to register discovered instance on port ${port}:`,
-							formatErrorDetail(err),
-						);
-					}
-				}
-
-				for (const port of result.lost) {
-					const instance = this.instanceManager
-						.getInstances()
-						.find((i) => i.port === port && !i.managed);
-					if (instance) {
-						try {
-							this.instanceManager.removeInstance(instance.id);
-							this.log.info(
-								`Removed lost instance "${instance.id}" (port ${port})`,
-							);
-						} catch {
-							// Already removed — ignore
-						}
-					}
-				}
-
-				// Broadcast updated instance list to all clients (sanitized — no env values)
-				if (result.discovered.length > 0 || result.lost.length > 0) {
-					const instances = this.instanceManager.getSanitizedInstances();
-					this.registry.broadcastToAll({
-						type: "instance_list",
-						instances,
-					});
-				}
+			this.scanner = startDaemonPortScanner({
+				serviceRegistry: this.serviceRegistry,
+				instanceManager: this.instanceManager,
+				registry: this.registry,
+				tracker: this.tracker,
+				chatPorts,
+				log: this.log,
 			});
-
-			this.scanner.start();
-			// Run initial scan immediately
-			this.tracker.track(this.scanner.scan());
 		}
 
 		this.log.info(
 			`[startup:${elapsed()}] Port scanner + WS upgrade handler ready`,
 		);
-
-		// Relays are started lazily on first WS connection (see ensureRelayStarted).
-		// This keeps daemon startup fast and prevents idle projects from consuming
-		// memory (each relay holds an SSE consumer, message caches, pollers, etc.).
 		this.log.info(
 			`[startup:${elapsed()}] Relay startup dispatched for ${this.registry.size} project(s)`,
 		);
 
-		// Eagerly fetch session count from OpenCode (cheap single API call)
-		// so session counts are available before slow relay initialization finishes.
+		// Eagerly fetch session counts from OpenCode before slow relay init finishes
 		this.prefetchSessionCounts();
 
-		// When an instance becomes healthy, log it but don't eagerly start relays.
-		// Relays are started lazily on first WS connection (see ensureRelayStarted).
-		// Error-state relays are reset so the next WS connection can retry.
+		// When an instance becomes healthy, reset error-state relays for lazy retry
 		this.instanceManager.on("status_changed", (instance: OpenCodeInstance) => {
 			if (instance.status !== "healthy") return;
 			for (const slug of this.registry.slugs()) {
-				// Reset error state so next WS connection triggers a fresh relay attempt
 				if (this.registry.resetError(slug)) {
 					this.log.info({ slug }, "Reset error-state project for lazy retry");
 				}
@@ -967,9 +508,7 @@ export class Daemon {
 			this.stop();
 		});
 
-		// Prevent unhandled rejections and uncaught exceptions from crashing
-		// the daemon. Log the error and continue — the daemon should be resilient.
-		// Handlers are stored so stop() can remove them (avoids listener leak).
+		// Prevent unhandled rejections and uncaught exceptions from crashing the daemon
 		this._onUnhandledRejection = (err) => {
 			this.log.error(
 				{ error: err instanceof Error ? err.message : String(err) },
@@ -988,9 +527,7 @@ export class Daemon {
 		// Mark start time (resets crash window on success)
 		this.startTime = Date.now();
 
-		// Discover projects from OpenCode (non-blocking) so the dashboard
-		// is populated even if daemon.json had no saved projects.
-		// Skipped when smartDefault is false (tests that don't want network probing).
+		// Discover projects from OpenCode (non-blocking)
 		if (this.smartDefault) {
 			this.tracker.track(
 				this.discoverProjects().catch((err) => {
@@ -1006,69 +543,23 @@ export class Daemon {
 		clearCrashInfo(this.configDir);
 		await saveDaemonConfig(this.buildConfig(), this.configDir);
 
-		// Start version checker (opt-in only — zero unsolicited npm polling by default)
-		this.versionChecker = new VersionChecker(this.serviceRegistry, {
-			enabled: isVersionCheckEnabled(),
-		});
-		this.versionChecker.on("update_available", ({ latest }) => {
-			// Broadcast to all connected browsers
-			this.registry.broadcastToAll({
-				type: "update_available",
-				version: latest,
-			});
-		});
-		this.versionChecker.start();
-
-		// Initialize keep-awake (macOS caffeinate, Linux systemd-inhibit, or user-configured)
-		this.keepAwakeManager = new KeepAwake(this.serviceRegistry, {
-			enabled: this.keepAwake,
-			...(this.keepAwakeCommand != null && { command: this.keepAwakeCommand }),
-			...(this.keepAwakeArgs != null && { args: this.keepAwakeArgs }),
-		});
-		this.keepAwakeManager.on("error", ({ error }) => {
-			this.log.warn("KeepAwake error:", formatErrorDetail(error));
-		});
-		this.keepAwakeManager.activate();
-
-		// Start storage monitor (Ticket 6.2 AC8)
+		// Start background services (VersionChecker, KeepAwake, StorageMonitor, event loop detector)
 		const firstProject = this.getProjects()[0];
-		this.storageMonitor = new StorageMonitor(this.serviceRegistry, {
-			path: firstProject?.directory ?? process.cwd(),
+		const services = startBackgroundServices({
+			serviceRegistry: this.serviceRegistry,
+			registry: this.registry,
+			keepAwake: this.keepAwake,
+			keepAwakeCommand: this.keepAwakeCommand,
+			keepAwakeArgs: this.keepAwakeArgs,
+			storagePath: firstProject?.directory ?? process.cwd(),
+			log: this.log,
 		});
-		this.storageMonitor.on(
-			"low_disk_space",
-			({ availableBytes, thresholdBytes }) => {
-				this.log.warn(
-					`Low disk space warning: ${availableBytes / 1024 / 1024}MB available (threshold: ${thresholdBytes / 1024 / 1024}MB)`,
-				);
-
-				// Evict cached sessions to free memory/disk (up to 3 per relay)
-				const evicted = this.registry.evictOldestSessions(3);
-				for (const id of evicted) {
-					this.log.info(`Evicted cached session "${id}" to free disk space`);
-				}
-			},
-		);
-		this.storageMonitor.on("disk_space_ok", ({ availableBytes }) => {
-			this.log.info(
-				`Disk space recovered: ${availableBytes / 1024 / 1024}MB available`,
-			);
-		});
-		this.storageMonitor.start();
+		this.versionChecker = services.versionChecker;
+		this.keepAwakeManager = services.keepAwakeManager;
+		this.storageMonitor = services.storageMonitor;
+		this._eventLoopTimer = services.eventLoopTimer;
 
 		this.log.info(`Daemon fully started in ${elapsed()}`);
-
-		// Event loop blocking detector — logs when the loop is blocked >50ms
-		let lastTick = Date.now();
-		this._eventLoopTimer = setInterval(() => {
-			const now = Date.now();
-			const delta = now - lastTick;
-			if (delta > 100) {
-				this.log.debug(`[eventloop] blocked for ${delta}ms`);
-			}
-			lastTick = now;
-		}, 50);
-		this._eventLoopTimer.unref(); // Don't prevent process exit
 	}
 
 	/** Gracefully stop the daemon */
@@ -1156,61 +647,24 @@ export class Daemon {
 		slug?: string,
 		instanceId?: string,
 	): Promise<StoredProject> {
-		if (!directory || directory.includes("\0")) {
-			throw new Error("Invalid project directory");
-		}
-		// Expand ~ to home directory
-		if (directory.startsWith("~/") || directory === "~") {
-			directory = directory.replace(/^~/, homedir());
-		}
-		// Normalize and canonicalize symlinks when the target exists on disk
-		directory = resolve(directory);
-		try {
-			directory = realpathSync(directory);
-		} catch {
-			// Directory may not exist yet in synthetic tests — keep resolved path
-		}
-
-		// Allow daemon-managed worktrees under <configDir>/worktrees, otherwise
-		// enforce hard-blocked system/credential roots and explicit CONDUIT_ALLOWED_ROOTS.
-		const worktreesRoot = (() => {
-			const base = resolve(join(this.configDir, "worktrees"));
-			try {
-				return realpathSync(base);
-			} catch {
-				return base;
-			}
-		})();
-		const isManagedWorktree =
-			directory === worktreesRoot || directory.startsWith(worktreesRoot + sep);
-
-		if (!isManagedWorktree) {
-			if (isHardBlockedPath(directory)) {
-				throw new Error(`Project directory is blocked: ${directory}`);
-			}
-			if (process.env["CONDUIT_ALLOWED_ROOTS"]?.trim()) {
-				const check = validateWorkspaceDirectory(directory, {
-					registeredDirs: this.getProjects().map((p) => p.directory),
-					mustExist: false,
-				});
-				if (!check.ok) {
-					throw new Error(check.reason);
-				}
-			}
-		}
+		const validatedDir = resolveAndValidateProjectPath(
+			directory,
+			this.configDir,
+			this.getProjects().map((p) => p.directory),
+		);
 
 		// Un-dismiss: explicit add overrides a prior removal
-		this.dismissedPaths.delete(directory);
+		this.dismissedPaths.delete(validatedDir);
 
 		// Check if directory is already registered
-		const existing = this.registry.findByDirectory(directory);
+		const existing = this.registry.findByDirectory(validatedDir);
 		if (existing) {
 			return existing.project;
 		}
 
 		const existingSlugs = new Set(this.registry.slugs());
-		const resolvedSlug = slug ?? generateSlug(directory, existingSlugs);
-		const parts = directory.replace(/\\/g, "/").split("/").filter(Boolean);
+		const resolvedSlug = slug ?? generateSlug(validatedDir, existingSlugs);
+		const parts = validatedDir.replace(/\\/g, "/").split("/").filter(Boolean);
 		const title = parts[parts.length - 1] ?? "project";
 
 		// Resolve instance: explicit > first healthy > first available > undefined
@@ -1222,7 +676,7 @@ export class Daemon {
 
 		const project: StoredProject = {
 			slug: resolvedSlug,
-			directory,
+			directory: validatedDir,
 			title,
 			lastUsed: Date.now(),
 			...(resolvedInstanceId != null && { instanceId: resolvedInstanceId }),
@@ -1233,14 +687,7 @@ export class Daemon {
 		this.registry.addWithoutRelay(project);
 
 		// Sync recent projects
-		syncRecentProjects(
-			this.getProjects().map((p) => ({
-				path: p.directory,
-				slug: p.slug,
-				title: p.title,
-			})),
-			this.configDir,
-		);
+		syncDaemonRecentProjects(this.getProjects(), this.configDir);
 
 		// Wait for the config save triggered by project_added event
 		await this.flushConfigSave();
@@ -1261,14 +708,7 @@ export class Daemon {
 		await this.registry.remove(slug);
 
 		// Sync recent projects
-		syncRecentProjects(
-			this.getProjects().map((p) => ({
-				path: p.directory,
-				slug: p.slug,
-				title: p.title,
-			})),
-			this.configDir,
-		);
+		syncDaemonRecentProjects(this.getProjects(), this.configDir);
 
 		// Wait for the config save triggered by project removal events
 		await this.flushConfigSave();
@@ -1313,53 +753,12 @@ export class Daemon {
 	 * Non-fatal: logs errors but doesn't throw.
 	 */
 	async discoverProjects(): Promise<void> {
-		const discoveryUrl = this.resolveOpencodeUrl();
-		if (!discoveryUrl) return;
-
-		const discoveryLog = createLogger("relay").child("discovery");
-
-		try {
-			const { OpenCodeClient } = await import("../instance/opencode-client.js");
-			const client = new OpenCodeClient({ baseUrl: discoveryUrl });
-			const projects = await client.listProjects();
-
-			let added = 0;
-			for (const p of projects) {
-				const dir = p.worktree ?? p.path;
-				if (dir && dir !== "/") {
-					// Skip directories the user explicitly removed
-					const normalizedDir = resolve(dir);
-					if (this.dismissedPaths.has(normalizedDir)) continue;
-					try {
-						const sizeBefore = this.registry.size;
-						await this.addProject(dir);
-						if (this.registry.size > sizeBefore) added++;
-					} catch {
-						// Non-fatal: individual project registration failure
-					}
-				}
-			}
-
-			// Reset error-state projects so next WS connection can retry.
-			// Relays are started lazily, not eagerly.
-			for (const slug of this.registry.slugs()) {
-				if (this.registry.resetError(slug)) {
-					discoveryLog.info(
-						{ slug },
-						"Reset error-state project for lazy retry",
-					);
-				}
-			}
-
-			discoveryLog.info(
-				`Discovered ${projects.length} project(s) from OpenCode, registered ${added}`,
-			);
-		} catch (err) {
-			discoveryLog.warn(
-				"Failed to discover projects from OpenCode:",
-				formatErrorDetail(err),
-			);
-		}
+		return discoverProjectsImpl({
+			resolveOpencodeUrl: () => this.resolveOpencodeUrl(),
+			dismissedPaths: this.dismissedPaths,
+			registry: this.registry,
+			addProject: (dir) => this.addProject(dir),
+		});
 	}
 
 	// ─── Status ─────────────────────────────────────────────────────────────
@@ -1449,7 +848,6 @@ export class Daemon {
 	private ensureRelayStarted(slug: string): void {
 		const entry = this.registry.get(slug);
 		if (!entry) return;
-		// Already ready or in-flight — nothing to do
 		if (entry.status === "ready") return;
 		if (entry.status === "registering" && this.registry.isStarting(slug))
 			return;
@@ -1466,86 +864,33 @@ export class Daemon {
 		project: StoredProject,
 		opencodeUrl: string,
 	): (signal: AbortSignal) => Promise<ProjectRelay> {
-		return async (signal: AbortSignal) => {
-			const { createProjectRelay } = await import("../relay/relay-stack.js");
-			return createProjectRelay({
-				// biome-ignore lint/style/noNonNullAssertion: safe — only called when httpServer is available
-				httpServer: this.httpServer!,
-				opencodeUrl,
-				projectDir: project.directory,
-				slug: project.slug,
-				noServer: true,
-				signal,
-				registry: this.serviceRegistry,
-				log: createLogger("relay"),
-				getProjects: () => this.getProjects(),
-				addProject: async (dir: string) => {
-					const p = await this.addProject(dir);
-					return {
-						slug: p.slug,
-						title: p.title,
-						directory: p.directory,
-						...(p.instanceId != null && { instanceId: p.instanceId }),
-					};
-				},
-				removeProject: async (slug: string) => {
-					await this.removeProject(slug);
-				},
-				setProjectTitle: (slug: string, title: string) => {
-					this.registry.updateProject(slug, { title });
-					this.persistConfig();
-				},
-				getInstances: () => this.instanceManager.getSanitizedInstances(),
-				addInstance: (id, config) =>
-					this.instanceManager.addInstance(id, config),
-				removeInstance: (id) => this.instanceManager.removeInstance(id),
-				startInstance: (id) => this.instanceManager.startInstance(id),
-				stopInstance: (id) => this.instanceManager.stopInstance(id),
-				updateInstance: (id, updates) =>
-					this.instanceManager.updateInstance(id, updates),
-				persistConfig: () => this.persistConfig(),
-				...(this.scanner != null && {
-					triggerScan: () => {
-						if (!this.scanner) throw new Error("Scanner no longer available");
-						return this.scanner.scan();
-					},
-				}),
-				setProjectInstance: (slug: string, instanceId: string) =>
-					this.setProjectInstance(slug, instanceId),
-				...(this.pushManager != null && { pushManager: this.pushManager }),
-				configDir: this.configDir,
-			});
-		};
+		return buildDaemonRelayFactory(project, opencodeUrl, {
+			getHttpServer: () => this.httpServer,
+			serviceRegistry: this.serviceRegistry,
+			registry: this.registry,
+			instanceManager: this.instanceManager,
+			getScanner: () => this.scanner,
+			getPushManager: () => this.pushManager,
+			configDir: this.configDir,
+			getProjects: () => this.getProjects(),
+			addProject: (dir) => this.addProject(dir),
+			removeProject: (slug) => this.removeProject(slug),
+			setProjectInstance: (slug, instanceId) =>
+				this.setProjectInstance(slug, instanceId),
+			persistConfig: () => this.persistConfig(),
+		});
 	}
 
-	private _pendingSave: Promise<void> | null = null;
-	private _needsResave = false;
-
-	/**
-	 * Persist config asynchronously with coalescing: rapid calls are batched
-	 * into a single write. The latest config snapshot is always used.
-	 */
 	private persistConfig(): void {
-		if (this._pendingSave) {
-			this._needsResave = true;
-			return;
-		}
-		this._pendingSave = saveDaemonConfig(this.buildConfig(), this.configDir)
-			.catch(() => {
-				// Best-effort — log but don't crash
-			})
-			.finally(() => {
-				this._pendingSave = null;
-				if (this._needsResave) {
-					this._needsResave = false;
-					this.persistConfig();
-				}
-			});
+		this.configSaveQueue.scheduleConfigSave(
+			() => this.buildConfig(),
+			this.configDir,
+		);
 	}
 
 	/** Wait for any in-flight config save (including cascading re-saves) to complete. */
 	async flushConfigSave(): Promise<void> {
-		while (this._pendingSave) await this._pendingSave;
+		await this.configSaveQueue.flushConfigSave();
 	}
 
 	// ─── Private: Context adapters ─────────────────────────────────────────
@@ -1619,49 +964,18 @@ export class Daemon {
 	// ─── Private: Config building (Ticket 8.7) ─────────────────────────────
 
 	private buildConfig(): DaemonConfig {
-		return {
-			pid: process.pid,
+		return buildDaemonConfigImpl({
 			port: this.port,
 			pinHash: this.pinHash,
-			tls: this.tlsEnabled,
-			debug: false,
+			tlsEnabled: this.tlsEnabled,
 			keepAwake: this.keepAwake,
-			...(this.keepAwakeCommand != null && {
-				keepAwakeCommand: this.keepAwakeCommand,
-			}),
-			...(this.keepAwakeArgs != null && { keepAwakeArgs: this.keepAwakeArgs }),
-			dangerouslySkipPermissions: false,
-			projects: this.getProjects().map((p) => {
-				const e = this.registry.get(p.slug);
-				const relay = e?.status === "ready" ? e.relay : undefined;
-				const sessionCount =
-					relay?.sessionMgr.getLastKnownSessionCount() ||
-					relay?.messageCache.sessionCount() ||
-					0;
-				return {
-					path: p.directory,
-					slug: p.slug,
-					title: p.title,
-					addedAt: p.lastUsed ?? Date.now(),
-					...(p.instanceId != null && { instanceId: p.instanceId }),
-					...(sessionCount > 0 && { sessionCount }),
-				};
-			}),
-			instances: this.instanceManager.getInstances().map((inst) => {
-				const extUrl = this.instanceManager.getExternalUrl(inst.id);
-				return {
-					id: inst.id,
-					name: inst.name,
-					port: inst.port,
-					managed: inst.managed,
-					...(inst.env != null && { env: inst.env }),
-					...(extUrl != null && { url: extUrl }),
-				};
-			}),
-			...(this.dismissedPaths.size > 0 && {
-				dismissedPaths: Array.from(this.dismissedPaths),
-			}),
-		};
+			keepAwakeCommand: this.keepAwakeCommand,
+			keepAwakeArgs: this.keepAwakeArgs,
+			projects: this.getProjects(),
+			registry: this.registry,
+			instanceManager: this.instanceManager,
+			dismissedPaths: this.dismissedPaths,
+		});
 	}
 
 	// ─── Static methods ─────────────────────────────────────────────────────
@@ -1761,81 +1075,37 @@ export class Daemon {
 	private startIPCServer(): Promise<void> {
 		return startIPCServerImpl(
 			this.asLifecycleContext(),
-			{
+			buildDaemonIPCCallbacks({
+				registry: this.registry,
+				persistedSessionCounts: this.persistedSessionCounts,
+				instanceManager: this.instanceManager,
+				serviceRegistry: this.serviceRegistry,
+				auth: this.auth,
+				log: this.log,
 				addProject: (dir) => this.addProject(dir),
 				removeProject: (slug) => this.removeProject(slug),
-				getProjects: () =>
-					this.registry.allProjects().map((project) => {
-						// biome-ignore lint/style/noNonNullAssertion: safe — slug comes from registry
-						const entry = this.registry.get(project.slug)!;
-						const relay = entry.status === "ready" ? entry.relay : undefined;
-						return {
-							...project,
-							sessions:
-								relay?.sessionMgr.getLastKnownSessionCount() ||
-								relay?.messageCache.sessionCount() ||
-								this.persistedSessionCounts.get(project.slug) ||
-								0,
-							clients: relay?.wsHandler.getClientCount() ?? 0,
-							isProcessing: relay?.isAnySessionProcessing() ?? false,
-						};
-					}),
-				setProjectTitle: (slug, title) => {
-					this.registry.updateProject(slug, { title });
-				},
 				getPinHash: () => this.pinHash,
 				setPinHash: (hash) => {
 					this.pinHash = hash;
-					this.auth.setPinHash(hash);
-					this.persistConfig();
 				},
 				getKeepAwake: () => this.keepAwake,
 				setKeepAwake: (enabled) => {
 					this.keepAwake = enabled;
-					this.keepAwakeManager?.setEnabled(enabled);
-					this.persistConfig();
-					return {
-						supported: this.keepAwakeManager?.isSupported() ?? false,
-						active: this.keepAwakeManager?.isActive() ?? false,
-					};
 				},
-				setKeepAwakeCommand: (command, args) => {
+				getKeepAwakeManager: () => this.keepAwakeManager,
+				setKeepAwakeManager: (mgr) => {
+					this.keepAwakeManager = mgr;
+				},
+				setKeepAwakeCommandConfig: (command, args) => {
 					this.keepAwakeCommand = command;
 					this.keepAwakeArgs = args;
-					// Deactivate old manager to clean up spawned processes
-					this.keepAwakeManager?.deactivate();
-					// Reconstruct with new command
-					this.keepAwakeManager = new KeepAwake(this.serviceRegistry, {
-						enabled: this.keepAwake,
-						command,
-						args,
-					});
-					this.keepAwakeManager.on("error", ({ error }) => {
-						this.log.warn("KeepAwake error:", formatErrorDetail(error));
-					});
-					// Auto-activate if currently enabled
-					if (this.keepAwake) {
-						this.keepAwakeManager.activate();
-					}
-					this.persistConfig();
 				},
 				persistConfig: () => this.persistConfig(),
-				scheduleShutdown: () => {
-					this.shutdownTimer = setTimeout(
-						() => this.stop(),
-						DAEMON_SHUTDOWN_DELAY_MS,
-					);
+				setShutdownTimer: (timer) => {
+					this.shutdownTimer = timer;
 				},
-				getInstances: () => this.instanceManager.getInstances(),
-				getInstance: (id) => this.instanceManager.getInstance(id),
-				addInstance: (id, config) =>
-					this.instanceManager.addInstance(id, config),
-				removeInstance: (id) => this.instanceManager.removeInstance(id),
-				startInstance: (id) => this.instanceManager.startInstance(id),
-				stopInstance: (id) => this.instanceManager.stopInstance(id),
-				updateInstance: (id, updates) =>
-					this.instanceManager.updateInstance(id, updates),
-			},
+				stop: () => this.stop(),
+			}),
 			() => this.getStatus(),
 		);
 	}
@@ -1844,78 +1114,18 @@ export class Daemon {
 		return closeIPCServerImpl(this.asLifecycleContext());
 	}
 
-	// ─── Crash counter (delegated to CrashCounter) ─────────────────────────
+	// ─── Private: Session Prefetch ──────────────────────────────────────────
 
-	/**
-	 * Eagerly fetch session counts per-project from OpenCode.
-	 * One fetch per distinct OpenCode URL, grouped by session directory.
-	 * Fire-and-forget — stores results for immediate use before relays
-	 * finish their slow initialize() (which fetches messages per session).
-	 */
 	private prefetchSessionCounts(): void {
-		for (const slug of this.registry.slugs()) {
-			const entry = this.registry.get(slug);
-			if (!entry) continue;
-			if (this.persistedSessionCounts.has(slug)) continue;
-			const url = this.resolveOpencodeUrl(entry.project.instanceId);
-			if (!url) continue;
-
-			const baseUrl = url.replace(/\/+$/, "");
-			const instanceId = entry.project.instanceId ?? "default";
-			const instance = this.instanceManager.getInstance(instanceId);
-			const password =
-				instance?.env?.["OPENCODE_SERVER_PASSWORD"] ??
-				(isLoopbackUrl(baseUrl)
-					? process.env["OPENCODE_SERVER_PASSWORD"]
-					: undefined) ??
-				"";
-			const username =
-				instance?.env?.["OPENCODE_SERVER_USERNAME"] ??
-				process.env["OPENCODE_SERVER_USERNAME"] ??
-				"opencode";
-			const headers: Record<string, string> = {
-				"x-opencode-directory": entry.project.directory,
-			};
-			if (password) {
-				headers["Authorization"] =
-					`Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`;
-			}
-
-			const signal = AbortSignal.any([
-				this.tracker.signal,
-				AbortSignal.timeout(10_000),
-			]);
-
-			this.tracker.track(
-				fetch(`${baseUrl}/api/session?limit=10000`, { headers, signal })
-					.then((res) => {
-						if (!res.ok) return undefined;
-						return res.json();
-					})
-					.then((data: unknown) => {
-						// v2 list envelope: { data: [...], cursor }
-						const list = Array.isArray(data)
-							? data
-							: data &&
-									typeof data === "object" &&
-									Array.isArray((data as { data?: unknown }).data)
-								? (data as { data: unknown[] }).data
-								: undefined;
-						if (Array.isArray(list)) {
-							this.persistedSessionCounts.set(slug, list.length);
-						}
-					})
-					.catch((err) => {
-						// Best-effort — relays will provide counts when ready
-						if (!this.shuttingDown && !this.tracker.signal.aborted) {
-							this.log.debug(
-								{ slug, error: formatErrorDetail(err) },
-								"Prefetch session count failed (non-fatal)",
-							);
-						}
-					}),
-			);
-		}
+		prefetchSessionCountsImpl({
+			registry: this.registry,
+			persistedSessionCounts: this.persistedSessionCounts,
+			instanceManager: this.instanceManager,
+			resolveOpencodeUrl: (id) => this.resolveOpencodeUrl(id),
+			tracker: this.tracker,
+			isShuttingDown: () => this.shuttingDown,
+			log: this.log,
+		});
 	}
 
 	/**

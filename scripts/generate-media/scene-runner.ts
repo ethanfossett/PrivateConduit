@@ -3,7 +3,14 @@
 // video capture, and screenshot helpers for media generation.
 
 import { type ChildProcess, execSync, spawn } from "node:child_process";
-import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	unlinkSync,
+	writeFileSync,
+} from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import {
 	type Browser,
@@ -64,7 +71,11 @@ export interface SceneDefinition {
 /** Build the frontend (vite build). */
 export function buildFrontend(): void {
 	console.log("  Building frontend...");
-	execSync("pnpm build:frontend", { cwd: PROJECT_ROOT, stdio: "pipe" });
+	execSync("pnpm build:frontend", {
+		cwd: PROJECT_ROOT,
+		stdio: "pipe",
+		env: { ...process.env, NODE_ENV: "production" },
+	});
 }
 
 /** Kill any process listening on PREVIEW_PORT (orphan from a previous run). */
@@ -159,12 +170,48 @@ export async function startPreview(): Promise<ChildProcess> {
 
 // ─── Scene Execution ────────────────────────────────────────────────────────
 
+function resolveChromiumExecutable(): string | undefined {
+	const explicit = process.env["CONDUIT_TEST_CHROMIUM"];
+	if (explicit && existsSync(explicit)) {
+		return explicit;
+	}
+	if (existsSync(chromium.executablePath())) {
+		return undefined;
+	}
+	const pwCache =
+		process.env["PLAYWRIGHT_BROWSERS_PATH"] ||
+		path.join(
+			process.env["XDG_CACHE_HOME"] || path.join(os.homedir(), ".cache"),
+			"ms-playwright",
+		);
+	if (existsSync(pwCache)) {
+		const entries = readdirSync(pwCache).sort().reverse();
+		for (const entry of entries) {
+			for (const rel of [
+				"chrome-linux64/chrome",
+				"chrome-linux/chrome",
+				"chrome-headless-shell-linux64/chrome-headless-shell",
+				"chrome-linux/headless_shell",
+			]) {
+				const candidate = path.join(pwCache, entry, rel);
+				if (existsSync(candidate)) {
+					return candidate;
+				}
+			}
+		}
+	}
+	return undefined;
+}
+
 /** Run all scenes sequentially with phase logging and debug collection. */
 export async function runScenes(scenes: SceneDefinition[]): Promise<void> {
 	mkdirSync(MEDIA_DIR, { recursive: true });
 	mkdirSync(DEBUG_DIR, { recursive: true });
 
-	const browser = await chromium.launch();
+	const executablePath = resolveChromiumExecutable();
+	const browser = await chromium.launch(
+		executablePath ? { executablePath } : undefined,
+	);
 	let failCount = 0;
 
 	for (const scene of scenes) {

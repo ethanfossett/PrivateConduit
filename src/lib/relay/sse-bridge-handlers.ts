@@ -1,0 +1,285 @@
+// ─── SSE Bridge & Side-Effect Handlers ───────────────────────────────────────
+// Permission/question bridge SSE interception, Read-Only safety mode auto-reject
+// of non-safe tools, reference catalog refresh, and session-list refresh triggers.
+
+import type { PermissionId } from "../shared-types.js";
+import type { OpenCodeEvent, RelayMessage } from "../types.js";
+import {
+	hasSessionID,
+	isFormCancelledEvent,
+	isFormRepliedEvent,
+	isPermissionRepliedEvent,
+	isSessionErrorEvent,
+} from "./opencode-events.js";
+import { buildPushContext, sendPushForEvent } from "./push-notifications.js";
+import type { SSEWiringDeps } from "./sse-wiring.js";
+
+// ─── Read-Only Safe Tools ────────────────────────────────────────────────────
+
+const READ_ONLY_SAFE_TOOLS: ReadonlySet<string> = new Set([
+	"read",
+	"glob",
+	"grep",
+	"list",
+	"ls",
+	"lsp",
+	"webfetch",
+	"websearch",
+	"todoread",
+	"question",
+	"ask_user",
+]);
+
+/**
+ * Returns true ONLY for read-only inspection/question tools that are permitted
+ * while Read-Only / Plan Safety Mode is enabled on a session.
+ */
+export function isReadOnlySafeTool(toolName: string): boolean {
+	return READ_ONLY_SAFE_TOOLS.has(toolName.trim().toLowerCase());
+}
+
+// ─── Reference catalog refresh ───────────────────────────────────────────────
+// `reference.updated` carries no payload — like OpenCode's own clients, conduit
+// re-fetches the location's reference catalog and rebroadcasts it to browsers
+// feeding the composer's @ menu. Throttled per relay deps object.
+
+const REFERENCE_REFRESH_THROTTLE_MS = 750;
+const lastReferenceRefresh = new WeakMap<object, number>();
+
+/** Re-fetch + broadcast the reference catalog (best-effort). */
+export function refreshReferences(deps: SSEWiringDeps): void {
+	if (!deps.listReferences) return;
+	const now = Date.now();
+	const last = lastReferenceRefresh.get(deps) ?? 0;
+	if (now - last < REFERENCE_REFRESH_THROTTLE_MS) return;
+	lastReferenceRefresh.set(deps, now);
+	deps
+		.listReferences()
+		.then((references) => {
+			deps.wsHandler.broadcast({ type: "reference_list", references });
+		})
+		.catch((err: unknown) =>
+			deps.log.warn(`Failed to refresh references: ${err}`),
+		);
+}
+
+// ─── Session-list refresh triggers ───────────────────────────────────────────
+// Any v2 session lifecycle mutation (whether triggered by Conduit, the TUI, or
+// another client) should refresh the browser session list + parent map. The
+// translator emits no relay message for these; sse-wiring performs the refresh.
+
+export const SESSION_LIST_REFRESH_EVENTS: ReadonlySet<string> = new Set([
+	"session.created",
+	"session.updated",
+	"session.renamed",
+	"session.deleted",
+	"session.moved",
+]);
+
+// ─── Bridge Event Handlers ───────────────────────────────────────────────────
+
+/**
+ * Handle `permission.asked` via PermissionBridge, enforcing Read-Only safety
+ * mode auto-rejection for non-safe tools.
+ */
+export function handlePermissionAskedEvent(
+	deps: SSEWiringDeps,
+	event: OpenCodeEvent,
+	eventSessionId: string | undefined,
+): void {
+	const {
+		permissionBridge,
+		overrides,
+		wsHandler,
+		pushManager,
+		sessionMgr,
+		log,
+	} = deps;
+	const pending = permissionBridge.onPermissionRequest(event);
+
+	// Broadcast directly from bridge data — bypasses the translator so
+	// permissions are delivered even when the SSE event lacks sessionID.
+	if (pending) {
+		// Prefer bridge's sessionId; fall back to the event-level
+		// sessionId so the notification is never empty-string (which
+		// getRemotePermissions filters out).
+		const permSessionId = pending.sessionId || eventSessionId || "";
+		if (
+			permSessionId &&
+			overrides.isReadOnly?.(permSessionId) &&
+			!isReadOnlySafeTool(pending.toolName)
+		) {
+			log.info(
+				`session=${permSessionId} Read-Only mode blocking mutating tool permission: ${pending.toolName} (${pending.requestId})`,
+			);
+			if (deps.replyPermission) {
+				permissionBridge.onPermissionReplied(pending.requestId);
+				deps
+					.replyPermission({
+						id: pending.requestId,
+						sessionId: permSessionId,
+						decision: "reject",
+					})
+					.catch((err: unknown) =>
+						log.warn(
+							`Failed to auto-reject read-only permission ${pending.requestId}: ${err}`,
+						),
+					);
+				wsHandler.broadcast({
+					type: "permission_resolved",
+					requestId: pending.requestId,
+					decision: "reject",
+				});
+				return;
+			}
+		}
+		const permMsg: RelayMessage = {
+			type: "permission_request",
+			sessionId: permSessionId,
+			requestId: pending.requestId,
+			toolName: pending.toolName,
+			toolInput: pending.toolInput,
+			always: pending.always ?? [],
+		};
+		wsHandler.broadcast(permMsg);
+		if (pushManager) {
+			sendPushForEvent(
+				pushManager,
+				permMsg,
+				log,
+				buildPushContext(
+					deps.slug,
+					permSessionId,
+					sessionMgr.getCachedSessionTitle?.(permSessionId),
+				),
+			);
+		}
+	} else if (pushManager) {
+		// Bridge rejected (missing id/permission) — still attempt push
+		const props = event.properties;
+		const id = typeof props["id"] === "string" ? props["id"] : "unknown";
+		const tool =
+			typeof props["action"] === "string" ? props["action"] : "A tool";
+		sendPushForEvent(
+			pushManager,
+			{
+				type: "permission_request",
+				sessionId: eventSessionId ?? "",
+				requestId: id as PermissionId,
+				toolName: tool,
+				toolInput: {},
+			},
+			log,
+			buildPushContext(
+				deps.slug,
+				eventSessionId,
+				sessionMgr.getCachedSessionTitle?.(eventSessionId),
+			),
+		);
+	}
+}
+
+/**
+ * Intercept bridge/lifecycle side-effect events before the main translator
+ * pipeline. Returns `true` when the event is completely handled and must NOT
+ * proceed to `translator.translate()` (currently `permission.asked`).
+ */
+export function handleBridgeAndLifecycleEvents(
+	deps: SSEWiringDeps,
+	event: OpenCodeEvent,
+	eventSessionId: string | undefined,
+): boolean {
+	const { sessionMgr, permissionBridge, wsHandler, pushManager, log } = deps;
+
+	// ── Permission / question bridge routing ──────────────────────────────
+	if (event.type === "permission.asked") {
+		handlePermissionAskedEvent(deps, event, eventSessionId);
+		// Skip the translator to avoid double-broadcasting.
+		return true;
+	}
+
+	if (event.type === "form.created") {
+		// No bridge storage needed — the translator produces an `ask_user`
+		// WebSocket message with the `frm_` ID that the frontend stores and
+		// sends back with the answer. The handler calls the OpenCode API
+		// directly.
+		log.debug(`form.created: event received`);
+		if (eventSessionId) {
+			sessionMgr.incrementPendingQuestionCount(eventSessionId);
+		}
+		if (pushManager) {
+			sendPushForEvent(
+				pushManager,
+				{ type: "ask_user", toolId: "", questions: [] },
+				log,
+				buildPushContext(
+					deps.slug,
+					eventSessionId,
+					sessionMgr.getCachedSessionTitle?.(eventSessionId),
+				),
+			);
+		}
+	}
+
+	if (isFormRepliedEvent(event) || isFormCancelledEvent(event)) {
+		const toolId = event.properties.id;
+		if (eventSessionId) {
+			sessionMgr.decrementPendingQuestionCount(eventSessionId, toolId);
+		}
+		wsHandler.broadcast({
+			type: "ask_user_resolved",
+			toolId,
+			...(eventSessionId && { sessionId: eventSessionId }),
+		});
+	}
+
+	if (isPermissionRepliedEvent(event)) {
+		const { requestID, reply } = event.properties;
+		permissionBridge.onPermissionReplied(requestID);
+		if (typeof reply === "string") {
+			wsHandler.broadcast({
+				type: "permission_resolved",
+				requestId: requestID as PermissionId,
+				decision: reply,
+			});
+		}
+	}
+
+	// ── Session lifecycle → refresh session list ─────────────────────────
+	if (SESSION_LIST_REFRESH_EVENTS.has(event.type)) {
+		const props = event.properties;
+		const childId = hasSessionID(props) ? props.sessionID : undefined;
+		const parentId =
+			typeof props["parentID"] === "string" ? props["parentID"] : undefined;
+		if (childId && parentId) {
+			sessionMgr.addToParentMap(childId, parentId);
+		}
+
+		const statuses = deps.getSessionStatuses?.();
+		sessionMgr
+			.sendDualSessionLists((msg) => wsHandler.broadcast(msg), { statuses })
+			.catch((err) =>
+				log.warn(`Failed to refresh sessions after ${event.type}: ${err}`),
+			);
+	}
+
+	// ── Log session errors for debugging ──────────────────────────────────
+	if (isSessionErrorEvent(event)) {
+		const err = event.properties.error;
+		log.warn(
+			`event=${event.type} session=${eventSessionId ?? "?"} Session error: ${err?.type ?? "?"} — ${err?.message ?? "(no message)"}`,
+		);
+	}
+
+	// ── SSE idle hint → status poller for fast transition detection ──────
+	if (event.type === "session.idle" && eventSessionId && deps.statusPoller) {
+		deps.statusPoller.notifySSEIdle(eventSessionId);
+	}
+
+	// ── Reference catalog refresh → @-mention menu ───────────────────────
+	if (event.type === "reference.updated") {
+		refreshReferences(deps);
+	}
+
+	return false;
+}

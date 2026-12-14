@@ -2,46 +2,81 @@
 // Translates OpenCode v2 SSE events → relay WebSocket messages.
 // Stateful: tracks seen parts for lifecycle detection / FIFO eviction.
 
-import type { PermissionId } from "../shared-types.js";
 import type {
-	AskUserQuestion,
 	OpenCodeEvent,
 	PartType,
 	RelayMessage,
-	TodoItem,
-	TodoStatus,
-	ToolName,
 	ToolStatus,
 } from "../types.js";
 import type { KnownOpenCodeEventType } from "./opencode-events.js";
 import {
-	type FormField,
-	isFileChangedEvent,
-	isFormCreatedEvent,
-	isInstallationUpdateEvent,
-	isPermissionAskedEvent,
-	isPtyCreatedEvent,
-	isPtyDeletedEvent,
-	isPtyEvent,
-	isPtyExitedEvent,
-	isSessionErrorEvent,
-	isSessionExecutionFailedEvent,
-	isSessionIdleEvent,
-	isSessionReasoningDeltaEvent,
-	isSessionReasoningEndedEvent,
-	isSessionReasoningStartedEvent,
-	isSessionStepEndedEvent,
-	isSessionTextDeltaEvent,
-	isSessionTextEndedEvent,
 	isSessionToolCalledEvent,
 	isSessionToolFailedEvent,
 	isSessionToolInputStartedEvent,
 	isSessionToolProgressEvent,
 	isSessionToolSuccessEvent,
-	isTodoUpdatedEvent,
-	type StructuredError,
-	type ToolContent,
 } from "./opencode-events.js";
+import {
+	createTranslatorState,
+	evictOldestFromSet,
+	ordinalKey,
+	type SeenPart,
+} from "./translator-state.js";
+import {
+	mapToolName,
+	readOptionalString,
+	translateExecutionFailed,
+	translateIdle,
+	translateReasoningDelta,
+	translateReasoningEnded,
+	translateReasoningStarted,
+	translateSessionError,
+	translateStepEnded,
+	translateTextDelta,
+	translateTextEnded,
+	translateToolCalled,
+	translateToolFailed,
+	translateToolInputStarted,
+	translateToolProgress,
+	translateToolSuccess,
+} from "./translators/session-translators.js";
+import {
+	translateFileChanged,
+	translateForm,
+	translateInstallationUpdate,
+	translatePermission,
+	translatePtyEvent,
+	translateTodoUpdated,
+} from "./translators/system-translators.js";
+
+export type { SeenPart } from "./translator-state.js";
+export {
+	flattenToolContent,
+	mapToolName,
+	translateExecutionFailed,
+	translateIdle,
+	translateReasoningDelta,
+	translateReasoningEnded,
+	translateReasoningStarted,
+	translateSessionError,
+	translateStepEnded,
+	translateTextDelta,
+	translateTextEnded,
+	translateToolCalled,
+	translateToolFailed,
+	translateToolInputStarted,
+	translateToolProgress,
+	translateToolSuccess,
+} from "./translators/session-translators.js";
+export {
+	mapFormField,
+	translateFileChanged,
+	translateForm,
+	translateInstallationUpdate,
+	translatePermission,
+	translatePtyEvent,
+	translateTodoUpdated,
+} from "./translators/system-translators.js";
 
 // ─── Compile-time exhaustiveness assertion ──────────────────────────────────
 // If a new event type is added to KnownOpenCodeEvent but not handled here,
@@ -118,454 +153,6 @@ type _AssertAllHandled = _MissingTypes extends never
 	: { error: "Unhandled event type(s)"; types: _MissingTypes };
 const _exhaustiveCheck: _AssertAllHandled = true;
 
-// ─── Tool name mapping ──────────────────────────────────────────────────────
-
-/** Maximum number of tracked parts before FIFO eviction kicks in. */
-const SEEN_PARTS_MAX = 10_000;
-/** Number of oldest entries to evict when the cap is reached. */
-const SEEN_PARTS_EVICT_COUNT = 2_000;
-/** Maximum number of distinct sessions tracked concurrently before LRU eviction. */
-const MAX_TRACKED_SESSIONS = 256;
-
-/**
- * Tracked state for a single streamed part (tool / reasoning / text).
- * `name` is only meaningful for tool parts — it lets `session.tool.called`
- * (which carries no name in v2) recover the tool name captured earlier by
- * `session.tool.input.started`.
- */
-export interface SeenPart {
-	type: PartType;
-	status?: ToolStatus;
-	name?: string;
-}
-
-const TOOL_NAME_MAP: Record<string, ToolName> = {
-	read: "Read",
-	edit: "Edit",
-	write: "Write",
-	bash: "Bash",
-	glob: "Glob",
-	grep: "Grep",
-	webfetch: "WebFetch",
-	websearch: "WebSearch",
-	todowrite: "TodoWrite",
-	todoread: "TodoRead",
-	question: "AskUserQuestion",
-	task: "Task",
-	lsp: "LSP",
-	skill: "Skill",
-};
-
-/** Map lowercase OpenCode tool name → PascalCase frontend name */
-export function mapToolName(name: string): string {
-	return TOOL_NAME_MAP[name] ?? name;
-}
-
-// ─── Helpers ────────────────────────────────────────────────────────────────
-
-/** Collapse a v2 tool `content` array into a display string. */
-export function flattenToolContent(content: unknown): string {
-	if (typeof content === "string") return content;
-	if (!Array.isArray(content)) return "";
-	return (content as ToolContent[])
-		.map((c) => {
-			if (typeof c === "string") return c;
-			if (c && typeof c === "object") {
-				if (typeof c.text === "string") return c.text;
-				if (typeof c.name === "string") return `[file: ${c.name}]`;
-				if (typeof c.uri === "string") return `[file: ${c.uri}]`;
-			}
-			return "";
-		})
-		.filter((s) => s.length > 0)
-		.join("\n");
-}
-
-/** Build the optional `{ messageId }` spread from an assistant message ID. */
-function mid(
-	value: string | undefined,
-): { messageId?: string } | Record<string, never> {
-	return value != null ? { messageId: value } : {};
-}
-
-/** Read an optional string field off an event's properties. */
-function str(props: Record<string, unknown>, key: string): string | undefined {
-	const value = props[key];
-	return typeof value === "string" ? value : undefined;
-}
-
-// ─── Individual translators (v2) ────────────────────────────────────────────
-
-/** Translate `session.text.delta` → `delta` */
-export function translateTextDelta(event: OpenCodeEvent): RelayMessage | null {
-	if (!isSessionTextDeltaEvent(event)) return null;
-	const props = event.properties;
-	return {
-		type: "delta",
-		text: props.delta,
-		...mid(props.assistantMessageID),
-	};
-}
-
-/**
- * Translate `session.text.ended` → `delta` carrying the block's complete text.
- *
- * v2 emits incremental `session.text.delta` frames plus a single
- * `session.text.ended` frame that carries the full text of the block. If the
- * relay (or a client) starts observing after the deltas were already emitted
- * — a late join, an SSE gap, or a stopped poller — `session.text.ended` is the
- * only remaining carrier of the assistant's reply. The stateful translator
- * decides whether emitting it here would duplicate already-seen deltas; this
- * pure function just performs the mapping.
- */
-export function translateTextEnded(event: OpenCodeEvent): RelayMessage | null {
-	if (!isSessionTextEndedEvent(event)) return null;
-	const props = event.properties;
-	const text = typeof props.text === "string" ? props.text : undefined;
-	if (!text || text.length === 0) return null;
-	return {
-		type: "delta",
-		text,
-		...mid(props.assistantMessageID),
-	};
-}
-
-/** Translate `session.reasoning.started` → `thinking_start` */
-export function translateReasoningStarted(
-	event: OpenCodeEvent,
-): RelayMessage | null {
-	if (!isSessionReasoningStartedEvent(event)) return null;
-	return {
-		type: "thinking_start",
-		...mid(event.properties.assistantMessageID),
-	};
-}
-
-/** Translate `session.reasoning.delta` → `thinking_delta` */
-export function translateReasoningDelta(
-	event: OpenCodeEvent,
-): RelayMessage | null {
-	if (!isSessionReasoningDeltaEvent(event)) return null;
-	const props = event.properties;
-	return {
-		type: "thinking_delta",
-		text: props.delta,
-		...mid(props.assistantMessageID),
-	};
-}
-
-/** Translate `session.reasoning.ended` → `thinking_stop` */
-export function translateReasoningEnded(
-	event: OpenCodeEvent,
-): RelayMessage | null {
-	if (!isSessionReasoningEndedEvent(event)) return null;
-	return {
-		type: "thinking_stop",
-		...mid(event.properties.assistantMessageID),
-	};
-}
-
-/** Translate `session.tool.input.started` → `tool_start` */
-export function translateToolInputStarted(
-	event: OpenCodeEvent,
-): RelayMessage | null {
-	if (!isSessionToolInputStartedEvent(event)) return null;
-	const props = event.properties;
-	return {
-		type: "tool_start",
-		id: props.id,
-		name: mapToolName(props.name ?? ""),
-		...mid(props.assistantMessageID),
-	};
-}
-
-/** Translate `session.tool.called` → `tool_executing` */
-export function translateToolCalled(event: OpenCodeEvent): RelayMessage | null {
-	if (!isSessionToolCalledEvent(event)) return null;
-	const props = event.properties;
-	const metadata =
-		typeof props["metadata"] === "object" && props["metadata"] !== null
-			? (props["metadata"] as Record<string, unknown>)
-			: undefined;
-	return {
-		type: "tool_executing",
-		id: props.id,
-		name: mapToolName(str(props, "name") ?? ""),
-		input: props.input as Record<string, unknown> | undefined,
-		...(metadata != null && { metadata }),
-		...mid(props.assistantMessageID),
-	};
-}
-
-/** Translate `session.tool.progress` → `tool_executing` */
-export function translateToolProgress(
-	event: OpenCodeEvent,
-): RelayMessage | null {
-	if (!isSessionToolProgressEvent(event)) return null;
-	const props = event.properties;
-	const metadata =
-		props.metadata != null && typeof props.metadata === "object"
-			? props.metadata
-			: undefined;
-	return {
-		type: "tool_executing",
-		id: props.id,
-		name: mapToolName(str(props, "name") ?? ""),
-		input: undefined,
-		...(metadata != null && { metadata }),
-		...mid(props.assistantMessageID),
-	};
-}
-
-/** Translate `session.tool.success` → `tool_result` (is_error=false) */
-export function translateToolSuccess(
-	event: OpenCodeEvent,
-): RelayMessage | null {
-	if (!isSessionToolSuccessEvent(event)) return null;
-	const props = event.properties;
-	return {
-		type: "tool_result",
-		id: props.id,
-		content: flattenToolContent(props.content),
-		is_error: false,
-		...mid(props.assistantMessageID),
-	};
-}
-
-/** Translate `session.tool.failed` → `tool_result` (is_error=true) */
-export function translateToolFailed(event: OpenCodeEvent): RelayMessage | null {
-	if (!isSessionToolFailedEvent(event)) return null;
-	const props = event.properties;
-	const content =
-		flattenToolContent(props.content) ||
-		props.error?.message ||
-		"Unknown error";
-	return {
-		type: "tool_result",
-		id: props.id,
-		content,
-		is_error: true,
-		...mid(props.assistantMessageID),
-	};
-}
-
-/** Translate `session.step.ended` → `result` */
-export function translateStepEnded(
-	event: OpenCodeEvent,
-	_sessionId?: string,
-): RelayMessage | null {
-	if (!isSessionStepEndedEvent(event)) return null;
-	const props = event.properties;
-	const cache = props.tokens?.cache;
-	return {
-		type: "result",
-		usage: {
-			input: props.tokens?.input ?? 0,
-			output: props.tokens?.output ?? 0,
-			cache_read: cache?.read ?? 0,
-			cache_creation: cache?.write ?? 0,
-		},
-		cost: props.cost ?? 0,
-		duration: 0,
-		sessionId: props.sessionID ?? _sessionId ?? "",
-		...mid(props.assistantMessageID),
-	};
-}
-
-/** Translate `session.execution.failed` → `error` */
-export function translateExecutionFailed(
-	event: OpenCodeEvent,
-): RelayMessage | null {
-	if (!isSessionExecutionFailedEvent(event)) return null;
-	return {
-		type: "error",
-		code: "EXECUTION_FAILED",
-		message: event.properties.error.message ?? "Execution failed",
-	};
-}
-
-/** Translate `session.idle` → `done` (succeeded) or `error` */
-export function translateIdle(event: OpenCodeEvent): RelayMessage | null {
-	if (!isSessionIdleEvent(event)) return null;
-	const outcome = event.properties.outcome;
-	if (outcome === "succeeded") {
-		return { type: "done", code: 0 };
-	}
-	if (outcome === "interrupted") {
-		return {
-			type: "error",
-			code: "INTERRUPTED",
-			message: "Session interrupted",
-		};
-	}
-	return {
-		type: "error",
-		code: "EXECUTION_FAILED",
-		message: outcome ? `Session ${outcome}` : "Session failed",
-	};
-}
-
-/** Translate `session.error` → `error` */
-export function translateSessionError(
-	event: OpenCodeEvent,
-): RelayMessage | null {
-	if (!isSessionErrorEvent(event)) return null;
-	const err: StructuredError | undefined = event.properties.error;
-	return {
-		type: "error",
-		code: (err?.type as string | undefined) ?? "SESSION_ERROR",
-		message: err?.message ?? "An error occurred",
-	};
-}
-
-/** Translate `permission.asked` event */
-export function translatePermission(
-	event: OpenCodeEvent,
-	sessionId?: string,
-): RelayMessage | null {
-	if (!isPermissionAskedEvent(event)) return null;
-	const props = event.properties;
-	const sid = props.sessionID ?? sessionId;
-	if (!sid) return null;
-
-	return {
-		type: "permission_request",
-		sessionId: sid,
-		requestId: props.id as PermissionId,
-		toolName: props.action ?? "",
-		toolInput: {
-			patterns: props.resources ?? [],
-			metadata: props.metadata ?? {},
-		},
-		always: props.save ?? [],
-		toolUseId: props.id,
-	};
-}
-
-/** Normalise a form's fields (object or array) into an array. */
-function normalizeFormFields(
-	fields: FormField[] | Record<string, FormField> | undefined,
-): FormField[] {
-	if (!fields) return [];
-	if (Array.isArray(fields)) return fields;
-	return Object.entries(fields).map(([key, value]) => ({ key, ...value }));
-}
-
-/** Translate a v2 form field → AskUserQuestion */
-export function mapFormField(field: FormField): AskUserQuestion {
-	const header = field.title ?? field.key ?? "";
-	const options =
-		field.type === "boolean"
-			? [{ label: "Yes" }, { label: "No" }]
-			: (field.options ?? []).map((o) => {
-					const label = o.label ?? String(o.value ?? "");
-					return o.description != null
-						? { label, description: o.description }
-						: { label };
-				});
-	return {
-		question: header,
-		header,
-		options,
-		multiSelect: field.type === "multiselect",
-		custom: field.type === "boolean" ? false : (field.custom ?? true),
-		...(field.key && { key: field.key }),
-		...(field.type && { fieldType: field.type }),
-	};
-}
-
-/** Translate `form.created` event → `ask_user` */
-export function translateForm(event: OpenCodeEvent): RelayMessage | null {
-	if (!isFormCreatedEvent(event)) return null;
-	const form = event.properties.form;
-	if (!form || typeof form.id !== "string") return null;
-
-	const questions: AskUserQuestion[] = normalizeFormFields(form.fields).map(
-		mapFormField,
-	);
-
-	return {
-		type: "ask_user",
-		toolId: form.id,
-		questions,
-		toolUseId: form.id,
-	};
-}
-
-/** Translate pty.* events */
-export function translatePtyEvent(event: OpenCodeEvent): RelayMessage | null {
-	if (!isPtyEvent(event)) return null;
-
-	if (isPtyCreatedEvent(event)) {
-		const info = event.properties.info;
-		return {
-			type: "pty_created",
-			pty: {
-				id: String(info?.id ?? ""),
-				title: String(info?.title ?? ""),
-				command: String(info?.command ?? ""),
-				cwd: String(info?.cwd ?? ""),
-				status: info?.status === "exited" ? "exited" : "running",
-				pid: Number(info?.pid ?? 0),
-			},
-		};
-	}
-
-	if (isPtyExitedEvent(event)) {
-		const props = event.properties;
-		return {
-			type: "pty_exited",
-			ptyId: String(props.id ?? ""),
-			exitCode: Number(props.exitCode ?? 0),
-		};
-	}
-
-	if (isPtyDeletedEvent(event)) {
-		const props = event.properties;
-		return {
-			type: "pty_deleted",
-			ptyId: String(props.id ?? ""),
-		};
-	}
-
-	return null;
-}
-
-/** Translate `filesystem.changed` → `file_changed` */
-export function translateFileChanged(
-	event: OpenCodeEvent,
-): RelayMessage | null {
-	if (!isFileChangedEvent(event)) return null;
-	const file = event.properties.file;
-	if (typeof file !== "string" || file.length === 0) return null;
-	return { type: "file_changed", path: file, changeType: "external" };
-}
-
-/** Translate `installation.update-available` → `update_available` */
-export function translateInstallationUpdate(
-	event: OpenCodeEvent,
-): RelayMessage | null {
-	if (!isInstallationUpdateEvent(event)) return null;
-	const version = event.properties.version;
-	return {
-		type: "update_available",
-		...(version != null && { version }),
-	};
-}
-
-/** Translate `todo.updated` → `todo_state` */
-export function translateTodoUpdated(
-	event: OpenCodeEvent,
-): RelayMessage | null {
-	if (!isTodoUpdatedEvent(event)) return null;
-	const items: TodoItem[] = (event.properties.todos ?? []).map((t, i) => ({
-		id: `todo-${i}`,
-		subject: t.content ?? "",
-		status: (t.status as TodoStatus) ?? "pending",
-	}));
-	return { type: "todo_state", items };
-}
-
 // ─── TranslateResult discriminated union ────────────────────────────────────
 
 export type TranslateResult =
@@ -610,84 +197,7 @@ export interface Translator {
 }
 
 export function createTranslator(): Translator {
-	const DEFAULT_SESSION = "__default__";
-	const sessionParts = new Map<string, Map<string, SeenPart>>();
-
-	/**
-	 * Per-session set of `messageId:ordinal` keys for which at least one
-	 * `session.text.delta` frame was observed. Used to de-duplicate
-	 * `session.text.ended`, which carries the block's full text: if we already
-	 * streamed the deltas we must NOT re-emit the text, but if we never saw
-	 * them (late join / SSE gap / stopped poller) the ended frame is the only
-	 * remaining carrier of the reply.
-	 */
-	const sessionTextDeltasSeen = new Map<string, Set<string>>();
-
-	function evictOldestSessionsIfNeeded(): void {
-		while (sessionParts.size > MAX_TRACKED_SESSIONS) {
-			const oldest = sessionParts.keys().next().value;
-			if (oldest === undefined) break;
-			sessionParts.delete(oldest);
-			sessionTextDeltasSeen.delete(oldest);
-		}
-		while (sessionTextDeltasSeen.size > MAX_TRACKED_SESSIONS) {
-			const oldest = sessionTextDeltasSeen.keys().next().value;
-			if (oldest === undefined) break;
-			sessionTextDeltasSeen.delete(oldest);
-			sessionParts.delete(oldest);
-		}
-	}
-
-	function getOrCreateSessionParts(
-		sessionId: string | undefined,
-	): Map<string, SeenPart> {
-		const key = sessionId ?? DEFAULT_SESSION;
-		let parts = sessionParts.get(key);
-		if (parts) {
-			// Refresh LRU position
-			sessionParts.delete(key);
-			sessionParts.set(key, parts);
-			return parts;
-		}
-		parts = new Map();
-		sessionParts.set(key, parts);
-		evictOldestSessionsIfNeeded();
-		return parts;
-	}
-
-	function getOrCreateTextDeltaSet(sessionId: string | undefined): Set<string> {
-		const key = sessionId ?? DEFAULT_SESSION;
-		let seen = sessionTextDeltasSeen.get(key);
-		if (seen) {
-			// Refresh LRU position
-			sessionTextDeltasSeen.delete(key);
-			sessionTextDeltasSeen.set(key, seen);
-			return seen;
-		}
-		seen = new Set();
-		sessionTextDeltasSeen.set(key, seen);
-		evictOldestSessionsIfNeeded();
-		return seen;
-	}
-
-	function track(
-		seenParts: Map<string, SeenPart>,
-		id: string,
-		type: PartType,
-		status?: ToolStatus,
-		name?: string,
-	): void {
-		const existing = seenParts.get(id);
-		// Preserve a previously-recorded name unless the caller provides one
-		// (tool.input.started carries the name; tool.called does not).
-		const resolvedName = name ?? existing?.name;
-		seenParts.set(id, {
-			type,
-			...(status != null && { status }),
-			...(resolvedName != null && { name: resolvedName }),
-		});
-		evictOldestIfNeeded(seenParts);
-	}
+	const state = createTranslatorState();
 
 	return {
 		translate(
@@ -695,14 +205,14 @@ export function createTranslator(): Translator {
 			context?: TranslateContext,
 		): TranslateResult {
 			const eventType = event.type;
-			const seenParts = getOrCreateSessionParts(context?.sessionId);
+			const seenParts = state.getOrCreateSessionParts(context?.sessionId);
 			const props = event.properties;
 
 			// ── Streaming text ─────────────────────────────────────────────
 			if (eventType === "session.text.delta") {
 				const id = ordinalKey(props);
 				if (id) {
-					const seen = getOrCreateTextDeltaSet(context?.sessionId);
+					const seen = state.getOrCreateTextDeltaSet(context?.sessionId);
 					seen.add(id);
 					evictOldestFromSet(seen);
 				}
@@ -713,12 +223,12 @@ export function createTranslator(): Translator {
 			}
 			if (eventType === "session.text.started") {
 				const id = ordinalKey(props);
-				if (id) track(seenParts, id, "text");
+				if (id) state.track(seenParts, id, "text");
 				return { ok: false, reason: "text started: no message emitted" };
 			}
 			if (eventType === "session.text.ended") {
 				const id = ordinalKey(props);
-				const textDeltas = getOrCreateTextDeltaSet(context?.sessionId);
+				const textDeltas = state.getOrCreateTextDeltaSet(context?.sessionId);
 				const alreadyStreamed = id != null && textDeltas.has(id);
 
 				if (alreadyStreamed) {
@@ -750,7 +260,7 @@ export function createTranslator(): Translator {
 			// ── Reasoning ──────────────────────────────────────────────────
 			if (eventType === "session.reasoning.started") {
 				const id = ordinalKey(props);
-				if (id) track(seenParts, id, "reasoning");
+				if (id) state.track(seenParts, id, "reasoning");
 				return wrapResult(
 					translateReasoningStarted(event),
 					"reasoning started: invalid event",
@@ -776,11 +286,12 @@ export function createTranslator(): Translator {
 				if (isSessionToolInputStartedEvent(event)) {
 					toolId = event.properties.id;
 					rawName =
-						str(event.properties, "name") ?? str(event.properties, "tool");
+						readOptionalString(event.properties, "name") ??
+						readOptionalString(event.properties, "tool");
 					// tool.input.started is the ONLY v2 frame that carries the
 					// tool name; remember it so the name-less tool.called frame
 					// can recover it (the observed v2 behaviour).
-					track(seenParts, toolId, "tool", "pending", rawName);
+					state.track(seenParts, toolId, "tool", "pending", rawName);
 				}
 				return applyTrackedToolName(
 					wrapResult(
@@ -797,8 +308,9 @@ export function createTranslator(): Translator {
 				if (isSessionToolCalledEvent(event)) {
 					toolId = event.properties.id;
 					rawName =
-						str(event.properties, "name") ?? str(event.properties, "tool");
-					track(seenParts, toolId, "tool", "running", rawName);
+						readOptionalString(event.properties, "name") ??
+						readOptionalString(event.properties, "tool");
+					state.track(seenParts, toolId, "tool", "running", rawName);
 				}
 				return applyTrackedToolName(
 					wrapResult(translateToolCalled(event), "tool called: invalid event"),
@@ -821,7 +333,7 @@ export function createTranslator(): Translator {
 			}
 			if (eventType === "session.tool.success") {
 				if (isSessionToolSuccessEvent(event)) {
-					track(seenParts, event.properties.id, "tool", "completed");
+					state.track(seenParts, event.properties.id, "tool", "completed");
 				}
 				return wrapResult(
 					translateToolSuccess(event),
@@ -830,7 +342,7 @@ export function createTranslator(): Translator {
 			}
 			if (eventType === "session.tool.failed") {
 				if (isSessionToolFailedEvent(event)) {
-					track(seenParts, event.properties.id, "tool", "error");
+					state.track(seenParts, event.properties.id, "tool", "error");
 				}
 				return wrapResult(
 					translateToolFailed(event),
@@ -953,42 +465,15 @@ export function createTranslator(): Translator {
 		},
 
 		reset(sessionId?: string) {
-			if (sessionId != null) {
-				sessionParts.delete(sessionId);
-				sessionTextDeltasSeen.delete(sessionId);
-			} else {
-				sessionParts.clear();
-				sessionTextDeltasSeen.clear();
-			}
+			state.reset(sessionId);
 		},
 
 		getSeenParts(sessionId?: string) {
-			return sessionParts.get(sessionId ?? DEFAULT_SESSION);
+			return state.getSeenParts(sessionId);
 		},
 
-		rebuildStateFromHistory(
-			sessionId: string,
-			messages: Array<{
-				parts?: Array<{
-					id: string;
-					type: PartType;
-					state?: { status?: ToolStatus };
-					name?: string;
-				}>;
-			}>,
-		) {
-			const parts = getOrCreateSessionParts(sessionId);
-			parts.clear();
-			for (const msg of messages) {
-				for (const part of msg.parts ?? []) {
-					parts.set(part.id, {
-						type: part.type,
-						...(part.state?.status != null && { status: part.state.status }),
-						...(part.name != null && { name: part.name }),
-					});
-					evictOldestIfNeeded(parts);
-				}
-			}
+		rebuildStateFromHistory(sessionId, messages) {
+			state.rebuildStateFromHistory(sessionId, messages);
 		},
 	};
 }
@@ -1021,14 +506,6 @@ function applyTrackedToolName(
 		return m;
 	});
 	return mutated ? { ok: true, messages } : result;
-}
-
-/** Build a stable tracking key from a message id + ordinal. */
-function ordinalKey(props: Record<string, unknown>): string | undefined {
-	const messageId = str(props, "assistantMessageID");
-	const ordinal = props["ordinal"];
-	if (messageId == null && ordinal == null) return undefined;
-	return `${messageId ?? "?"}:${String(ordinal ?? "?")}`;
 }
 
 /**
@@ -1077,33 +554,5 @@ export async function rebuildTranslatorFromHistory<
 			`rebuildStateFromHistory failed for ${sessionId}: ${err instanceof Error ? err.message : err}`,
 		);
 		return undefined;
-	}
-}
-
-/**
- * FIFO eviction: if seenParts exceeds the max cap, delete the oldest entries.
- * Map preserves insertion order, so iterating keys() yields oldest first.
- */
-function evictOldestIfNeeded(seenParts: Map<string, SeenPart>): void {
-	if (seenParts.size <= SEEN_PARTS_MAX) return;
-	let evicted = 0;
-	for (const key of seenParts.keys()) {
-		if (evicted >= SEEN_PARTS_EVICT_COUNT) break;
-		seenParts.delete(key);
-		evicted++;
-	}
-}
-
-/**
- * FIFO eviction for the per-session text-delta key set. Set preserves insertion
- * order, so iterating keys() yields oldest first.
- */
-function evictOldestFromSet(seen: Set<string>): void {
-	if (seen.size <= SEEN_PARTS_MAX) return;
-	let evicted = 0;
-	for (const key of seen.keys()) {
-		if (evicted >= SEEN_PARTS_EVICT_COUNT) break;
-		seen.delete(key);
-		evicted++;
 	}
 }

@@ -254,10 +254,14 @@ describe("Integration: Terminal (PTY)", () => {
 			data: "hello\n",
 		});
 
-		// Wait a moment — should not produce an error
-		await delay(1000);
-		const errors = client.getReceivedOfType("error");
-		expect(errors).toHaveLength(0);
+		// Should receive a structured PTY_CONNECT_FAILED error without crashing the relay
+		const errMsg = await client.waitFor("error", { timeout: 5_000 });
+		expect(errMsg["code"]).toBe("PTY_CONNECT_FAILED");
+
+		// Relay remains responsive afterwards
+		client.send({ type: "list_sessions" });
+		const list = await client.waitFor("session_list", { timeout: 5_000 });
+		expect(Array.isArray(list["sessions"])).toBe(true);
 
 		await client.close();
 	}, 10_000);

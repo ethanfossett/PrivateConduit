@@ -917,6 +917,17 @@ export class MockOpenCodeServer {
 					(s) => !this.deletedSessionIds.has(s["id"] as string),
 				);
 
+				const queryString = path.split("?")[1] ?? "";
+				const params = new URLSearchParams(queryString);
+				const search = params.get("search")?.trim().toLowerCase();
+				if (search) {
+					list = list.filter((s) =>
+						String(s["title"] ?? "")
+							.toLowerCase()
+							.includes(search),
+					);
+				}
+
 				this.respondJson(res, {
 					data: list.map((s) => sessionV2(s)),
 					cursor: { previous: null, next: null },
