@@ -15,7 +15,7 @@ const DEBUG_PANEL = ".debug-panel";
 const DEBUG_BTN = "#debug-btn";
 const SETTINGS_BTN = "#header-settings-btn";
 const SETTINGS_PANEL = "#settings-panel";
-const DEBUG_TAB = 'button:has-text("Debug")';
+const DEBUG_TAB = 'button[role="tab"]:has-text("Advanced")';
 const DEBUG_TOGGLE =
 	'button[role="switch"][aria-label="Toggle connection debug panel"]';
 const CLEAR_BTN = 'button[title="Clear log"]';

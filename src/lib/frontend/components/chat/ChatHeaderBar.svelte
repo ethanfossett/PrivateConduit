@@ -136,7 +136,7 @@
 	}
 </script>
 
-<header class="glass-bar flex min-h-[48px] shrink-0 items-center justify-between gap-2 border-b pt-[calc(env(safe-area-inset-top,0px)+0.25rem)] pb-1 pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))] max-md:pl-[max(0.5rem,env(safe-area-inset-left,0px))] max-md:pr-[max(0.5rem,env(safe-area-inset-right,0px))]">
+<header class="glass-bar relative z-30 flex min-h-[48px] shrink-0 items-center justify-between gap-2 border-b pt-[calc(env(safe-area-inset-top,0px)+0.25rem)] pb-1 pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))] max-md:pl-[max(0.5rem,env(safe-area-inset-left,0px))] max-md:pr-[max(0.5rem,env(safe-area-inset-right,0px))]">
 	<div class="flex min-w-0 items-center gap-2">
 		{#if enabled}
 			<button

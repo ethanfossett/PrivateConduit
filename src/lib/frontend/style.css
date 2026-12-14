@@ -1267,6 +1267,8 @@ html:not(.theme-glass) .glass-dialog {
 	#mic,
 	#system-prompt-btn,
 	#queue,
+	#readonly-toggle-btn,
+	#code-research-btn,
 	.queue-action-btn {
 		min-width: 44px;
 		min-height: 44px;

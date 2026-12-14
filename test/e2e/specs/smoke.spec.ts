@@ -13,7 +13,7 @@ test.describe("E2E Smoke Test", () => {
 		await app.goto(relayUrl);
 
 		// Page title
-		await expect(page).toHaveTitle("Conduit");
+		await expect(page).toHaveTitle(/Private Conduit/);
 
 		// Connection overlay should be hidden (WS connected)
 		await expect(app.connectOverlay).toBeHidden();
@@ -69,7 +69,7 @@ test.describe("E2E Smoke Test", () => {
 		// Status dot
 		await expect(app.statusDot).toBeVisible();
 
-		// QR share button
-		await expect(app.qrBtn).toBeVisible();
+		// Terminal toggle button
+		await expect(app.terminalToggleBtn).toBeVisible();
 	});
 });

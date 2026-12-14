@@ -154,7 +154,7 @@
 							onSearch={conversation.search}
 							onReadSource={conversation.readSource}
 							onSecretDetected={conversation.handleSearchSecretDetected}
-							onClose={conversation.resetSearch}
+							onClose={conversation.closeSearch}
 						/>
 					{/if}
 

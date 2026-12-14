@@ -540,6 +540,14 @@ export function createConversationController(
 		state.includeSources = false;
 	}
 
+	function closeSearch(): void {
+		if (state.includeSources && state.searchResult) {
+			state.showSearch = false;
+			return;
+		}
+		resetSearch();
+	}
+
 	function toggleSearch(): void {
 		if (state.showSearch) {
 			resetSearch();
@@ -1180,6 +1188,7 @@ export function createConversationController(
 		mount,
 		reconcile,
 		toggleSearch,
+		closeSearch,
 		resetSearch,
 		closeHandoff,
 		setPdfDraft,

@@ -170,7 +170,7 @@
 
 <div
 	id="header"
-	class="glass-bar flex items-center justify-between min-h-[48px] shrink-0 gap-1.5 md:gap-2 border-b pt-[calc(env(safe-area-inset-top,0px)+0.5rem)] md:pt-[calc(env(safe-area-inset-top,0px)+0.75rem)] pl-[calc(env(safe-area-inset-left,0px)+0.5rem)] md:pl-[calc(env(safe-area-inset-left,0px)+1.25rem)] pr-[calc(env(safe-area-inset-right,0px)+0.5rem)] md:pr-[calc(env(safe-area-inset-right,0px)+1.25rem)] pb-2 md:pb-3"
+	class="glass-bar relative z-30 flex items-center justify-between min-h-[48px] shrink-0 gap-1.5 md:gap-2 border-b pt-[calc(env(safe-area-inset-top,0px)+0.5rem)] md:pt-[calc(env(safe-area-inset-top,0px)+0.75rem)] pl-[calc(env(safe-area-inset-left,0px)+0.5rem)] md:pl-[calc(env(safe-area-inset-left,0px)+1.25rem)] pr-[calc(env(safe-area-inset-right,0px)+0.5rem)] md:pr-[calc(env(safe-area-inset-right,0px)+1.25rem)] pb-2 md:pb-3"
 >
 	<!-- Left section: hamburger/expand + project name + status dot -->
 	<div id="header-left" class="flex items-center gap-1.5 md:gap-2 min-w-0 flex-1">

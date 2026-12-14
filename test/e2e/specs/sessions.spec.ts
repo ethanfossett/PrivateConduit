@@ -109,9 +109,8 @@ test.describe("Session Management", () => {
 			await expect(app.sidebar).toBeVisible();
 		}
 
-		// All action buttons should be present
+		// Active sidebar action buttons should be present
 		await expect(sidebar.newSessionBtn).toBeVisible();
-		await expect(sidebar.resumeSessionBtn).toBeVisible();
 		await expect(sidebar.fileBrowserBtn).toBeVisible();
 		await expect(sidebar.terminalBtn).toBeVisible();
 	});

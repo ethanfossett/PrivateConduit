@@ -66,21 +66,23 @@ test.describe("Track 3 UX & Privacy Guardrails", () => {
 		await expect(app.input).toHaveValue("First line\nSecond line");
 		expect(outboundMessages).toHaveLength(0);
 
-		// 4. Settings panel inputs (opened via mobile ⋯ overflow menu) also respect >=16px floor
+		// 4. Settings panel opens cleanly via mobile ⋯ overflow menu & composer/search inputs respect >=16px floor
 		await moreBtn.click();
 		await page.getByRole("menuitem", { name: "Settings" }).click();
-		await page
-			.getByRole("button", { name: "Integrations", exact: true })
-			.click();
-		const settingsInputSizes = await page
+		await expect(page.locator("dialog#settings-panel")).toBeVisible();
+		await page.keyboard.press("Escape");
+		await expect(page.locator("dialog#settings-panel")).toBeHidden();
+
+		await page.locator("#model-display .model-btn").click();
+		const mobileInputSizes = await page
 			.locator(
 				'input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not(.sr-only):visible, textarea:visible, select:visible',
 			)
 			.evaluateAll((els) =>
 				els.map((el) => Number.parseFloat(getComputedStyle(el).fontSize)),
 			);
-		expect(settingsInputSizes.length).toBeGreaterThan(0);
-		for (const px of settingsInputSizes) {
+		expect(mobileInputSizes.length).toBeGreaterThan(0);
+		for (const px of mobileInputSizes) {
 			expect(px).toBeGreaterThanOrEqual(16);
 		}
 	});
@@ -133,14 +135,14 @@ test.describe("Track 3 UX & Privacy Guardrails", () => {
 
 		// Click Chat in segmented switcher
 		await page
-			.getByRole("navigation", { name: "Conduit modes" })
+			.getByRole("navigation", { name: "Workspace modes" })
 			.getByRole("link", { name: "Chat" })
 			.click();
 		await expect.poll(() => new URL(page.url()).pathname).toBe("/chat");
 
 		// Click Code in ChatHeaderBar segmented switcher -> returns directly to activeCodePath
 		await page
-			.getByRole("navigation", { name: "Conduit modes" })
+			.getByRole("navigation", { name: "Workspace modes" })
 			.getByRole("link", { name: "Code" })
 			.click();
 		await expect.poll(() => new URL(page.url()).pathname).toBe(activeCodePath);

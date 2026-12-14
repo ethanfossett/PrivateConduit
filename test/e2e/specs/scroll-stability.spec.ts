@@ -792,16 +792,21 @@ test.describe("Scroll Controller — Session Lifecycle", () => {
 		// Click on Session B in the sidebar
 		await page.locator('text="Session B"').click();
 
+		// Wait for Session B content to render before checking scroll position
+		await expect
+			.poll(
+				() =>
+					page.evaluate(
+						() => document.querySelectorAll(".msg-container").length,
+					),
+				{ timeout: 5_000 },
+			)
+			.toBeGreaterThan(5);
+
 		// Session B should also be scrolled to the bottom
 		await expect
 			.poll(() => getDistanceFromBottom(page), { timeout: 5_000 })
 			.toBeLessThan(50);
-
-		// Verify Session B actually has content (not empty)
-		const msgCount = await page.evaluate(() => {
-			return document.querySelectorAll(".msg-container").length;
-		});
-		expect(msgCount).toBeGreaterThan(5);
 	});
 
 	test("infinite scroll prepends older messages without scroll jump", async ({

@@ -60,8 +60,8 @@ test.describe("Sidebar Layout — Desktop", () => {
 		// Status dot always visible
 		await expect(app.statusDot).toBeVisible();
 
-		// QR button always visible
-		await expect(app.qrBtn).toBeVisible();
+		// Terminal button always visible
+		await expect(app.terminalToggleBtn).toBeVisible();
 	});
 });
 

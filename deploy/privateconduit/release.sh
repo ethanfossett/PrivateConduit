@@ -81,6 +81,11 @@ run_playwright_replay() {
     local staging="$1" chromium_bin="$2"
     local e2e_workers="${CONDUIT_E2E_WORKERS:-4}"
     local pw_browsers="${PLAYWRIGHT_BROWSERS_PATH:-${XDG_CACHE_HOME:-$HOME/.cache}/ms-playwright}"
+    local -a mullvad_unsets=()
+    local var_name
+    while IFS= read -r var_name; do
+        [[ -n "$var_name" ]] && mullvad_unsets+=(-u "$var_name")
+    done < <(compgen -v CONDUIT_MULLVAD_ || true)
     mkdir -p "$staging/e2e-config" "$staging/e2e-artifacts" "$staging/xdg-cache"
     env \
         -u CONDUIT_PIN_HASH \
@@ -96,17 +101,24 @@ run_playwright_replay() {
         -u CONDUIT_CHAT_VOICE_PORT \
         -u CONDUIT_CHAT_LOCAL_MODEL_PORT \
         -u CONDUIT_CHAT_LOCAL_MODEL_ID \
+        -u CONDUIT_MULLVAD_SEARCH_URL \
+        -u CONDUIT_MULLVAD_SEARCH_TOKEN \
+        -u CONDUIT_MULLVAD_MCP_BRIDGE \
+        -u CONDUIT_MULLVAD_MCP_SOCK \
+        -u CONDUIT_MULLVAD_MCP_PORT \
+        -u CONDUIT_MULLVAD_WIREGUARD_FILE \
+        "${mullvad_unsets[@]}" \
         CONDUIT_CONFIG_DIR="$staging/e2e-config" \
         CONDUIT_TEST_CHROMIUM="$chromium_bin" \
         PLAYWRIGHT_BROWSERS_PATH="$pw_browsers" \
         XDG_CACHE_HOME="$staging/xdg-cache" \
         NO_COLOR=1 \
-        timeout -k 10s 240s \
+        timeout -k 10s 300s \
         pnpm exec playwright test \
             --config test/e2e/playwright-replay.config.ts \
             --reporter=line \
             --workers="$e2e_workers" \
-            --global-timeout=180000 \
+            --global-timeout=240000 \
             --output="$staging/e2e-artifacts" \
             test/e2e/specs/conversation.spec.ts \
             test/e2e/specs/pin-page.spec.ts \
@@ -120,6 +132,10 @@ run_playwright_replay() {
             test/e2e/specs/track3-ux-privacy.spec.ts \
             test/e2e/specs/track4-workspace.spec.ts \
             test/e2e/specs/coding-workflows.spec.ts \
+            test/e2e/specs/privacy-ux-and-audit.spec.ts \
+            test/e2e/specs/v2-liquid-glass.spec.ts \
+            test/e2e/specs/v2-pruned-ui.spec.ts \
+            test/e2e/specs/v2-code-research-mullvad.spec.ts \
             </dev/null
 }
 

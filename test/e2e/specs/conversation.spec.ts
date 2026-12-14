@@ -35,6 +35,17 @@ test("Chat reviews private search and transfers only edited text into a Code dra
 			server.send(raw);
 		});
 	});
+	await page.route(/\/api\/privacy\/research\/status(?:\?.*)?$/, (route) =>
+		route.fulfill({
+			json: {
+				ok: true,
+				configured: true,
+				status: "verified",
+				mullvad: true,
+				checkedAt: Date.now(),
+			},
+		}),
+	);
 	await page.route(/\/api\/chat(?:\/.*)?$/, async (route) => {
 		const request = route.request();
 		const [, , , id, operation] = new URL(request.url()).pathname.split("/");
@@ -58,6 +69,9 @@ test("Chat reviews private search and transfers only edited text into a Code dra
 			};
 			chats.set(chat.id, chat);
 			return route.fulfill({ json: chat });
+		}
+		if (id === "research" && operation === "status") {
+			return route.fulfill({ json: { mullvad: true } });
 		}
 		const chat = chats.get(id);
 		if (!chat) return route.fulfill({ status: 404, json: {} });
@@ -98,14 +112,23 @@ test("Chat reviews private search and transfers only edited text into a Code dra
 	await page
 		.getByRole("button", { name: "Private research", exact: true })
 		.click();
-	const query = page.getByRole("textbox", { name: "Review your web query" });
+	const query = page.getByRole("searchbox", { name: "Review your web query" });
 	await expect(query).toHaveValue("");
 	await query.fill(search.query);
 	expect(searches).toEqual([]);
 	await page.getByRole("button", { name: "Run search" }).click();
 	await expect(page.getByText("Indexed excerpt")).toBeVisible();
 	expect(searches).toEqual([{ query: search.query }]);
-	await page.getByRole("checkbox", { name: /Send these sources/ }).check();
+	await page.getByRole("checkbox", { name: /Send reviewed excerpts/i }).check();
+	if (
+		await page
+			.locator('dialog[data-testid="private-research-panel"]')
+			.isVisible()
+	) {
+		await page
+			.getByRole("button", { name: "Close private research", exact: true })
+			.click();
+	}
 	await page.getByRole("button", { name: "Send", exact: true }).click();
 	await expect(page.getByRole("link", { name: "Example" })).toBeVisible();
 	expect(turns).toEqual([
