@@ -116,7 +116,7 @@ test.describe("v2 Pruned UI & Kept Workflows", () => {
 		await page.keyboard.press("Escape");
 		await expect(dialog).toBeHidden();
 
-		// 5. Inject variants -> verify variant dropdown has NO lock-prime / lock-subagent menus
+		// 5. Inject variants -> verify variant picker has NO lock-prime / lock-subagent menus
 		wsRef.socket?.send(
 			JSON.stringify({
 				type: "variant_info",
@@ -126,8 +126,13 @@ test.describe("v2 Pruned UI & Kept Workflows", () => {
 		);
 
 		const variantBadge = page.getByTestId("variant-badge");
-		await expect(variantBadge).toBeVisible();
-		await variantBadge.click();
+		if (await app.isMobileViewport()) {
+			// On 390px mobile portrait, Effort/Variant is tucked into the Model <dialog> sheet
+			await page.locator("#model-display .model-btn").click();
+		} else {
+			await expect(variantBadge).toBeVisible();
+			await variantBadge.click();
+		}
 
 		const variantDropdown = page.getByTestId("variant-dropdown");
 		await expect(variantDropdown).toBeVisible();
@@ -137,6 +142,7 @@ test.describe("v2 Pruned UI & Kept Workflows", () => {
 			),
 		).toHaveCount(0);
 		await expect(variantDropdown).not.toContainText(/lock/i);
+		await page.keyboard.press("Escape");
 
 		// No subagent-restart model selector anywhere in the DOM
 		await expect(
@@ -217,16 +223,34 @@ test.describe("v2 Pruned UI & Kept Workflows", () => {
 			)
 			.toBe(true);
 
-		await page.getByTestId("variant-badge").click();
-		await page.getByTestId("variant-option-high").click();
-		await expect
-			.poll(() =>
-				outbound.some(
-					(m) => m["type"] === "switch_variant" && m["variant"] === "high",
-				),
-			)
-			.toBe(true);
-		await expect(page.getByTestId("variant-badge")).toContainText("high");
+		if (await app.isMobileViewport()) {
+			// Re-open Model <dialog> sheet to switch Thinking Effort on mobile portrait
+			await page.locator("#model-display .model-btn").click();
+			await expect(page.getByTestId("variant-option-high")).toBeVisible();
+			await page.getByTestId("variant-option-high").click();
+			await expect
+				.poll(() =>
+					outbound.some(
+						(m) => m["type"] === "switch_variant" && m["variant"] === "high",
+					),
+				)
+				.toBe(true);
+			await expect(page.getByTestId("sheet-variant-value")).toContainText(
+				"high",
+			);
+			await page.keyboard.press("Escape");
+		} else {
+			await page.getByTestId("variant-badge").click();
+			await page.getByTestId("variant-option-high").click();
+			await expect
+				.poll(() =>
+					outbound.some(
+						(m) => m["type"] === "switch_variant" && m["variant"] === "high",
+					),
+				)
+				.toBe(true);
+			await expect(page.getByTestId("variant-badge")).toContainText("high");
+		}
 
 		// C3 Read-Only toggle on parent session + persisted across child subagent view
 		const readOnlyBtn = page.getByTestId("readonly-toggle-btn");

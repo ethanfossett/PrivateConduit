@@ -1130,6 +1130,7 @@
 			<InputArea
 				researchOpen={codeResearchOpen}
 				{attachedResearch}
+				keyboardOpen={vvHeight !== null}
 				onToggleResearch={toggleCodeResearch}
 				onClearResearch={clearAttachedResearch}
 			/>

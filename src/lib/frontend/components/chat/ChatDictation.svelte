@@ -7,11 +7,13 @@
 		onActivity,
 		onCapture,
 		onTranscript,
+		onStatusChange,
 	}: {
 		disabled?: boolean;
 		onActivity: (active: boolean) => void;
 		onCapture: () => void;
 		onTranscript: (transcript: string) => boolean;
+		onStatusChange?: ((status: string) => void) | undefined;
 	} = $props();
 
 	const MAX_AUDIO = 8 * 1024 * 1024;
@@ -28,6 +30,10 @@
 	let upload: AbortController | undefined;
 	let audio = $state<Blob | undefined>(undefined);
 	let generation = 0;
+
+	$effect(() => {
+		onStatusChange?.(status);
+	});
 
 	function change(next: Phase) {
 		phase = next;
@@ -67,6 +73,7 @@
 			if (recorder && recorder.state !== "inactive") recorder.stop();
 			releaseMic();
 			onActivity(false);
+			onStatusChange?.("");
 		};
 	});
 
@@ -215,19 +222,57 @@
 	}
 </script>
 
-<div class="flex flex-wrap items-center gap-1.5">
+<div class="inline-flex items-center gap-1 shrink-0">
 	{#if phase === "retry" && audio}
-		<button type="button" class="min-h-[44px] sm:min-h-[34px] rounded-xl border border-accent px-2.5 text-xs font-medium text-accent hover:bg-bg-alt disabled:opacity-50" {disabled} onclick={() => audio && void transcribe(audio, generation)}>Retry dictation</button>
-		<button type="button" class="min-h-[44px] sm:min-h-[34px] rounded-xl border border-border px-2.5 text-xs text-text-muted hover:bg-bg-alt hover:text-text" onclick={discard}>Discard recording</button>
-	{:else}
-		<button type="button" class="inline-flex min-h-[44px] sm:min-h-[34px] items-center gap-1.5 rounded-xl border border-border bg-bg-surface px-2.5 text-xs text-text-muted transition-colors hover:bg-bg-alt hover:text-text disabled:opacity-50"
-			class:border-accent={phase === "recording"}
-			class:text-accent={phase === "recording"}
-			aria-pressed={phase === "recording"} aria-busy={phase === "requesting" || phase === "transcribing"}
-			disabled={disabled || phase === "requesting" || phase === "transcribing"} onclick={phase === "recording" ? finish : start}>
+		<button
+			type="button"
+			class="composer-ghost-btn is-active px-2.5 text-xs font-medium"
+			{disabled}
+			onclick={() => audio && void transcribe(audio, generation)}
+		>
+			Retry dictation
+		</button>
+		<button
+			type="button"
+			class="composer-ghost-btn px-2.5 text-xs"
+			onclick={discard}
+		>
+			Discard recording
+		</button>
+	{:else if phase === "idle"}
+		<button
+			type="button"
+			class="composer-ghost-btn is-icon shrink-0"
+			aria-label="Dictate"
+			title="Dictate"
+			aria-pressed={false}
+			aria-busy={false}
+			{disabled}
+			onclick={start}
+		>
 			<Icon name="mic" size={16} />
-			<span>{phase === "recording" ? "Stop dictation" : phase === "transcribing" ? "Transcribing…" : phase === "requesting" ? "Opening mic…" : "Dictate"}</span>
+		</button>
+	{:else}
+		<button
+			type="button"
+			class="composer-ghost-btn px-2.5 text-xs shrink-0"
+			class:is-active={phase === "recording"}
+			aria-pressed={phase === "recording"}
+			aria-busy={phase === "requesting" || phase === "transcribing"}
+			disabled={disabled || phase === "requesting" || phase === "transcribing"}
+			onclick={phase === "recording" ? finish : start}
+		>
+			<Icon name="mic" size={15} class="shrink-0" />
+			<span>
+				{phase === "recording"
+					? "Stop dictation"
+					: phase === "transcribing"
+						? "Transcribing…"
+						: "Opening mic…"}
+			</span>
 		</button>
 	{/if}
-	{#if status}<span class="text-xs text-text-muted" role="status">{status}</span>{/if}
+	{#if status && !onStatusChange}
+		<span class="text-xs text-text-muted" role="status">{status}</span>
+	{/if}
 </div>

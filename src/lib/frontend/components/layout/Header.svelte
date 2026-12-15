@@ -202,9 +202,10 @@
 			class="status-dot w-[7px] h-[7px] rounded-full shrink-0 {statusClass}"
 			title={statusTitle}
 		></span>
-		<div class="hidden md:inline-flex shrink-0">
+		<div class="inline-flex shrink-0">
 			<PrivacyStatusPill
 				surface="code"
+				iconOnlyMobile={true}
 				locality={activeLocality}
 				providerName={activeProviderName}
 				modelLabel={activeModelLabel}
@@ -232,13 +233,13 @@
 			<a
 				href="/chat"
 				onclick={handleChatNav}
-				class="inline-flex min-h-[44px] md:min-h-[30px] items-center rounded-full px-2.5 md:px-3 py-1 text-text-muted no-underline transition-colors hover:text-text"
+				class="inline-flex min-h-[44px] md:min-h-[30px] items-center rounded-full px-2 md:px-3 py-1 text-text-muted no-underline transition-colors hover:text-text"
 			>
 				Chat
 			</a>
 			<span
 				aria-current="page"
-				class="inline-flex min-h-[44px] md:min-h-[30px] items-center rounded-full border border-accent/25 bg-accent/15 px-2.5 md:px-3 py-1 font-semibold text-text"
+				class="inline-flex min-h-[44px] md:min-h-[30px] items-center rounded-full border border-accent/25 bg-accent/15 px-2 md:px-3 py-1 font-semibold text-text"
 			>
 				Code
 			</span>

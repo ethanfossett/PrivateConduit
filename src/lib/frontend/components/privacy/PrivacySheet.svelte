@@ -39,6 +39,7 @@
 		temporary = false,
 		filesEnabled = false,
 		hasPdfs = false,
+		liveEnabled = false,
 		deleteFilesOnEnd = false,
 		onToggleReadOnly,
 		onToggleDeleteFilesOnEnd,
@@ -58,6 +59,7 @@
 		temporary?: boolean | undefined;
 		filesEnabled?: boolean | undefined;
 		hasPdfs?: boolean | undefined;
+		liveEnabled?: boolean | undefined;
 		deleteFilesOnEnd?: boolean | undefined;
 		onToggleReadOnly?: (() => void) | undefined;
 		onToggleDeleteFilesOnEnd?: ((next: boolean) => void) | undefined;
@@ -408,7 +410,7 @@
 						{#if filesEnabled || hasPdfs}
 							<div class="rounded-lg border border-border-subtle bg-bg/45 px-3 py-2.5 space-y-2 text-xs">
 								<p class="text-text-secondary leading-relaxed">
-									Redactions apply to the model excerpt; original PDFs stay on your workstation until deleted.
+									PDFs are stored on Private Conduit. Sending includes text excerpts from the selected pages. Redactions apply to the model excerpt; original PDFs stay on your workstation until deleted.
 								</p>
 								{#if onToggleDeleteFilesOnEnd}
 									<label class="flex min-h-[44px] sm:min-h-[32px] items-center justify-between gap-3 cursor-pointer select-none">
@@ -422,6 +424,15 @@
 										/>
 									</label>
 								{/if}
+							</div>
+						{/if}
+
+						{#if liveEnabled && locality !== "local"}
+							<div
+								data-testid="privacy-live-voice-note"
+								class="rounded-lg border border-border-subtle bg-bg/45 px-3 py-2 text-xs text-text-secondary leading-relaxed"
+							>
+								Talk to Chat sends finalized speech text to {modelLabel ?? providerName ?? "the selected provider"}. Audio stays on your devices.
 							</div>
 						{/if}
 					{/if}

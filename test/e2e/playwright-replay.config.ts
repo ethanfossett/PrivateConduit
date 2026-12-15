@@ -34,6 +34,7 @@ export default defineConfig({
 		"v2-liquid-glass.spec.ts",
 		"v2-pruned-ui.spec.ts",
 		"v2-code-research-mullvad.spec.ts",
+		"v2-composer-overhaul.spec.ts",
 	],
 	fullyParallel: true,
 	forbidOnly: !!process.env["CI"],
@@ -82,6 +83,7 @@ export default defineConfig({
 				"v2-liquid-glass.spec.ts",
 				"v2-pruned-ui.spec.ts",
 				"v2-code-research-mullvad.spec.ts",
+				"v2-composer-overhaul.spec.ts",
 			],
 			use: {
 				viewport: { width: 390, height: 844 },

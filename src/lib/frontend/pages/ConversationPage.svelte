@@ -178,6 +178,7 @@
 						liveRequest={convState.liveRequest}
 						bind:liveVoice={conversation.liveVoice}
 						bind:dictationActive={convState.dictationActive}
+						keyboardOpen={vvHeight !== null}
 						editFrom={convState.editFrom}
 						busy={convState.busy}
 						sending={conversation.sending}
@@ -277,6 +278,7 @@
 	temporary={convState.chat?.temporary ?? false}
 	filesEnabled={convState.filesEnabled}
 	hasPdfs={convState.pdfDraft.length > 0 || Boolean(convState.pdfReview)}
+	liveEnabled={convState.liveEnabled}
 	deleteFilesOnEnd={convState.deleteFilesOnEnd}
 	onToggleDeleteFilesOnEnd={(next) => (convState.deleteFilesOnEnd = next)}
 	onDraftsCleared={() => conversation.clearLocalDraftState()}

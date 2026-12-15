@@ -1,6 +1,9 @@
-<!-- ─── Composer Bottom Toolbar & Privacy Footer ───────────────────────────── -->
-<!-- Renders attach menu, agent/model selectors, Read-Only toggle, dictation,
-     queue/send/stop controls, and the privacy/sandbox posture footer. -->
+<!-- ─── Composer Bottom Toolbar ────────────────────────────────────────────── -->
+<!-- Single-row Liquid Glass ghost toolbar for Code composer.                  -->
+<!-- Desktop & 844px landscape: +, Agent, Model, Variant, Plan, Research,      -->
+<!-- Dictate, Queue/Send/Stop.                                                 -->
+<!-- Portrait (390px): guaranteed single row (+, Model▾, 🛡, 🔍, 🎤, ↑);       -->
+<!-- Effort & Agent tuck into ModelSelector's native <dialog> sheet.           -->
 
 <script lang="ts">
 	import { isProcessing } from "../../stores/chat.svelte.js";
@@ -23,6 +26,7 @@
 		hasAttachments,
 		researchOpen = false,
 		hasAttachedResearch = false,
+		researchAvailable = true,
 		preparingSend,
 		attachmentsLoading,
 		canSend,
@@ -33,6 +37,7 @@
 		onAttachFiles,
 		onToggleResearch,
 		onDictationActivity,
+		onDictationStatus,
 		onDictationTranscript,
 		onQueueClick,
 		onSendClick,
@@ -42,6 +47,7 @@
 		hasAttachments: boolean;
 		researchOpen?: boolean;
 		hasAttachedResearch?: boolean;
+		researchAvailable?: boolean;
 		preparingSend: boolean;
 		attachmentsLoading: boolean;
 		canSend: boolean;
@@ -52,6 +58,7 @@
 		onAttachFiles: () => void;
 		onToggleResearch?: () => void;
 		onDictationActivity: (active: boolean) => void;
+		onDictationStatus?: ((status: string) => void) | undefined;
 		onDictationTranscript: (
 			capturedSessionId: string,
 			transcript: string,
@@ -80,6 +87,7 @@
 		});
 	}
 	function handleResearchClick() {
+		if (!researchAvailable) return;
 		if (onToggleResearch) {
 			onToggleResearch();
 		} else {
@@ -88,11 +96,11 @@
 	}
 </script>
 
-<!-- Bottom row: attach + agent + model + dictation + send -->
-<div id="input-bottom" class="flex items-center justify-between gap-1 max-md:flex-wrap max-md:gap-y-1.5">
+<!-- Bottom row: attach + agent + model + plan + research + dictation + send -->
+<div id="input-bottom" class="composer-toolbar">
 	<div
 		id="input-bottom-left"
-		class="flex items-center gap-1 min-w-0 flex-wrap"
+		class="flex items-center gap-1 min-w-0 flex-1 flex-nowrap"
 	>
 		<!-- Consolidated + tools & attachments button + menu -->
 		<AttachMenu
@@ -101,6 +109,7 @@
 			{hasSystemPrompt}
 			skills={discoveryState.skills}
 			onToggle={onToggleAttachMenu}
+			onClose={onCloseAttachMenu}
 			onCamera={onAttachCamera}
 			onPhotos={onAttachPhotos}
 			onFiles={onAttachFiles}
@@ -108,12 +117,12 @@
 			onSelectSkill={handleSkillSelect}
 		/>
 
-		<!-- Agent selector -->
-		<div id="agent-selector-wrap">
+		<!-- Agent selector (inline on desktop/landscape; tucked into Model sheet on < 768px) -->
+		<div id="agent-selector-wrap" class="hidden md:block shrink-0">
 			<AgentSelector />
 		</div>
 
-		<!-- Model selector -->
+		<!-- Model selector (flex-1 truncating on < 768px portrait for guaranteed single row) -->
 		<ModelSelector />
 
 		<!-- Read-Only / Plan safety toggle -->
@@ -122,14 +131,16 @@
 			data-testid="readonly-toggle-btn"
 			type="button"
 			aria-pressed={isReadOnly}
+			aria-label={isReadOnly ? "Read-Only mode active" : "Plan (Read-Only mode)"}
 			title={isReadOnly
 				? "Read-Only / Plan safety mode active — edits & shell commands blocked"
 				: "Enable Read-Only / Plan safety mode"}
-			class="inline-flex items-center gap-1 h-8 max-md:min-h-[44px] px-2 rounded-[10px] border text-xs font-brand cursor-pointer transition-colors duration-150 touch-manipulation {isReadOnly ? 'border-warning/50 bg-warning-bg text-warning font-medium' : 'border-transparent bg-transparent text-text-muted hover:bg-bg-alt hover:text-text-secondary'}"
+			class="composer-ghost-btn shrink-0 max-md:px-0"
+			class:is-warn={isReadOnly}
 			onclick={() => toggleReadOnlyMode(wsSend, sessionState.currentId ?? undefined)}
 		>
-			<Icon name="shield" size={13} class="shrink-0" />
-			<span>{isReadOnly ? "Read-Only" : "Plan"}</span>
+			<Icon name="shield" size={15} class="shrink-0" />
+			<span class="hidden md:inline">{isReadOnly ? "Read-Only" : "Plan"}</span>
 		</button>
 
 		<!-- Private Research (Mullvad-backed) trigger -->
@@ -137,19 +148,24 @@
 			id="code-research-btn"
 			data-testid="code-research-btn"
 			type="button"
+			disabled={!researchAvailable}
 			aria-pressed={researchOpen || hasAttachedResearch}
-			title="Private web research through Mullvad VPN"
-			class="inline-flex items-center gap-1 h-8 max-md:min-h-[44px] max-md:min-w-[44px] px-2 rounded-[10px] border text-xs font-brand cursor-pointer transition-colors duration-150 touch-manipulation {researchOpen || hasAttachedResearch ? 'border-accent/50 bg-accent-bg text-accent font-medium' : 'border-transparent bg-transparent text-text-muted hover:bg-bg-alt hover:text-text-secondary'}"
+			aria-label="Private web research"
+			title={!researchAvailable
+				? "Private web research is disabled in Mullvad settings"
+				: "Private web research through Mullvad VPN"}
+			class="composer-ghost-btn shrink-0 max-md:px-0"
+			class:is-active={researchAvailable && (researchOpen || hasAttachedResearch)}
 			onclick={handleResearchClick}
 		>
-			<Icon name={hasAttachedResearch ? "shield-check" : "search"} size={13} class="shrink-0" />
-			<span>Research</span>
+			<Icon name={hasAttachedResearch ? "shield-check" : "search"} size={15} class="shrink-0" />
+			<span class="hidden md:inline">Research</span>
 		</button>
 	</div>
 
 	<div
 		id="input-bottom-right"
-		class="flex items-center gap-1 shrink-0"
+		class="flex items-center gap-1 shrink-0 flex-nowrap"
 	>
 		<!-- Shared dictation lifecycle (keyed per session) -->
 		{#each [sessionState.currentId ?? "none"] as dictationSessionId (dictationSessionId)}
@@ -157,44 +173,52 @@
 				disabled={preparingSend || attachmentsLoading}
 				onCapture={() => {}}
 				onActivity={onDictationActivity}
+				onStatusChange={onDictationStatus}
 				onTranscript={(transcript) =>
 					onDictationTranscript(dictationSessionId, transcript)}
 			/>
 		{/each}
+
 		<!-- Queue button (only while a turn is running) -->
 		{#if isProcessing()}
 			<button
 				id="queue"
 				type="button"
-				class="shrink-0 h-8 max-md:min-h-[44px] max-md:min-w-[44px] px-2.5 rounded-[10px] bg-transparent border border-border text-text-muted cursor-pointer flex items-center justify-center gap-1 transition-[background,color,opacity] duration-150 touch-manipulation hover:bg-bg-alt hover:text-text disabled:opacity-25 disabled:cursor-default active:not-disabled:opacity-70"
+				class="composer-ghost-btn shrink-0 max-md:px-0"
 				disabled={!canSend}
+				aria-label="Queue message"
 				title="Queue message (wait for this turn)"
 				onclick={onQueueClick}
 			>
 				<Icon name="clock" size={15} />
-				<span class="text-xs font-brand">Queue</span>
+				<span class="hidden md:inline text-xs font-brand">Queue</span>
 			</button>
 		{/if}
-		<!-- Send (steer) / Stop buttons -->
+
+		<!-- Send (steer) button -->
 		<button
 			id="send"
 			type="button"
-			class="send-btn shrink-0 w-8 h-8 max-md:min-h-[44px] max-md:min-w-[44px] rounded-full border-none bg-accent text-[var(--color-accent-fg)] cursor-pointer flex items-center justify-center transition-[background,opacity,transform] duration-150 touch-manipulation hover:not-disabled:bg-accent-hover disabled:opacity-25 disabled:cursor-default active:not-disabled:scale-95"
+			class="send-btn composer-send-btn"
 			disabled={!canSend}
+			aria-label={isProcessing() ? "Send now" : "Send message"}
 			title={isProcessing() ? "Send now — interrupts the running turn" : "Send message"}
 			onclick={onSendClick}
 		>
 			<Icon name="arrow-up" size={18} />
 		</button>
+
+		<!-- Stop button (only while a turn is running) -->
 		{#if isProcessing()}
 			<button
 				id="stop"
 				type="button"
-				class="shrink-0 w-8 h-8 max-md:min-h-[44px] max-md:min-w-[44px] rounded-[10px] bg-transparent border border-border text-text-muted cursor-pointer flex items-center justify-center transition-[background,color,opacity] duration-150 touch-manipulation hover:bg-bg-alt hover:text-text active:opacity-70"
+				class="composer-stop-btn"
+				aria-label="Stop generating"
 				title="Stop generating"
 				onclick={onStop}
 			>
-				<Icon name="square" size={18} />
+				<Icon name="square" size={15} />
 			</button>
 		{/if}
 	</div>

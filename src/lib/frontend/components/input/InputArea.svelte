@@ -5,7 +5,7 @@
 <script lang="ts">
 	import { onDestroy, onMount, untrack } from "svelte";
 	import { inputSyncState, isProcessing } from "../../stores/chat.svelte.js";
-	import { discoveryState, extractSlashQuery, getActiveModel, getCurrentProviderLocality, isCurrentSessionReadOnly } from "../../stores/discovery.svelte.js";
+	import { discoveryState, extractSlashQuery, getActiveModel, getCurrentProviderLocality } from "../../stores/discovery.svelte.js";
 	import { extractAtQuery, fileTreeState, filterFiles } from "../../stores/file-tree.svelte.js";
 	import { cancelInboxItem, getQueuedItems, setInboxDelivery } from "../../stores/inbox.svelte.js";
 	import { filterReferences, referenceState } from "../../stores/reference.svelte.js";
@@ -26,11 +26,11 @@
 	import { hasUnconfirmedSubmission } from "../../utils/submission-identity.js";
 	// biome-ignore lint/style/useImportType: SubagentBackBar is used as a value for bind:this
 	import SubagentBackBar from "../chat/SubagentBackBar.svelte";
-	import PrivacyStatusPill from "../privacy/PrivacyStatusPill.svelte";
 	import Icon from "../shared/Icon.svelte";
 	// biome-ignore lint/style/useImportType: CommandMenu is used as a value for bind:this
 	import CommandMenu from "./CommandMenu.svelte";
 	import ComposerAttachments from "./ComposerAttachments.svelte";
+	import ComposerDock from "./ComposerDock.svelte";
 	import ComposerToolbar from "./ComposerToolbar.svelte";
 	import ContextBar from "./ContextBar.svelte";
 	// biome-ignore lint/style/useImportType: FileMenu is used as a value for bind:this
@@ -56,11 +56,15 @@
 	let {
 		researchOpen = false,
 		attachedResearch = null,
+		researchAvailable = true,
+		keyboardOpen = false,
 		onToggleResearch,
 		onClearResearch,
 	}: {
 		researchOpen?: boolean;
 		attachedResearch?: AttachedResearchRef | null;
+		researchAvailable?: boolean;
+		keyboardOpen?: boolean;
 		onToggleResearch?: () => void;
 		onClearResearch?: () => void;
 	} = $props();
@@ -79,6 +83,7 @@
 	let cursorPos = $state(0);
 	let isCoarsePointer = $state(false);
 	let dictationActive = $state(false);
+	let dictationStatus = $state("");
 	let isDragOver = $state(false);
 	let dragDepth = 0;
 
@@ -269,16 +274,8 @@
 	);
 	const showContextMini = $derived(uiState.contextPercent > 0);
 	const queuedItems = $derived(getQueuedItems());
-	const isReadOnly = $derived(isCurrentSessionReadOnly());
-	const sandboxPosture = $derived(discoveryState.sandboxPosture);
 	const activeLocality = $derived(getCurrentProviderLocality());
 	const isHostedModel = $derived(isHostedLocality(activeLocality));
-	const activeProviderName = $derived.by(() => {
-		const provider = discoveryState.providers.find(
-			(p) => p.id === discoveryState.currentProviderId,
-		);
-		return provider?.name || discoveryState.currentProviderId || "";
-	});
 	const activeProviderLabel = $derived(
 		formatActiveProviderLabel(discoveryState.providers, discoveryState.currentProviderId, discoveryState.currentModelId, getActiveModel()),
 	);
@@ -302,8 +299,14 @@
 
 	function autoResize() {
 		if (!textareaEl) return;
+		const maxH =
+			typeof window !== "undefined" && window.innerHeight <= 450
+				? 68
+				: typeof window !== "undefined" && window.innerWidth < 768
+					? 120
+					: 160;
 		textareaEl.style.height = "auto";
-		textareaEl.style.height = `${Math.min(textareaEl.scrollHeight, 120)}px`;
+		textareaEl.style.height = `${Math.min(textareaEl.scrollHeight, maxH)}px`;
 	}
 
 	function syncCursor() {
@@ -645,11 +648,18 @@
 	</div>
 {/if}
 
-<div
+<ComposerDock
 	id="input-area"
-	class="shrink-0 py-2 pb-[calc(env(safe-area-inset-bottom,0px)+12px)] pl-[max(1rem,env(safe-area-inset-left,0px))] pr-[max(1rem,env(safe-area-inset-right,0px))] max-md:py-1.5 max-md:pb-[calc(env(safe-area-inset-bottom,0px)+8px)] max-md:pl-[max(0.75rem,env(safe-area-inset-left,0px))] max-md:pr-[max(0.75rem,env(safe-area-inset-right,0px))]"
+	wrapperId="input-wrapper"
+	capsuleId="input-row"
+	{keyboardOpen}
+	dragOver={isDragOver}
+	ondragenter={handleDragEnter}
+	ondragover={handleDragOver}
+	ondragleave={handleDragLeave}
+	ondrop={handleDrop}
 >
-	<div id="input-wrapper" class="max-w-[760px] mx-auto relative">
+	{#snippet above()}
 		<SubagentBackBar bind:this={subagentBackBarRef} />
 
 		{#if showContextMini}
@@ -682,114 +692,94 @@
 				</div>
 			</div>
 		{/if}
+	{/snippet}
 
-		<!-- svelte-ignore a11y_no_static_element_interactions -->
-		<div
-			id="input-row"
-			class="glass-bar flex flex-col border rounded-[24px] py-1.5 px-1.5 transition-[border-color,box-shadow,background-color] duration-200 max-md:rounded-[22px] focus-within:border-accent/50 {isDragOver ? 'border-accent bg-accent-bg/20' : ''}"
-			ondragenter={handleDragEnter}
-			ondragover={handleDragOver}
-			ondragleave={handleDragLeave}
-			ondrop={handleDrop}
-		>
-			<div class="flex items-start">
-				<textarea
-					id="input"
-					rows="1"
-					placeholder="Message coding agent&hellip;"
-					autocomplete="off"
-					enterkeyhint={isCoarsePointer ? "enter" : "send"}
-					class="flex-1 min-w-0 bg-transparent border-none text-text text-[16px] md:text-[14px] font-sans leading-[1.4] pt-2 pb-1 px-2.5 resize-none outline-none min-h-6 max-h-[120px] overflow-y-auto placeholder:text-text-muted"
-					bind:value={inputText}
-					bind:this={textareaEl}
-					oninput={handleInput}
-					onkeydown={handleKeydown}
-					onkeyup={syncCursor}
-					onclick={syncCursor}
-					onpaste={handlePaste}
-				></textarea>
-			</div>
-
-			{#if attachedResearch && attachedResearch.sourceIndices.length > 0}
-				<div
-					data-testid="attached-research-chip"
-					class="flex flex-wrap items-center gap-1.5 px-2 pb-1.5"
-				>
-					<span class="inline-flex items-center gap-1.5 rounded-full border border-accent/35 bg-accent-bg px-2.5 py-1 text-xs font-medium text-text">
-						<Icon name="shield-check" size={13} class="text-success shrink-0" />
-						<span>
-							{`Research (${attachedResearch.sourceIndices.length} ${attachedResearch.sourceIndices.length === 1 ? "source" : "sources"})`}
-						</span>
-						<button
-							type="button"
-							data-testid="remove-research-chip-btn"
-							aria-label="Remove attached research"
-							class="inline-flex h-6 w-6 items-center justify-center rounded-full text-text-muted hover:bg-bg-alt hover:text-text cursor-pointer touch-manipulation"
-							onclick={() => onClearResearch?.()}
-						>
-							<Icon name="x" size={12} />
-						</button>
-					</span>
-				</div>
-			{/if}
-
-			<ComposerAttachments
-				attachments={pendingAttachments}
-				{attachmentsLoading}
-				{attachmentsSaving}
-				{unconfirmedSend}
-				{preparingSend}
-				onRemove={(id) => { pendingAttachments = pendingAttachments.filter((att) => att.id !== id); }}
-			/>
-
-			<ComposerToolbar
-				{attachMenuOpen}
-				hasAttachments={pendingAttachments.length > 0}
-				{researchOpen}
-				hasAttachedResearch={Boolean(attachedResearch && attachedResearch.sourceIndices.length > 0)}
-				{preparingSend}
-				{attachmentsLoading}
-				{canSend}
-				onToggleAttachMenu={() => { if (!attachmentsLoading) attachMenuOpen = !attachMenuOpen; }}
-				onCloseAttachMenu={() => { attachMenuOpen = false; }}
-				onAttachCamera={() => { attachMenuOpen = false; openFilePicker({ accept: "image/*", capture: "environment" }, processSelectedFiles); }}
-				onAttachPhotos={() => { attachMenuOpen = false; openFilePicker({ accept: "image/*", multiple: true }, processSelectedFiles); }}
-				onAttachFiles={() => { attachMenuOpen = false; openFilePicker({ multiple: true }, processSelectedFiles); }}
-				{onToggleResearch}
-				onDictationActivity={(active) => { dictationActive = active; }}
-				onDictationTranscript={handleDictationTranscript}
-				onQueueClick={() => sendMessage("queue")}
-				onSendClick={() => sendMessage("steer")}
-				onStop={handleStop}
-			/>
-		</div>
-
-		{#if discoveryState.currentModelId || discoveryState.currentProviderId || sandboxPosture || isReadOnly}
+	{#snippet top()}
+		{#if dictationStatus}
 			<div
-				data-testid="composer-privacy-footer"
-				class="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 pt-1.5 text-[11px] text-text-muted"
+				class="flex items-center justify-between gap-2 px-2.5 pt-1 pb-0.5 text-xs text-text-muted"
+				role="status"
 			>
-				<PrivacyStatusPill
-					surface="code"
-					compact={true}
-					testId="composer-privacy-pill"
-					locality={activeLocality}
-					providerName={activeProviderName}
-					modelLabel={activeProviderLabel}
-					readOnly={isReadOnly}
-					sandboxed={sandboxPosture ? sandboxPosture.sandboxed : null}
-					networkIsolated={sandboxPosture?.networkIsolated}
-					onclick={() => window.dispatchEvent(new CustomEvent("privacy:open"))}
-				/>
-				<span class="hidden sm:inline text-text-dimmer">
-					{activeLocality === "local"
-						? "Runs on your workstation"
-						: "Pre-send secret protection active"}
+				<span class="truncate">{dictationStatus}</span>
+			</div>
+		{/if}
+	{/snippet}
+
+	<textarea
+		id="input"
+		rows="1"
+		placeholder="Message coding agent&hellip;"
+		autocomplete="off"
+		enterkeyhint={isCoarsePointer ? "enter" : "send"}
+		class="composer-textarea text-[16px] md:text-[14px]"
+		bind:value={inputText}
+		bind:this={textareaEl}
+		oninput={handleInput}
+		onkeydown={handleKeydown}
+		onkeyup={syncCursor}
+		onclick={syncCursor}
+		onpaste={handlePaste}
+	></textarea>
+
+	{#snippet chips()}
+		{#if attachedResearch && attachedResearch.sourceIndices.length > 0}
+			<div
+				data-testid="attached-research-chip"
+				class="flex flex-wrap items-center gap-1.5 px-2 pb-1.5"
+			>
+				<span class="inline-flex items-center gap-1.5 rounded-full border border-accent/35 bg-accent-bg pl-2.5 pr-1 py-0.5 text-xs font-medium text-text">
+					<Icon name="shield-check" size={13} class="text-success shrink-0" />
+					<span>
+						{`Research (${attachedResearch.sourceIndices.length} ${attachedResearch.sourceIndices.length === 1 ? "source" : "sources"})`}
+					</span>
+					<button
+						type="button"
+						data-testid="remove-research-chip-btn"
+						aria-label="Remove attached research"
+						class="composer-chip-btn inline-flex h-6 w-6 items-center justify-center rounded-full text-text-muted hover:bg-bg-alt hover:text-text cursor-pointer touch-manipulation"
+						onclick={() => onClearResearch?.()}
+					>
+						<Icon name="x" size={12} />
+					</button>
 				</span>
 			</div>
 		{/if}
-	</div>
-</div>
+
+		<ComposerAttachments
+			attachments={pendingAttachments}
+			{attachmentsLoading}
+			{attachmentsSaving}
+			{unconfirmedSend}
+			{preparingSend}
+			onRemove={(id) => { pendingAttachments = pendingAttachments.filter((att) => att.id !== id); }}
+		/>
+	{/snippet}
+
+	{#snippet toolbar()}
+		<ComposerToolbar
+			{attachMenuOpen}
+			hasAttachments={pendingAttachments.length > 0}
+			{researchOpen}
+			hasAttachedResearch={Boolean(attachedResearch && attachedResearch.sourceIndices.length > 0)}
+			{researchAvailable}
+			{preparingSend}
+			{attachmentsLoading}
+			{canSend}
+			onToggleAttachMenu={() => { if (!attachmentsLoading) attachMenuOpen = !attachMenuOpen; }}
+			onCloseAttachMenu={() => { attachMenuOpen = false; }}
+			onAttachCamera={() => { attachMenuOpen = false; openFilePicker({ accept: "image/*", capture: "environment" }, processSelectedFiles); }}
+			onAttachPhotos={() => { attachMenuOpen = false; openFilePicker({ accept: "image/*", multiple: true }, processSelectedFiles); }}
+			onAttachFiles={() => { attachMenuOpen = false; openFilePicker({ multiple: true }, processSelectedFiles); }}
+			{onToggleResearch}
+			onDictationActivity={(active) => { dictationActive = active; }}
+			onDictationStatus={(next) => { dictationStatus = next; }}
+			onDictationTranscript={handleDictationTranscript}
+			onQueueClick={() => sendMessage("queue")}
+			onSendClick={() => sendMessage("steer")}
+			onStop={handleStop}
+		/>
+	{/snippet}
+</ComposerDock>
 
 <SecretReviewModal
 	open={secretReview !== null}

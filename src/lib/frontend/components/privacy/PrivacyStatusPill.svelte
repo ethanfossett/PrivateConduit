@@ -30,6 +30,7 @@
 		mullvad,
 		temporary = false,
 		compact = false,
+		iconOnlyMobile = false,
 		testId = "privacy-status-pill",
 		onclick,
 	}: {
@@ -45,6 +46,7 @@
 		mullvad?: MullvadHealthPosture | null | undefined;
 		temporary?: boolean | undefined;
 		compact?: boolean | undefined;
+		iconOnlyMobile?: boolean | undefined;
 		testId?: string | undefined;
 		onclick: () => void;
 	} = $props();
@@ -118,13 +120,15 @@
 	data-egress-mode={vm.egressMode ?? undefined}
 	aria-label={vm.ariaLabel}
 	title={vm.ariaLabel}
-	class="privacy-status-pill glass-pill inline-flex items-center gap-1.5 font-medium transition-colors cursor-pointer shrink-0 max-w-full {compact
+	class="privacy-status-pill glass-pill inline-flex items-center justify-center gap-1.5 font-medium transition-colors cursor-pointer shrink-0 max-w-full {compact
 		? 'min-h-[32px] px-2.5 py-0.5 text-[11px]'
-		: 'min-h-[44px] sm:min-h-[32px] px-2.5 py-1 text-xs'} {pillClass}"
+		: iconOnlyMobile
+			? 'min-h-[44px] min-w-[44px] md:min-h-[32px] md:min-w-0 px-0 md:px-2.5 py-1 text-xs'
+			: 'min-h-[44px] sm:min-h-[32px] px-2.5 py-1 text-xs'} {pillClass}"
 	{onclick}
 >
-	<Icon name={iconName} size={compact ? 12 : 14} class="shrink-0" />
-	<span class="truncate max-w-[120px] sm:max-w-[190px]">
+	<Icon name={iconName} size={compact ? 12 : 15} class="shrink-0" />
+	<span class="{iconOnlyMobile ? 'hidden md:inline' : ''} truncate max-w-[120px] sm:max-w-[190px]">
 		{#if compact}
 			{vm.destinationLabel}
 		{:else}
@@ -138,8 +142,8 @@
 	{/if}
 	{#if vm.egressLabel}
 		{#if isMullvadBlocked}
-			<span class="opacity-50" aria-hidden="true">·</span>
-			<span data-testid="privacy-pill-egress" class="truncate">
+			<span class="{iconOnlyMobile ? 'hidden md:inline' : ''} opacity-50" aria-hidden="true">·</span>
+			<span data-testid="privacy-pill-egress" class="{iconOnlyMobile ? 'hidden md:inline' : ''} truncate">
 				<span class="sm:hidden">{vm.egressCompact}</span>
 				<span class="hidden sm:inline">{vm.egressLabel}</span>
 			</span>
