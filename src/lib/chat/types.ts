@@ -28,6 +28,37 @@ export interface ChatMessage {
 	sourceContext?: Pick<ChatSearchResult, "query" | "sources">;
 }
 
+export interface ChatUsage {
+	promptTokens?: number;
+	completionTokens?: number;
+	cachedTokens?: number;
+	totalTokens?: number;
+}
+
+export interface ChatPinnedDocument {
+	id: string;
+	name: string;
+	pages: { page: number; excerpt: string }[];
+	pinnedAt: number;
+}
+
+export interface ChatContextStats {
+	usedBytes: number;
+	budgetBytes: number;
+	draftBytes: number;
+	pinnedCount: number;
+	recalledCount: number;
+	omittedCount: number;
+	truncatedIndices: number[];
+	totalEligible: number;
+	pinnedDocsBytes?: number;
+}
+
+export interface ChatContextPreview {
+	entries: ChatContextEntry[];
+	stats: ChatContextStats;
+}
+
 export interface ChatConversation {
 	id: string;
 	title: string;
@@ -40,8 +71,18 @@ export interface ChatConversation {
 	turn?: ChatTurn;
 	receipts?: string[];
 	contextStart?: number;
+	/** Floor enforced by deleteFile(..., scrub=true); restore_reset never crosses below this. */
+	scrubFloor?: number;
+	/** Saved contextStart before a manual "Reset context from here" so the user can undo. */
+	previousContextStart?: number;
+	/** Persisted chunk-eviction anchor for prefix-stable prompt caching. */
+	windowAnchor?: number;
 	pinnedContext?: number[];
 	excludedContext?: number[];
+	/** Explicitly opt-in session-pinned PDF excerpts (max 2 PDFs / 8 KB total). */
+	pinnedDocuments?: ChatPinnedDocument[];
+	lastReasoning?: ChatReasoning;
+	lastUsage?: ChatUsage;
 	lastContext?: {
 		index: number;
 		entries: Pick<ChatContextEntry, "index" | "kind">[];
@@ -62,7 +103,15 @@ export interface ChatContextEntry {
 	text: string;
 }
 
-export type ChatContextChange = "pin" | "unpin" | "exclude" | "restore";
+export type ChatContextChange =
+	| "pin"
+	| "unpin"
+	| "exclude"
+	| "restore"
+	| "reset"
+	| "restore_reset"
+	| "pin_document"
+	| "unpin_document";
 
 export interface ChatSource {
 	url: string;
@@ -86,6 +135,7 @@ export interface ChatTurn {
 	played?: number;
 	truncated?: boolean;
 	error?: string;
+	pinDocuments?: boolean;
 }
 
 export interface ChatTurnRequest {
@@ -103,6 +153,7 @@ export interface ChatTurnRequest {
 	retry?: boolean;
 	allowSecretsOnce?: boolean;
 	deleteFilesOnEnd?: boolean;
+	pinDocuments?: boolean;
 }
 
 export type ChatSummary = Pick<

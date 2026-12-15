@@ -3,6 +3,7 @@ import type {
 	ChatAttachment,
 	ChatContextChange,
 	ChatContextEntry,
+	ChatContextStats,
 	ChatConversation,
 	ChatDocumentCitation,
 	ChatDocumentReview,
@@ -81,7 +82,11 @@ export interface ConversationState {
 	feedback: string;
 	contextEnabled: boolean;
 	showContext: boolean;
-	contextPreview: { draft: string; entries: ChatContextEntry[] } | null;
+	contextPreview: {
+		draft: string;
+		entries: ChatContextEntry[];
+		stats?: ChatContextStats;
+	} | null;
 	liveEnabled: boolean;
 	liveActive: boolean;
 	liveRequest: string | null;
@@ -594,7 +599,14 @@ export function createConversationController(
 		state.liveRequest = null;
 		state.showContext = false;
 		state.contextPreview = null;
-		state.reasoning = "";
+		state.reasoning =
+			conversation?.turn?.prompt.reasoning ??
+			conversation?.lastReasoning ??
+			[...(conversation?.messages ?? [])]
+				.reverse()
+				.find(({ role, reasoning }) => role === "user" && reasoning)
+				?.reasoning ??
+			"";
 		state.editFrom = null;
 		previousDraft = null;
 		state.pdfDraft = readPdfDraft(conversation);
@@ -1031,7 +1043,6 @@ export function createConversationController(
 		const updated = `${state.text}${separator}${transcript}`;
 		if (updated.length > 24_000) return false;
 		state.text = updated;
-		state.pdfReview = null;
 		if (_storageKey && state.editFrom === null)
 			saveDraft(_storageKey, state.text);
 		return true;
@@ -1308,17 +1319,114 @@ export function createConversationController(
 			});
 		},
 
+		resetContext() {
+			const current = state.chat;
+			if (!current || state.busy || _sending) return;
+			void run(async () => {
+				state.chat = await api.updateContext(current.id, {
+					change: "reset",
+					revision: current.updatedAt,
+				});
+				state.contextPreview = null;
+			});
+		},
+
+		restoreContextReset() {
+			const current = state.chat;
+			if (!current || state.busy || _sending) return;
+			void run(async () => {
+				state.chat = await api.updateContext(current.id, {
+					change: "restore_reset",
+					revision: current.updatedAt,
+				});
+				state.contextPreview = null;
+			});
+		},
+
+		pinDocument(documentId: string) {
+			const current = state.chat;
+			if (!current || state.busy || _sending) return;
+			void run(async () => {
+				state.chat = await api.updateContext(current.id, {
+					change: "pin_document",
+					documentId,
+					revision: current.updatedAt,
+				});
+				state.contextPreview = null;
+			});
+		},
+
+		unpinDocument(documentId: string) {
+			const current = state.chat;
+			if (!current || state.busy || _sending) return;
+			void run(async () => {
+				state.chat = await api.updateContext(current.id, {
+					change: "unpin_document",
+					documentId,
+					revision: current.updatedAt,
+				});
+				state.contextPreview = null;
+			});
+		},
+
+		continueTruncated() {
+			const current = state.chat;
+			if (!current || state.busy || _sending || state.dictationActive) return;
+			void runTurn({
+				text: "Continue exactly where you left off without repeating earlier text.",
+				...modelOptions(),
+			});
+		},
+
 		previewContext() {
 			const id = state.chat?.id;
-			if (!id || !state.text.trim()) return;
+			if (!id) return;
 			const draft = state.text.trim();
+			const activeModel = state.selectedModel || _modelChoice?.id;
+			const reviewedApproval = state.pdfReview
+				? {
+						reviewId: state.pdfReview.reviewId,
+						documents: state.pdfReview.documents
+							.map(({ id: docId, pages }) => ({
+								id: docId,
+								pages: pages
+									.filter(({ excerpt }) => excerpt.trim())
+									.map(({ page, excerpt }) => ({ page, excerpt })),
+							}))
+							.filter(({ pages }) => pages.length),
+					}
+				: undefined;
+			const estimatedPdfBytes =
+				!reviewedApproval && state.pdfDraft.length > 0
+					? state.pdfDraft.length * 4_400
+					: 0;
 			void runScoped("reviewing", async () => {
-				const entries = await api.previewContext(id, {
+				const result = await api.previewContext(id, {
 					draft,
 					...(state.editFrom !== null && { editFrom: state.editFrom }),
 					...(state.liveActive && { voice: true as const }),
+					...(activeModel && { model: activeModel }),
+					...(state.attachments.length > 0 && {
+						attachments: state.attachments,
+					}),
+					...(state.includeSources &&
+						state.searchResult && { searchId: state.searchResult.id }),
+					...(reviewedApproval?.documents.length && {
+						documentApproval: reviewedApproval,
+					}),
+					...(estimatedPdfBytes > 0 && { stagedBytes: estimatedPdfBytes }),
 				});
-				if (state.chat?.id === id) state.contextPreview = { draft, entries };
+				if (state.chat?.id === id) {
+					if (Array.isArray(result)) {
+						state.contextPreview = { draft, entries: result };
+					} else {
+						state.contextPreview = {
+							draft,
+							entries: result.entries,
+							stats: result.stats,
+						};
+					}
+				}
 			});
 		},
 
@@ -1405,7 +1513,6 @@ export function createConversationController(
 		},
 
 		handleInputChange(value: string) {
-			state.pdfReview = null;
 			if (_storageKey && state.editFrom === null) saveDraft(_storageKey, value);
 		},
 

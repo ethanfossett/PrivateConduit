@@ -1,15 +1,31 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { ChatError } from "./errors.js";
 import type { ChatDocumentApproval, ChatDocumentReview } from "./types.js";
 
 const REVIEW_LIFETIME = 10 * 60_000;
 const REVIEW_LIMIT = 32;
 
+function computeExcerptsHash(
+	documents: ChatDocumentReview["documents"],
+): string {
+	const canonical = documents
+		.map((doc) => ({
+			id: doc.id,
+			pages: [...doc.pages]
+				.sort((a, b) => a.page - b.page)
+				.map(({ page, excerpt }) => ({ page, excerpt })),
+		}))
+		.sort((a, b) => a.id.localeCompare(b.id));
+	return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
+}
+
 export class DocumentReviews {
 	private readonly entries = new Map<
 		string,
 		{
-			prompt: string;
+			fileIds: Set<string>;
+			selectedPages: Map<string, Set<number>>;
+			excerptsHash: string;
 			review: ChatDocumentReview;
 			expiresAt: number;
 			timer: NodeJS.Timeout;
@@ -18,15 +34,21 @@ export class DocumentReviews {
 
 	create(
 		chatId: string,
-		prompt: string,
+		_prompt: string,
 		documents: ChatDocumentReview["documents"],
 	): ChatDocumentReview {
 		this.clear(chatId);
 		const oldest = this.entries.keys().next().value;
 		if (oldest && this.entries.size >= REVIEW_LIMIT) this.clear(oldest);
 		const review = { reviewId: randomUUID(), documents };
+		const fileIds = new Set(documents.map((doc) => doc.id));
+		const selectedPages = new Map(
+			documents.map((doc) => [doc.id, new Set(doc.pages.map((p) => p.page))]),
+		);
 		this.entries.set(chatId, {
-			prompt: prompt.trim(),
+			fileIds,
+			selectedPages,
+			excerptsHash: computeExcerptsHash(documents),
 			review,
 			expiresAt: Date.now() + REVIEW_LIFETIME,
 			timer: setTimeout(() => this.clear(chatId), REVIEW_LIFETIME).unref(),
@@ -34,24 +56,29 @@ export class DocumentReviews {
 		return review;
 	}
 
-	approve(chatId: string, prompt: string, approval: ChatDocumentApproval) {
+	approve(chatId: string, _prompt: string, approval: ChatDocumentApproval) {
 		const entry = this.entries.get(chatId);
 		if (
 			!entry ||
 			entry.expiresAt <= Date.now() ||
 			entry.review.reviewId !== approval.reviewId ||
-			entry.prompt !== prompt.trim()
+			computeExcerptsHash(entry.review.documents) !== entry.excerptsHash
 		)
 			throw new ChatError(409, "Review the PDF excerpts again before sending.");
 		return approval.documents.map(({ id, pages }) => {
+			if (!entry.fileIds.has(id))
+				throw new ChatError(400, "The PDF was not part of this review.");
 			const source = entry.review.documents.find(
 				(document) => document.id === id,
 			);
-			if (!source)
+			const allowedPages = entry.selectedPages.get(id);
+			if (!source || !allowedPages)
 				throw new ChatError(400, "The PDF was not part of this review.");
 			const failedPages: number[] = [];
 			for (const { page, excerpt } of pages) {
-				const original = source.pages.find((item) => item.page === page);
+				const original = allowedPages.has(page)
+					? source.pages.find((item) => item.page === page)
+					: undefined;
 				if (!original || !isTrimmedOrRedacted(original.excerpt, excerpt)) {
 					failedPages.push(page);
 				}

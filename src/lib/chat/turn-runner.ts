@@ -2,12 +2,18 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { formatSecretBlockSummary } from "../privacy/code-outbound-guard.js";
 import { scanOutboundPayload } from "../privacy/secret-scanner.js";
 import type { ChatGenerateFn } from "./config.js";
+import {
+	MAX_PINNED_DOCUMENTS,
+	MAX_PINNED_DOCUMENTS_BYTES,
+	measurePinnedDocumentsBytes,
+} from "./context.js";
 import type { DocumentReviews } from "./document-review.js";
 import { ChatError } from "./errors.js";
 import { type ChatFiles, documentCitations } from "./files.js";
 import type { KeyedLock, ReadWriteLock } from "./locks.js";
 import { ChatStreamError } from "./nodecode-stream.js";
 import {
+	type BuiltTurnPrompt,
 	MAX_INPUT,
 	MAX_REPLY,
 	MAX_TURNS,
@@ -17,8 +23,10 @@ import type { ChatSearch } from "./search.js";
 import type { ChatTurnStreamBroker } from "./turn-stream.js";
 import type {
 	ChatConversation,
+	ChatDocumentContext,
 	ChatMessage,
 	ChatModel,
+	ChatPinnedDocument,
 	ChatReasoning,
 	ChatTurn,
 	ChatTurnRequest,
@@ -26,6 +34,114 @@ import type {
 
 const MAX_ACTIVE_TURNS = 4;
 const MAX_RECEIPTS = 250;
+const MAX_CONVERSATION_TEXT_BYTES = 500_000;
+const KEEP_RAW_SOURCED_TURNS = 2;
+
+/**
+ * Measure conversational text size without counting redundant historical
+ * inline PDF/attachment/web excerpt copies against the 500 KB wall.
+ */
+export function measureConversationTextBytes(
+	messages: readonly ChatMessage[],
+): number {
+	let total = 0;
+	for (const msg of messages) {
+		total += Buffer.byteLength(msg.text) + 128;
+	}
+	return total;
+}
+
+/**
+ * Strip redundant raw PDF/attachment/web excerpt payloads from older historical
+ * messages while preserving metadata stubs, fileCitations, and the newest
+ * sourced user turns (so regeneration and PDF pinning remain intact).
+ */
+export function compactHistoricalBlobs(
+	messages: readonly ChatMessage[],
+): ChatMessage[] {
+	const sourcedUserIndices: number[] = [];
+	for (let i = 0; i < messages.length; i++) {
+		const msg = messages[i];
+		if (
+			msg?.role === "user" &&
+			(msg.documents?.length || msg.attachments?.length || msg.sourceContext)
+		) {
+			sourcedUserIndices.push(i);
+		}
+	}
+	if (sourcedUserIndices.length <= KEEP_RAW_SOURCED_TURNS) {
+		return [...messages];
+	}
+	const preserveSet = new Set(
+		sourcedUserIndices.slice(-KEEP_RAW_SOURCED_TURNS),
+	);
+	return messages.map((msg, index) => {
+		if (msg.role !== "user" || preserveSet.has(index)) return msg;
+		const hasCompactable =
+			msg.documents?.some((d) => d.pages.some((p) => p.excerpt.length > 0)) ||
+			msg.attachments?.some((a) => a.text.length > 0) ||
+			msg.sourceContext?.sources.some((s) => Boolean(s.excerpt));
+		if (!hasCompactable) return msg;
+		return {
+			...msg,
+			...(msg.documents && {
+				documents: msg.documents.map((doc) => ({
+					id: doc.id,
+					name: doc.name,
+					pages: doc.pages.map(({ page }) => ({ page, excerpt: "" })),
+				})),
+			}),
+			...(msg.attachments && {
+				attachments: msg.attachments.map(({ name }) => ({ name, text: "" })),
+			}),
+			...(msg.sourceContext && {
+				sourceContext: {
+					query: msg.sourceContext.query,
+					sources: msg.sourceContext.sources.map(({ url, title, snippet }) => ({
+						url,
+						title,
+						snippet,
+					})),
+				},
+			}),
+		};
+	});
+}
+
+export function mergePinnedDocuments(
+	existing: readonly ChatPinnedDocument[] | undefined,
+	incoming: readonly ChatDocumentContext[],
+	now: number,
+): ChatPinnedDocument[] {
+	const merged = new Map<string, ChatPinnedDocument>();
+	for (const doc of existing ?? []) {
+		merged.set(doc.id, doc);
+	}
+	for (const doc of incoming) {
+		const nonEmptyPages = doc.pages.filter((p) => p.excerpt.trim().length > 0);
+		if (nonEmptyPages.length === 0) continue;
+		merged.set(doc.id, {
+			id: doc.id,
+			name: doc.name,
+			pages: nonEmptyPages.map(({ page, excerpt }) => ({ page, excerpt })),
+			pinnedAt: now,
+		});
+	}
+	// Keep at most MAX_PINNED_DOCUMENTS (most recently pinned first) within MAX_PINNED_DOCUMENTS_BYTES
+	const ordered = [...merged.values()]
+		.sort((a, b) => b.pinnedAt - a.pinnedAt)
+		.slice(0, MAX_PINNED_DOCUMENTS);
+	const fitted: ChatPinnedDocument[] = [];
+	let totalBytes = 0;
+	for (const doc of ordered) {
+		const docBytes = measurePinnedDocumentsBytes([doc]);
+		if (totalBytes + docBytes <= MAX_PINNED_DOCUMENTS_BYTES) {
+			fitted.push(doc);
+			totalBytes += docBytes;
+		}
+	}
+	return fitted.sort((a, b) => a.pinnedAt - b.pinnedAt);
+}
 
 interface ActiveTurnEntry {
 	chat: ChatConversation;
@@ -269,6 +385,7 @@ export class ChatTurnRunner {
 							requestId,
 							reply.text.slice(0, played).trimEnd(),
 							chat.messages.at(-2),
+							chat.pinnedDocuments,
 						),
 					],
 				};
@@ -291,19 +408,29 @@ export class ChatTurnRunner {
 			}
 			this.checkModel(previous.prompt.model, previous.prompt.reasoning);
 			await this.checkPreviouslyReviewed(previous.prompt);
-			this.enforceOutboundSecrets(
-				previous.prompt,
-				previous.prompt.model,
-				request.allowSecretsOnce,
-			);
-			return {
+			const retryTurn: ChatTurn = {
 				id: request.requestId,
 				status: "running",
 				prompt: previous.prompt,
 				...(previous.replaceFrom !== undefined && {
 					replaceFrom: previous.replaceFrom,
 				}),
+				...(previous.pinDocuments && { pinDocuments: true }),
 			};
+			const retryHistoryLen = previous.replaceFrom ?? chat.messages.length;
+			const built = this.deps.promptBuilder.buildTurnPrompt(
+				chat,
+				retryTurn,
+				retryHistoryLen,
+			);
+			this.enforceOutboundSecrets(
+				chat,
+				previous.prompt,
+				built,
+				previous.prompt.model,
+				request.allowSecretsOnce,
+			);
+			return retryTurn;
 		}
 		const lastUser = chat.messages.map(({ role }) => role).lastIndexOf("user");
 		const replaceFrom = request.regenerate ? lastUser : request.editFrom;
@@ -331,7 +458,7 @@ export class ChatTurnRunner {
 		const history = chat.messages.slice(0, replaceFrom ?? chat.messages.length);
 		if (
 			history.length >= MAX_TURNS * 2 ||
-			JSON.stringify(history).length >= 500_000
+			measureConversationTextBytes(history) >= MAX_CONVERSATION_TEXT_BYTES
 		) {
 			throw new ChatError(409, "This conversation is full. Start a new chat.");
 		}
@@ -398,17 +525,32 @@ export class ChatTurnRunner {
 				sourceContext: { query: search.query, sources: search.sources },
 			}),
 		};
-		this.enforceOutboundSecrets(prompt, model, request.allowSecretsOnce);
-		return {
+		const turn: ChatTurn = {
 			id: request.requestId,
 			status: "running",
 			prompt,
 			...(replaceFrom !== undefined && { replaceFrom }),
+			...(request.pinDocuments === true && { pinDocuments: true }),
 		};
+		const built = this.deps.promptBuilder.buildTurnPrompt(
+			chat,
+			turn,
+			history.length,
+		);
+		this.enforceOutboundSecrets(
+			chat,
+			prompt,
+			built,
+			model,
+			request.allowSecretsOnce,
+		);
+		return turn;
 	}
 
 	private enforceOutboundSecrets(
+		chat: ChatConversation,
 		prompt: ChatMessage,
+		built: BuiltTurnPrompt,
 		model: string | undefined,
 		allowSecretsOnce: boolean | undefined,
 	): void {
@@ -435,6 +577,39 @@ export class ChatTurnRunner {
 				textAttachments.push({
 					id: `doc-${doc.id}-p${page.page}`,
 					name: `${doc.name} (p.${page.page})`,
+					content: page.excerpt,
+				});
+			}
+		}
+		if (prompt.sourceContext) {
+			prompt.sourceContext.sources.forEach((source, i) => {
+				const content = [source.title, source.snippet, source.excerpt]
+					.filter(Boolean)
+					.join("\n");
+				if (content) {
+					textAttachments.push({
+						id: `src-${i}`,
+						name: source.title || source.url,
+						content,
+					});
+				}
+			});
+		}
+		// C4 Cross-Turn Security: scan ALL assembled history entries so secrets sent
+		// on a local model or via allowSecretsOnce can never silently leak on a later hosted turn.
+		for (const entry of built.selected) {
+			textAttachments.push({
+				id: `ctx-${entry.index}`,
+				name: `History #${entry.index}`,
+				content: entry.text,
+			});
+		}
+		// Scan all session-pinned PDF excerpts before any hosted turn.
+		for (const doc of chat.pinnedDocuments ?? []) {
+			for (const page of doc.pages) {
+				textAttachments.push({
+					id: `pdoc-${doc.id}-p${page.page}`,
+					name: `Pinned ${doc.name} (p.${page.page})`,
 					content: page.excerpt,
 				});
 			}
@@ -552,14 +727,50 @@ export class ChatTurnRunner {
 			const truncated =
 				(typeof generated !== "string" && generated.truncated === true) ||
 				reply.length >= MAX_REPLY;
-			const { turn: _turn, ...rest } = chat;
+			const usage = typeof generated === "string" ? undefined : generated.usage;
+			const { turn: _turn, lastReasoning: _prevReasoning, ...rest } = chat;
 			const answer = reply.slice(0, MAX_REPLY);
-			const citations = documentCitations(answer, built.documents);
+			const citations = documentCitations(
+				answer,
+				built.documents,
+				built.pinnedDocuments,
+			);
+			const selectedModel = this.deps.models.find(
+				({ id }) => id === built.model,
+			);
+			const modelSupportsReasoning =
+				selectedModel?.reasoning ?? this.deps.reasoningEnabled;
+			const nextReasoning = modelSupportsReasoning
+				? built.reasoning
+				: chat.lastReasoning;
+			const nextPinnedDocs =
+				turn.pinDocuments && built.documents.length > 0 && !deleteFilesOnEnd
+					? mergePinnedDocuments(
+							chat.pinnedDocuments,
+							built.documents,
+							this.deps.now(),
+						)
+					: chat.pinnedDocuments;
+			const nextMessages = compactHistoricalBlobs([
+				...history,
+				turn.prompt,
+				{
+					role: "assistant",
+					text: answer,
+					...(built.model && { model: built.model }),
+					...(built.voice && { voiceTurnId: turn.id }),
+					...(citations.length && { fileCitations: citations }),
+					...(truncated && { truncated: true }),
+				},
+			]);
 			updated = {
 				...rest,
 				updatedAt: this.deps.now(),
 				...(chat.contextStart !== undefined && {
 					contextStart: Math.min(chat.contextStart, history.length),
+				}),
+				...(built.nextWindowAnchor > 0 && {
+					windowAnchor: Math.min(built.nextWindowAnchor, history.length),
 				}),
 				...(chat.pinnedContext && {
 					pinnedContext: chat.pinnedContext.filter(
@@ -571,22 +782,14 @@ export class ChatTurnRunner {
 						(index) => index < history.length,
 					),
 				}),
+				...(nextPinnedDocs?.length ? { pinnedDocuments: nextPinnedDocs } : {}),
+				...(nextReasoning && { lastReasoning: nextReasoning }),
+				...(usage && { lastUsage: usage }),
 				lastContext: {
 					index: history.length,
 					entries: built.selected.map(({ index, kind }) => ({ index, kind })),
 				},
-				messages: [
-					...history,
-					turn.prompt,
-					{
-						role: "assistant",
-						text: answer,
-						...(built.model && { model: built.model }),
-						...(built.voice && { voiceTurnId: turn.id }),
-						...(citations.length && { fileCitations: citations }),
-						...(truncated && { truncated: true }),
-					},
-				],
+				messages: nextMessages,
 			};
 			await this.deps.chatLocks.withLock(chat.id, () =>
 				this.deps.saveChat(updated),
@@ -621,6 +824,7 @@ export class ChatTurnRunner {
 							turn.id,
 							heard,
 							turn.prompt,
+							chat.pinnedDocuments,
 						),
 					],
 				};

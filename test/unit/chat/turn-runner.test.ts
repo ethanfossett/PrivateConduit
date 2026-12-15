@@ -373,4 +373,183 @@ describe("ChatTurnRunner (C4, M10, M12, H13)", () => {
 		expect(onTurnDocumentsDone).toHaveBeenCalledWith(chatId, [docId], true);
 		runner.close();
 	});
+
+	it("blocks C4 cross-turn secret leaks from local→hosted and allowSecretsOnce→next hosted turn (P0 Security)", async () => {
+		const { runner, chats, chatId, generate } = createHarness();
+
+		// 1. Send secret on local model (allowed locally)
+		await runner.startTurn(chatId, {
+			requestId: randomUUID(),
+			model: "qwen3-local",
+			text: `Local secret note: ${syntheticKey}`,
+		});
+		await vi.waitFor(() => {
+			expect(chats.get(chatId)?.turn).toBeUndefined();
+		});
+		expect(generate).toHaveBeenCalledTimes(1);
+
+		// 2. Follow up with a clean prompt on hosted model -> MUST fail closed with 422 SECRET_DETECTED!
+		await expect(
+			runner.startTurn(chatId, {
+				requestId: randomUUID(),
+				model: "cyber-v1",
+				text: "Now summarize our earlier note",
+			}),
+		).rejects.toMatchObject({ status: 422, code: "SECRET_DETECTED" });
+		expect(generate).toHaveBeenCalledTimes(1);
+
+		// 3. Even if allowed once on hosted, the NEXT hosted turn without allowSecretsOnce MUST still block!
+		await runner.startTurn(chatId, {
+			requestId: randomUUID(),
+			model: "cyber-v1",
+			text: "Summarize anyway once",
+			allowSecretsOnce: true,
+		});
+		await vi.waitFor(() => {
+			expect(chats.get(chatId)?.turn).toBeUndefined();
+		});
+		expect(generate).toHaveBeenCalledTimes(2);
+
+		await expect(
+			runner.startTurn(chatId, {
+				requestId: randomUUID(),
+				model: "cyber-v1",
+				text: "Another clean follow-up",
+			}),
+		).rejects.toMatchObject({ status: 422, code: "SECRET_DETECTED" });
+		expect(generate).toHaveBeenCalledTimes(2);
+
+		// 4. Pinned PDF containing a secret is ALSO blocked on hosted turns!
+		const h2 = createHarness();
+		const chat2 = h2.chats.get(h2.chatId);
+		if (!chat2) throw new Error("expected chat2");
+		chat2.pinnedDocuments = [
+			{
+				id: randomUUID(),
+				name: "leaked.pdf",
+				pages: [{ page: 1, excerpt: `API_KEY=${syntheticKey}` }],
+				pinnedAt: 100,
+			},
+		];
+		await expect(
+			h2.runner.startTurn(h2.chatId, {
+				requestId: randomUUID(),
+				model: "cyber-v1",
+				text: "Clean question",
+			}),
+		).rejects.toMatchObject({ status: 422, code: "SECRET_DETECTED" });
+		expect(h2.generate).not.toHaveBeenCalled();
+
+		runner.close();
+		h2.runner.close();
+	});
+
+	it("lifts the 500 KB inline-blob wall for PDF-heavy conversations while persisting usage & pinnedDocuments", async () => {
+		const { runner, chats, chatId, files, documentReviews } = createHarness({
+			generate: async () => ({
+				text: "Cited reply [D1:p1]",
+				usage: {
+					promptTokens: 1200,
+					completionTokens: 80,
+					cachedTokens: 960,
+				},
+			}),
+		});
+		vi.spyOn(files, "retained").mockImplementation(async (docs) => docs);
+
+		// Seed 10 prior PDF turns whose raw excerpts alone exceed 500 KB
+		const bigExcerpt = "Clause text ".repeat(180); // ~2160 bytes
+		const chat = chats.get(chatId);
+		if (!chat) throw new Error("expected chat");
+		for (let i = 0; i < 10; i++) {
+			chat.messages.push(
+				{
+					role: "user",
+					text: `Inspect report ${i}`,
+					documents: [
+						{
+							id: randomUUID(),
+							name: `report-${i}.pdf`,
+							pages: Array.from({ length: 8 }, (_, p) => ({
+								page: p + 1,
+								excerpt: bigExcerpt,
+							})),
+						},
+					],
+				},
+				{ role: "assistant", text: `Summary for report ${i}.` },
+			);
+		}
+		expect(JSON.stringify(chat.messages).length).toBeGreaterThan(150_000);
+		// Make total raw JSON well over 500 KB
+		for (let i = 0; i < 20; i++) {
+			chat.messages.push(
+				{
+					role: "user",
+					text: `Extra PDF turn ${i}`,
+					documents: [
+						{
+							id: randomUUID(),
+							name: `extra-${i}.pdf`,
+							pages: Array.from({ length: 8 }, (_, p) => ({
+								page: p + 1,
+								excerpt: bigExcerpt,
+							})),
+						},
+					],
+				},
+				{ role: "assistant", text: `Extra summary ${i}.` },
+			);
+		}
+		expect(JSON.stringify(chat.messages).length).toBeGreaterThan(520_000);
+
+		const newDocId = randomUUID();
+		const review = documentReviews.create(chatId, "Analyze final PDF", [
+			{
+				id: newDocId,
+				name: "final.pdf",
+				pages: [{ page: 1, excerpt: "Final clause content." }],
+			},
+		]);
+
+		// Must NOT reject with 409 "conversation is full"!
+		await runner.startTurn(chatId, {
+			requestId: randomUUID(),
+			model: "cyber-v1",
+			reasoning: "high",
+			text: "Analyze final PDF",
+			pinDocuments: true,
+			documentApproval: {
+				reviewId: review.reviewId,
+				documents: [
+					{
+						id: newDocId,
+						pages: [{ page: 1, excerpt: "Final clause content." }],
+					},
+				],
+			},
+		});
+		await vi.waitFor(() => {
+			expect(chats.get(chatId)?.turn).toBeUndefined();
+		});
+
+		const saved = chats.get(chatId);
+		if (!saved) throw new Error("expected saved chat");
+		expect(saved.lastUsage).toEqual({
+			promptTokens: 1200,
+			completionTokens: 80,
+			cachedTokens: 960,
+		});
+		expect(saved.lastReasoning).toBe("high");
+		expect(saved.pinnedDocuments).toHaveLength(1);
+		expect(saved.pinnedDocuments?.[0]?.id).toBe(newDocId);
+		// Older historical PDF turns had redundant raw excerpts compacted while preserving metadata stubs
+		expect(saved.messages[0]?.documents?.[0]?.name).toBe("report-0.pdf");
+		expect(saved.messages[0]?.documents?.[0]?.pages[0]?.excerpt).toBe("");
+		// Latest PDF turn retains its full reviewed excerpt for regeneration
+		expect(saved.messages.at(-2)?.documents?.[0]?.pages[0]?.excerpt).toBe(
+			"Final clause content.",
+		);
+		runner.close();
+	});
 });

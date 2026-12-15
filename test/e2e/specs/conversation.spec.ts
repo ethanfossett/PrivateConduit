@@ -649,3 +649,181 @@ test("Chat streams live turns over SSE and supports keyboard submit", async ({
 	expect(sseRequests).toBe(1);
 	expect(fallbackPolls).toBe(0);
 });
+
+test("ChatContextPanel shows budget bar, cache telemetry, pinned PDFs, reset/restore, >=44px targets, and Continue on truncated replies", async ({
+	page,
+	relayUrl,
+}) => {
+	const chatId = crypto.randomUUID();
+	const docId = crypto.randomUUID();
+	const contextUpdates: Array<Record<string, unknown>> = [];
+	const turns: Array<Record<string, unknown>> = [];
+	const chat: ChatConversation = {
+		id: chatId,
+		title: "Context polish",
+		updatedAt: 1000,
+		temporary: false,
+		pinnedContext: [0],
+		pinnedDocuments: [
+			{
+				id: docId,
+				name: "spec.pdf",
+				pages: [{ page: 1, excerpt: "Pinned spec excerpt." }],
+				pinnedAt: 900,
+			},
+		],
+		lastUsage: {
+			promptTokens: 2000,
+			completionTokens: 250,
+			cachedTokens: 1600,
+		},
+		lastContext: {
+			index: 2,
+			entries: [
+				{ index: 0, kind: "Pinned" },
+				{ index: 1, kind: "Recent" },
+			],
+		},
+		messages: [
+			{ role: "user", text: "Goal: keep strict CSP and C4 scanning." },
+			{ role: "assistant", text: "Partial reply cut off...", truncated: true },
+		],
+	};
+
+	await page.route(
+		(url) => url.pathname.startsWith("/api/chat"),
+		async (route) => {
+			const request = route.request();
+			const url = new URL(request.url());
+			if (url.pathname === "/api/chat") {
+				return route.fulfill({
+					json: {
+						enabled: true,
+						searchEnabled: false,
+						contextEnabled: true,
+						filesEnabled: true,
+						models: [{ id: "cyber-v1", label: "Cyber v1", reasoning: true }],
+						conversations: [
+							{
+								id: chat.id,
+								title: chat.title,
+								updatedAt: chat.updatedAt,
+							},
+						],
+					},
+				});
+			}
+			if (url.pathname.endsWith("/context/preview")) {
+				return route.fulfill({
+					json: {
+						entries: [
+							{
+								index: 0,
+								kind: "Pinned",
+								role: "user",
+								text: "Goal: keep strict CSP and C4 scanning.",
+							},
+						],
+						stats: {
+							usedBytes: 4200,
+							budgetBytes: 96_000,
+							draftBytes: 240,
+							pinnedCount: 1,
+							recalledCount: 0,
+							omittedCount: 0,
+							truncatedIndices: [],
+							totalEligible: 2,
+						},
+					},
+				});
+			}
+			if (url.pathname.endsWith("/context") && request.method() === "POST") {
+				const body = request.postDataJSON() as Record<string, unknown>;
+				contextUpdates.push(body);
+				chat.updatedAt += 1;
+				if (body["change"] === "unpin") {
+					chat.pinnedContext = [];
+				} else if (body["change"] === "unpin_document") {
+					chat.pinnedDocuments = [];
+				} else if (body["change"] === "reset") {
+					chat.previousContextStart = chat.contextStart ?? 0;
+					chat.contextStart = chat.messages.length;
+				} else if (body["change"] === "restore_reset") {
+					chat.contextStart = chat.previousContextStart ?? 0;
+					delete chat.previousContextStart;
+				}
+				return route.fulfill({ json: chat });
+			}
+			if (url.pathname.endsWith("/turns") && request.method() === "POST") {
+				const body = request.postDataJSON() as Record<string, unknown>;
+				turns.push(body);
+				chat.messages = [
+					...chat.messages,
+					{ role: "user", text: String(body["text"] ?? "") },
+					{ role: "assistant", text: "Continued seamlessly." },
+				];
+				return route.fulfill({ json: chat });
+			}
+			return route.fulfill({ json: chat });
+		},
+	);
+
+	await page.goto(new URL(`/chat?c=${chatId}`, relayUrl).href);
+
+	// 1. Open Context panel -> verify progress bar, Cache 80% telemetry, >=44px touch targets, zero backdrop-filter
+	const contextBtn = page.getByRole("button", { name: "Context", exact: true });
+	if (!(await contextBtn.isVisible())) {
+		await page
+			.getByRole("button", { name: "Manage chat", exact: true })
+			.click();
+	}
+	await contextBtn.click();
+	const panel = page.getByTestId("chat-context-panel");
+	await expect(panel).toBeVisible();
+	await expect(panel.getByRole("progressbar")).toBeVisible();
+	await expect(page.getByTestId("context-usage-telemetry")).toContainText(
+		"Cache 80%",
+	);
+
+	const backdropFilter = await panel.evaluate(
+		(el) => getComputedStyle(el).backdropFilter,
+	);
+	expect(backdropFilter).toBe("none");
+
+	// All primary buttons in ChatContextPanel enforce >= 44px height
+	const previewBtnBox = await page
+		.getByTestId("context-preview-btn")
+		.boundingBox();
+	expect(previewBtnBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+
+	// 2. Preview context, inline Unpin, unpin pinned PDF, Reset + Restore context
+	await page.getByTestId("context-preview-btn").click();
+	await expect(panel).toContainText("History selected: 1 of 2");
+
+	await page.getByTestId("context-inline-unpin-btn").click();
+	await expect
+		.poll(() => contextUpdates.some((u) => u["change"] === "unpin"))
+		.toBe(true);
+
+	await page.getByTestId("unpin-doc-btn").click();
+	await expect
+		.poll(() => contextUpdates.some((u) => u["change"] === "unpin_document"))
+		.toBe(true);
+
+	await page.getByTestId("context-reset-btn").click();
+	await expect(page.getByTestId("context-restore-reset-btn")).toBeVisible();
+	await page.getByTestId("context-restore-reset-btn").click();
+	await expect
+		.poll(() => contextUpdates.some((u) => u["change"] === "restore_reset"))
+		.toBe(true);
+
+	// 3. 1-tap "Continue" button on truncated reply has >=44px target & submits continuation turn
+	const continueBtn = page.getByTestId("chat-continue-btn");
+	await expect(continueBtn).toBeVisible();
+	const continueBox = await continueBtn.boundingBox();
+	expect(continueBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+	await continueBtn.click();
+	await expect(page.getByText("Continued seamlessly.")).toBeVisible();
+	expect(turns).toHaveLength(1);
+	expect(String(turns[0]?.["text"] ?? "")).toContain("Continue");
+});

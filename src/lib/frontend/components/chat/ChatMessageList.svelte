@@ -87,6 +87,7 @@
 		onSpeechTogglePause,
 		onSpeechStop,
 		onRegenerate,
+		onContinue,
 		onBranch,
 		onStop,
 		onRetry,
@@ -115,6 +116,7 @@
 		onSpeechTogglePause: () => void;
 		onSpeechStop: () => void;
 		onRegenerate: () => void;
+		onContinue?: () => void;
 		onBranch: (through: number) => void;
 		onStop: () => void;
 		onRetry: () => void;
@@ -150,12 +152,25 @@
 					<p class="whitespace-pre-wrap">{message.text}</p>
 				{/if}
 				{#if (message as { truncated?: boolean }).truncated}
-					<span
-						data-testid="chat-truncated-badge"
-						class="mt-1.5 inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning-bg px-2 py-0.5 text-[11px] font-medium text-warning"
-					>
-						Reply truncated at output limit
-					</span>
+					<div class="mt-1.5 flex flex-wrap items-center gap-2">
+						<span
+							data-testid="chat-truncated-badge"
+							class="inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning-bg px-2 py-0.5 text-[11px] font-medium text-warning"
+						>
+							Reply truncated at output limit
+						</span>
+						{#if onContinue && message.role === "assistant" && index === visibleMessages.length - 1}
+							<button
+								type="button"
+								data-testid="chat-continue-btn"
+								class="inline-flex min-h-[44px] items-center rounded-full border border-border bg-bg-surface px-3 py-1 text-xs font-medium text-text hover:bg-bg-alt disabled:opacity-50"
+								disabled={busy || sending || editFrom !== null || dictationActive}
+								onclick={onContinue}
+							>
+								Continue
+							</button>
+						{/if}
+					</div>
 				{/if}
 				{#if message.interrupted}
 					<span class="mt-1 block text-xs text-text-muted">
@@ -222,7 +237,7 @@
 					>
 						Copy
 					</button>
-					{#if contextEnabled && showContext && index >= (chat.contextStart ?? 0) && !message.documents?.length && !message.attachments?.length && !message.sourceContext && !message.fileCitations?.length && !(message.role === "assistant" && (chat.messages[index - 1]?.documents?.length || chat.messages[index - 1]?.attachments?.length || chat.messages[index - 1]?.sourceContext))}
+					{#if contextEnabled && showContext && index >= (chat.contextStart ?? 0)}
 						{#if chat.excludedContext?.includes(index)}
 							<button
 								type="button"

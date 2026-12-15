@@ -73,10 +73,10 @@ it("uses the selected model per turn and preserves only the played reply on an i
 		);
 		expect(generate.mock.lastCall?.[4]).toBe("local");
 		expect(generate.mock.lastCall?.[0]).toContain("I heard you.");
-		expect(generate.mock.lastCall?.[5]?.at(-1)).toEqual({
-			role: "user",
-			content: "What did you hear?",
-		});
+		const lastVoiceMsg = generate.mock.lastCall?.[5]?.at(-1);
+		expect(lastVoiceMsg?.role).toBe("user");
+		expect(lastVoiceMsg?.content).toContain("<voice_mode>");
+		expect(lastVoiceMsg?.content).toContain("What did you hear?");
 		expect(generate.mock.lastCall?.[0]).not.toContain("never played");
 		const late = await service.interruptVoice(id, second, 0);
 		expect(late.messages.at(-1)).toMatchObject({

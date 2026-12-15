@@ -185,6 +185,20 @@ describe("createConfiguredChat", () => {
 			expect(() => resolveConfiguredChatOptions(() => [])).toThrow(
 				/CONDUIT_CHAT_LOCAL_MAX_TOKENS/,
 			);
+			vi.stubEnv("CONDUIT_CHAT_LOCAL_MAX_TOKENS", "");
+
+			// CONDUIT_CHAT_LOCAL_CONTEXT_BYTES defaults to 24_000 and validates integer bounds
+			expect(resolveConfiguredChatOptions(() => [])?.localContextBytes).toBe(
+				24_000,
+			);
+			vi.stubEnv("CONDUIT_CHAT_LOCAL_CONTEXT_BYTES", "16000");
+			expect(resolveConfiguredChatOptions(() => [])?.localContextBytes).toBe(
+				16_000,
+			);
+			vi.stubEnv("CONDUIT_CHAT_LOCAL_CONTEXT_BYTES", "500");
+			expect(() => resolveConfiguredChatOptions(() => [])).toThrow(
+				/CONDUIT_CHAT_LOCAL_CONTEXT_BYTES/,
+			);
 		} finally {
 			vi.unstubAllGlobals();
 		}

@@ -90,11 +90,21 @@
 							chat={convState.chat}
 							draftText={convState.text}
 							contextPreview={convState.contextPreview}
+							modelChoice={conversation.modelChoice}
+							attachments={convState.attachments}
+							pdfDraft={convState.pdfDraft}
+							pdfReview={convState.pdfReview}
+							searchResult={convState.searchResult}
+							includeSources={convState.includeSources}
 							busy={convState.busy}
 							sending={conversation.sending}
 							onPreview={conversation.previewContext}
 							onJumpToMessage={conversation.jumpToMessage}
 							onChangeContext={conversation.changeContext}
+							onResetContext={conversation.resetContext}
+							onRestoreContext={conversation.restoreContextReset}
+							onPinDocument={conversation.pinDocument}
+							onUnpinDocument={conversation.unpinDocument}
 						/>
 					{/if}
 
@@ -123,6 +133,7 @@
 						onSpeechTogglePause={speech.togglePause}
 						onSpeechStop={speech.stop}
 						onRegenerate={() => conversation.runTurn({ regenerate: true })}
+						onContinue={conversation.continueTruncated}
 						onBranch={conversation.branch}
 						onStop={conversation.stop}
 						onRetry={() => conversation.runTurn({ retry: true })}

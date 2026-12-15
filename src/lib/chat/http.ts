@@ -112,17 +112,46 @@ const CONTEXT_PREVIEW_SCHEMA = {
 		draft: v.string({ maxLength: 24_000 }).required(),
 		editFrom: v.int({ safe: true }).optional(),
 		voice: v.literal(true).optional(),
+		model: v.string({ pattern: MODEL_ID_PATTERN }).optional(),
+		stagedBytes: v.int({ safe: true, min: 0, max: 256_000 }).optional(),
+		attachments: v.custom((value) => value).optional(),
+		searchId: v.string().optional(),
+		documentApproval: v.custom((value) => value).optional(),
 	},
 };
 
 const CONTEXT_UPDATE_SCHEMA = {
 	errorMessage: "Choose a message and context action.",
 	fields: {
-		index: v.int({ safe: true }).required(),
+		index: v.int({ safe: true }).optional(),
 		change: v
-			.enumOf(["pin", "unpin", "exclude", "restore"] as const)
+			.enumOf([
+				"pin",
+				"unpin",
+				"exclude",
+				"restore",
+				"reset",
+				"restore_reset",
+				"pin_document",
+				"unpin_document",
+			] as const)
 			.required(),
 		revision: v.int({ safe: true }).required(),
+		documentId: v.uuid().optional(),
+	},
+	refine: (parsed: { index?: number; change: string; documentId?: string }) => {
+		if (parsed.change === "reset" || parsed.change === "restore_reset") {
+			return parsed.index === undefined && parsed.documentId === undefined;
+		}
+		if (
+			parsed.change === "pin_document" ||
+			parsed.change === "unpin_document"
+		) {
+			return (
+				typeof parsed.documentId === "string" && parsed.index === undefined
+			);
+		}
+		return typeof parsed.index === "number" && parsed.documentId === undefined;
 	},
 };
 
@@ -316,14 +345,49 @@ const CHAT_ROUTES: readonly RouteEntry<ChatRouteContext>[] = [
 		"POST",
 		"/api/chat/:id/context/preview",
 		async ({ id }, ctx) => {
-			const { draft, editFrom, voice } = parseObject(
+			const parsed = parseObject(
 				await readChatJsonBody(ctx.req),
 				CONTEXT_PREVIEW_SCHEMA,
 			);
+			const previewOptions =
+				parsed.model !== undefined ||
+				parsed.stagedBytes !== undefined ||
+				parsed.attachments !== undefined ||
+				parsed.searchId !== undefined ||
+				parsed.documentApproval !== undefined
+					? {
+							...(parsed.model !== undefined && { model: parsed.model }),
+							...(parsed.stagedBytes !== undefined && {
+								stagedBytes: parsed.stagedBytes,
+							}),
+							...(parsed.attachments !== undefined && {
+								attachments: readAttachments(parsed.attachments),
+							}),
+							...(parsed.searchId !== undefined && {
+								searchId: parsed.searchId,
+							}),
+							...(parsed.documentApproval !== undefined && {
+								documentApproval: readApproval(parsed.documentApproval),
+							}),
+						}
+					: undefined;
 			respond(
 				ctx.res,
 				200,
-				await ctx.service.previewContext(id, draft, editFrom, voice),
+				previewOptions
+					? await ctx.service.previewContext(
+							id,
+							parsed.draft,
+							parsed.editFrom,
+							parsed.voice,
+							previewOptions,
+						)
+					: await ctx.service.previewContext(
+							id,
+							parsed.draft,
+							parsed.editFrom,
+							parsed.voice,
+						),
 			);
 		},
 		{ validators: ID_VALIDATOR },
@@ -332,14 +396,22 @@ const CHAT_ROUTES: readonly RouteEntry<ChatRouteContext>[] = [
 		"POST",
 		"/api/chat/:id/context",
 		async ({ id }, ctx) => {
-			const { index, change, revision } = parseObject(
+			const { index, change, revision, documentId } = parseObject(
 				await readChatJsonBody(ctx.req),
 				CONTEXT_UPDATE_SCHEMA,
 			);
 			respond(
 				ctx.res,
 				200,
-				await ctx.service.updateContext(id, index, change, revision),
+				documentId !== undefined
+					? await ctx.service.updateContext(
+							id,
+							index,
+							change,
+							revision,
+							documentId,
+						)
+					: await ctx.service.updateContext(id, index, change, revision),
 			);
 		},
 		{ validators: ID_VALIDATOR },
@@ -487,6 +559,7 @@ const TURN_SCALAR_SCHEMA = {
 		retry: v.literal(true).optional(),
 		allowSecretsOnce: v.boolean().optional(),
 		deleteFilesOnEnd: v.boolean().optional(),
+		pinDocuments: v.boolean().optional(),
 		// Pass through raw nested fields so scalar & cross-field checks run first
 		attachments: v.custom((value) => value).optional(),
 		files: v.custom((value) => value).optional(),
@@ -530,6 +603,7 @@ function readTurn(body: Record<string, unknown>): ChatTurnRequest {
 		...(parsed.retry === true && { retry: true }),
 		...(parsed.allowSecretsOnce === true && { allowSecretsOnce: true }),
 		...(parsed.deleteFilesOnEnd === true && { deleteFilesOnEnd: true }),
+		...(parsed.pinDocuments === true && { pinDocuments: true }),
 	};
 }
 

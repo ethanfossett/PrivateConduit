@@ -7,12 +7,13 @@ import {
 	streamNodeCode,
 } from "./nodecode-stream.js";
 import { type ChatSearch, createConfiguredSearch } from "./search.js";
-import type { ChatModel, ChatReasoning } from "./types.js";
+import type { ChatModel, ChatReasoning, ChatUsage } from "./types.js";
 import { loopbackPort, voiceWorkerPort } from "./voice-worker.js";
 
 export interface ChatGenerateResult {
 	text: string;
 	truncated?: boolean;
+	usage?: ChatUsage;
 }
 
 export type ChatGenerateFn = (
@@ -27,6 +28,29 @@ export type ChatGenerateFn = (
 const DEFAULT_LOCAL_MAX_TOKENS = 4096;
 const MIN_LOCAL_MAX_TOKENS = 128;
 const MAX_LOCAL_MAX_TOKENS = 32_768;
+
+export const DEFAULT_HOSTED_CONTEXT_BYTES = 96_000;
+export const DEFAULT_LOCAL_CONTEXT_BYTES = 24_000;
+export const DEFAULT_VOICE_CONTEXT_BYTES = 18_000;
+const MIN_LOCAL_CONTEXT_BYTES = 4_000;
+const MAX_LOCAL_CONTEXT_BYTES = 128_000;
+
+export function resolveLocalContextBytes(): number {
+	const raw = process.env["CONDUIT_CHAT_LOCAL_CONTEXT_BYTES"]?.trim();
+	if (!raw) return DEFAULT_LOCAL_CONTEXT_BYTES;
+	if (!/^\d+$/.test(raw)) {
+		throw new Error(
+			`CONDUIT_CHAT_LOCAL_CONTEXT_BYTES must be an integer between ${MIN_LOCAL_CONTEXT_BYTES} and ${MAX_LOCAL_CONTEXT_BYTES}.`,
+		);
+	}
+	const parsed = Number.parseInt(raw, 10);
+	if (parsed < MIN_LOCAL_CONTEXT_BYTES || parsed > MAX_LOCAL_CONTEXT_BYTES) {
+		throw new Error(
+			`CONDUIT_CHAT_LOCAL_CONTEXT_BYTES must be an integer between ${MIN_LOCAL_CONTEXT_BYTES} and ${MAX_LOCAL_CONTEXT_BYTES}.`,
+		);
+	}
+	return parsed;
+}
 
 function resolveLocalMaxTokens(): number {
 	const raw = process.env["CONDUIT_CHAT_LOCAL_MAX_TOKENS"]?.trim();
@@ -50,6 +74,7 @@ export interface ConfiguredChatOptions {
 	searchWorker: ChatSearch | undefined;
 	reasoningEnabled: boolean;
 	models: ChatModel[];
+	localContextBytes: number;
 }
 
 export function parseChatOpenCodeUrl(configured: string): URL | undefined {
@@ -110,6 +135,7 @@ export function resolveConfiguredChatOptions(
 	let localPort: number | undefined;
 	let localModel: string | undefined;
 	let localMaxTokens = DEFAULT_LOCAL_MAX_TOKENS;
+	let localContextBytes = DEFAULT_LOCAL_CONTEXT_BYTES;
 	if (rawLocalPort && rawLocalModel) {
 		localPort = loopbackPort(rawLocalPort);
 		if (localPort === undefined) {
@@ -133,6 +159,7 @@ export function resolveConfiguredChatOptions(
 		}
 		localModel = rawLocalModel;
 		localMaxTokens = resolveLocalMaxTokens();
+		localContextBytes = resolveLocalContextBytes();
 	}
 
 	const models: ChatModel[] = [];
@@ -181,7 +208,9 @@ export function resolveConfiguredChatOptions(
 		) {
 			if (codePorts().includes(localPort))
 				throw new ChatStreamError("The local Chat port is assigned to Code.");
-			let truncated = false;
+			let metaResult: { truncated: boolean; usage?: ChatUsage } = {
+				truncated: false,
+			};
 			const text = await streamNodeCode(
 				"",
 				input,
@@ -193,13 +222,20 @@ export function resolveConfiguredChatOptions(
 				localMaxTokens,
 				structured,
 				(meta) => {
-					truncated = meta.truncated;
+					metaResult = meta;
 				},
 			);
-			return truncated ? { text, truncated: true } : text;
+			if (!metaResult.truncated && !metaResult.usage) return text;
+			return {
+				text,
+				...(metaResult.truncated && { truncated: true }),
+				...(metaResult.usage && { usage: metaResult.usage }),
+			};
 		}
 		if (streamKey) {
-			let truncated = false;
+			let metaResult: { truncated: boolean; usage?: ChatUsage } = {
+				truncated: false,
+			};
 			const text = await streamNodeCode(
 				streamKey,
 				input,
@@ -209,12 +245,17 @@ export function resolveConfiguredChatOptions(
 				model,
 				undefined,
 				undefined,
-				undefined,
+				structured,
 				(meta) => {
-					truncated = meta.truncated;
+					metaResult = meta;
 				},
 			);
-			return truncated ? { text, truncated: true } : text;
+			if (!metaResult.truncated && !metaResult.usage) return text;
+			return {
+				text,
+				...(metaResult.truncated && { truncated: true }),
+				...(metaResult.usage && { usage: metaResult.usage }),
+			};
 		}
 		if (client && endpoint) {
 			if (codePorts().includes(Number(endpoint.port)))
@@ -231,6 +272,7 @@ export function resolveConfiguredChatOptions(
 		searchWorker: createConfiguredSearch(mullvadService),
 		reasoningEnabled: !!streamKey,
 		models,
+		localContextBytes,
 	};
 }
 

@@ -19,12 +19,14 @@ import {
 	recognizePdfPage,
 	renderPdfPage,
 } from "./pdf.js";
+import { extractSearchTerms } from "./text-utils.js";
 import type {
 	ChatDocumentCitation,
 	ChatDocumentContext,
 	ChatFile,
 	ChatFileSelection,
 	ChatPageText,
+	ChatPinnedDocument,
 } from "./types.js";
 
 interface DocumentRecord extends ChatFile {
@@ -723,6 +725,144 @@ function cleanName(name: string) {
 	return base || "Document.pdf";
 }
 
+const PDF_EXCERPT_WINDOW = 2_200;
+const MAX_HITS_PER_TERM = 40;
+
+function snapWindowStart(
+	text: string,
+	rawStart: number,
+	maxStart: number,
+): number {
+	if (rawStart <= 0) return 0;
+	if (/\s/.test(text[rawStart - 1] ?? "")) return rawStart;
+	const searchEnd = Math.min(maxStart, rawStart + 80);
+	for (let i = rawStart; i < searchEnd; i++) {
+		if (text[i] === "\n") return i + 1;
+	}
+	for (let i = rawStart; i < searchEnd; i++) {
+		const ch = text[i];
+		if (ch === " " || ch === "\t") return i + 1;
+	}
+	return rawStart;
+}
+
+function snapWindowEnd(text: string, rawEnd: number, minEnd: number): number {
+	if (rawEnd >= text.length) return text.length;
+	if (/\s/.test(text[rawEnd] ?? "")) return rawEnd;
+	const searchStart = Math.max(minEnd, rawEnd - 120);
+	for (let i = rawEnd; i > searchStart; i--) {
+		if (text[i - 1] === "\n") return i - 1;
+	}
+	for (let i = rawEnd; i > searchStart; i--) {
+		const ch = text[i - 1];
+		if (ch === " " || ch === "\t") return i - 1;
+	}
+	return rawEnd;
+}
+
+function selectBestDensityExcerpt(
+	text: string,
+	lower: string,
+	terms: readonly string[],
+	idf: ReadonlyMap<string, number>,
+): { excerpt: string; score: number } {
+	if (text.length <= PDF_EXCERPT_WINDOW) {
+		let score = 0;
+		for (const term of terms) {
+			let pos = lower.indexOf(term);
+			if (pos < 0) continue;
+			let count = 0;
+			while (pos >= 0 && count < MAX_HITS_PER_TERM) {
+				count++;
+				pos = lower.indexOf(term, pos + term.length);
+			}
+			score += (idf.get(term) ?? 1) * (1 + Math.log(1 + count));
+		}
+		return { excerpt: text, score };
+	}
+
+	const hits: Array<{
+		pos: number;
+		end: number;
+		term: string;
+		weight: number;
+	}> = [];
+	let fullPageCoverage = 0;
+	for (const term of terms) {
+		const weight = idf.get(term) ?? 1;
+		let pos = lower.indexOf(term);
+		if (pos < 0) continue;
+		fullPageCoverage += weight * 0.15;
+		let count = 0;
+		while (pos >= 0 && count < MAX_HITS_PER_TERM) {
+			hits.push({ pos, end: pos + term.length, term, weight });
+			count++;
+			pos = lower.indexOf(term, pos + term.length);
+		}
+	}
+
+	if (hits.length === 0) {
+		const end = snapWindowEnd(text, PDF_EXCERPT_WINDOW, 0);
+		return { excerpt: text.slice(0, end), score: 0 };
+	}
+
+	hits.sort((a, b) => a.pos - b.pos);
+
+	// Best-density 2,200-char sliding window over sorted term occurrences.
+	const termCounts = new Map<string, number>();
+	let windowWeight = 0;
+	let bestScore = -1;
+	let bestLeft = 0;
+	let bestRight = 0;
+	let left = 0;
+
+	for (let right = 0; right < hits.length; right++) {
+		const rh = hits[right];
+		if (!rh) continue;
+		windowWeight += rh.weight;
+		termCounts.set(rh.term, (termCounts.get(rh.term) ?? 0) + 1);
+
+		while (
+			left < right &&
+			rh.end - (hits[left]?.pos ?? 0) > PDF_EXCERPT_WINDOW - 40
+		) {
+			const lh = hits[left];
+			if (lh) {
+				windowWeight -= lh.weight;
+				const next = (termCounts.get(lh.term) ?? 1) - 1;
+				if (next <= 0) termCounts.delete(lh.term);
+				else termCounts.set(lh.term, next);
+			}
+			left++;
+		}
+
+		const candidateScore = windowWeight + termCounts.size * 1.5;
+		if (candidateScore > bestScore) {
+			bestScore = candidateScore;
+			bestLeft = left;
+			bestRight = right;
+		}
+	}
+
+	const clusterStart = hits[bestLeft]?.pos ?? 0;
+	const clusterEnd = hits[bestRight]?.end ?? clusterStart;
+	const clusterSpan = Math.max(0, clusterEnd - clusterStart);
+	const slack = Math.max(0, PDF_EXCERPT_WINDOW - clusterSpan);
+	const leadPad = Math.min(280, Math.floor(slack / 3));
+	const rawStart = Math.max(
+		0,
+		Math.min(text.length - PDF_EXCERPT_WINDOW, clusterStart - leadPad),
+	);
+	const start = snapWindowStart(text, rawStart, clusterStart);
+	const rawEnd = Math.min(text.length, start + PDF_EXCERPT_WINDOW);
+	const end = snapWindowEnd(text, rawEnd, Math.min(rawEnd, clusterEnd));
+
+	return {
+		excerpt: text.slice(start, end),
+		score: bestScore + fullPageCoverage,
+	};
+}
+
 function choosePages(
 	record: DocumentRecord,
 	selected: number[] | undefined,
@@ -736,22 +876,35 @@ function choosePages(
 			"A selected page has no text yet. Open it and choose Read text from this page.",
 		);
 
-	const terms = [
-		...new Set(query.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []),
-	].slice(0, 24);
+	const terms = [...extractSearchTerms(query, 24_000)].slice(0, 32);
+	const nonEmptyLower = record.text
+		.filter((t) => Boolean(t))
+		.map((t) => t.toLowerCase());
+	const pageCount = Math.max(1, nonEmptyLower.length);
+	const idf = new Map<string, number>();
+	for (const term of terms) {
+		let df = 0;
+		for (const pageLower of nonEmptyLower) {
+			if (pageLower.includes(term)) df++;
+		}
+		idf.set(term, Math.log(1 + pageCount / (1 + df)) + 0.5);
+	}
+
 	const pages = record.text.flatMap((text, index) => {
 		const page = index + 1;
 		if (!text || (selected && !selected.includes(page))) return [];
 		const lower = text.toLowerCase();
-		const hits = terms
-			.map((term) => lower.indexOf(term))
-			.filter((position) => position >= 0);
-		const start = hits.length ? Math.max(0, Math.min(...hits) - 280) : 0;
-		return [
-			{ page, excerpt: text.slice(start, start + 2200), score: hits.length },
-		];
+		const { excerpt, score } = selectBestDensityExcerpt(
+			text,
+			lower,
+			terms,
+			idf,
+		);
+		return [{ page, excerpt, score }];
 	});
-	if (!selected) pages.sort((a, b) => b.score - a.score);
+	if (!selected) {
+		pages.sort((a, b) => b.score - a.score || a.page - b.page);
+	}
 	return pages
 		.slice(0, selected ? 8 : 4)
 		.sort((a, b) => a.page - b.page)
@@ -761,13 +914,16 @@ function choosePages(
 export function documentCitations(
 	reply: string,
 	documents: ChatDocumentContext[],
+	pinnedDocuments: readonly ChatPinnedDocument[] = [],
 ): ChatDocumentCitation[] {
 	const seen = new Set<string>();
 	const citations: ChatDocumentCitation[] = [];
-	for (const match of reply.matchAll(/\[D(\d+):p(\d+)\]/gi)) {
-		const document = documents[Number(match[1]) - 1];
+	for (const match of reply.matchAll(/\[([DP])(\d+):p(\d+)\]/gi)) {
+		const kind = match[1]?.toUpperCase();
+		const list = kind === "P" ? pinnedDocuments : documents;
+		const document = list[Number(match[2]) - 1];
 		const excerpt = document?.pages.find(
-			({ page }) => page === Number(match[2]),
+			({ page }) => page === Number(match[3]),
 		);
 		if (!document || !excerpt) continue;
 		const key = `${document.id}:${excerpt.page}`;

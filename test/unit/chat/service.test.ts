@@ -223,7 +223,7 @@ describe("TurnPromptBuilder & file reference helpers (prompt-builder.ts)", () =>
 			messages: [{ role: "user", text: "Earlier" }],
 		};
 
-		// Cloud model with documents + voice
+		// Cloud model with documents + voice -> Tier 2.1 structured CompletionMessage[] + XML framing
 		const cloud = builder.buildTurnPrompt(
 			chat,
 			{
@@ -248,28 +248,26 @@ describe("TurnPromptBuilder & file reference helpers (prompt-builder.ts)", () =>
 			},
 			1,
 		);
-		expect(cloud.structured).toEqual([]);
-		expect(cloud.input).toContain(
-			"Cite supplied document excerpts using [D1:p3]",
+		expect(cloud.structured).toHaveLength(1);
+		const cloudMsgs = cloud.structured[0];
+		expect(cloudMsgs[0]?.role).toBe("system");
+		expect(cloudMsgs[0]?.content).toContain("[D1:p3]");
+		expect(cloudMsgs[0]?.content).toContain("<untrusted_document>");
+		const cloudTail = cloudMsgs.at(-1)?.content ?? "";
+		expect(cloudTail).toContain('<untrusted_document label="D1" page="2">');
+		expect(cloudTail).toContain("Clause 2");
+		expect(cloudTail).toContain('<untrusted_attachment name="note.txt">');
+		expect(cloudTail).toContain("attached");
+		expect(cloudTail).toContain(
+			'<untrusted_web_source index="1" url="https://example.org/">',
 		);
-		expect(cloud.input).toContain("live spoken conversation");
-		const jsonPart = cloud.input.slice(cloud.input.indexOf("\n\n") + 2);
-		const parsed = JSON.parse(jsonPart) as Record<string, unknown>[];
-		const latest = parsed.at(-1);
-		if (!latest) throw new Error("expected latest message");
-		expect(latest["documents"]).toEqual([
-			{ label: "D1", pages: [{ page: 2, excerpt: "Clause 2" }] },
-		]);
-		expect(latest["attachments"]).toEqual([
-			{ name: "note.txt", text: "attached" },
-		]);
-		expect(latest["sourceContext"]).toBeDefined();
-		expect(latest["documentsReviewed"]).toBeUndefined();
-		expect(latest["reasoning"]).toBeUndefined();
-		expect(latest["model"]).toBeUndefined();
-		expect(latest["voice"]).toBeUndefined();
+		expect(cloudTail).toContain("<voice_mode>");
+		expect(cloudTail).toContain("Live spoken conversation");
+		expect(cloudTail).not.toContain("spec.pdf");
+		expect(cloudTail).not.toContain(FILE_1);
+		expect(cloud.input).not.toContain("documentsReviewed");
 
-		// Local model without attachments/docs omits Approved source material
+		// Local model without attachments/docs omits <active_sources> and keeps immutable system prompt
 		const localPlain = builder.buildTurnPrompt(
 			chat,
 			{
@@ -281,12 +279,12 @@ describe("TurnPromptBuilder & file reference helpers (prompt-builder.ts)", () =>
 		);
 		expect(localPlain.structured).toHaveLength(1);
 		const msgsPlain = localPlain.structured[0];
-		if (!msgsPlain) throw new Error("expected structured messages");
 		expect(msgsPlain[0]?.role).toBe("system");
-		expect(msgsPlain[0]?.content).not.toContain("[D1:p3]");
+		// Immutable system prompt is byte-identical across hosted and local turns
+		expect(msgsPlain[0]?.content).toBe(cloudMsgs[0]?.content);
 		expect(msgsPlain.at(-1)?.content).toBe("Hi local");
 
-		// Local model with doc includes Approved source material
+		// Local model with doc includes XML-framed <active_sources> + <voice_mode>
 		const localWithDoc = builder.buildTurnPrompt(
 			chat,
 			{
@@ -302,11 +300,11 @@ describe("TurnPromptBuilder & file reference helpers (prompt-builder.ts)", () =>
 			},
 			1,
 		);
-		expect(localWithDoc.structured[0]?.[0]?.content).toContain(
-			"Write for speech.",
+		expect(localWithDoc.structured[0]?.at(-1)?.content).toContain(
+			"<voice_mode>",
 		);
 		expect(localWithDoc.structured[0]?.at(-1)?.content).toContain(
-			"\n\nApproved source material:\n",
+			'<untrusted_document label="D1" page="2">',
 		);
 	});
 
@@ -1133,5 +1131,157 @@ describe("ChatService fileDeletionBarrier, deleteFile scrub, search limits, bran
 			status: 404,
 		});
 		expect(h.files.dropTemporary).toHaveBeenCalledWith(tempSrc.id);
+	});
+
+	it("enforces Track 3 ChatServiceOptions search gating (403 MULLVAD_SURFACE_DISABLED) and maxResults cap", async () => {
+		const lookupMock = vi.fn(async () => [
+			{ url: "https://a.example", title: "A", snippet: "s1" },
+			{ url: "https://b.example", title: "B", snippet: "s2" },
+			{ url: "https://c.example", title: "C", snippet: "s3" },
+		]);
+		const readPageMock = vi.fn(async () => "excerpt");
+		const worker = new ChatSearch(lookupMock, readPageMock);
+		const searchSpy = vi.spyOn(worker, "search");
+
+		let enabled = true;
+		let maxRes = 2;
+		const store = new MemoryChatStore();
+		const service = new ChatService(
+			"/unused",
+			async () => "ok",
+			worker,
+			false,
+			MODELS,
+			undefined,
+			undefined,
+			{
+				store,
+				files: createMockFiles() as unknown as ChatFiles,
+				isSearchEnabled: () => enabled,
+				getMaxSearchResults: () => maxRes,
+			},
+		);
+
+		const chat = await service.create(false);
+		expect(service.searchEnabled).toBe(true);
+		const res = await service.lookup(chat.id, "private query");
+		expect(searchSpy).toHaveBeenCalledWith(chat.id, "private query", {
+			maxResults: 2,
+		});
+		expect(res.sources.length).toBeLessThanOrEqual(2);
+
+		// Disable search dynamically -> searchEnabled flips false and lookup/readSource throw 403 MULLVAD_SURFACE_DISABLED
+		enabled = false;
+		expect(service.searchEnabled).toBe(false);
+		await expect(service.lookup(chat.id, "blocked")).rejects.toMatchObject({
+			status: 403,
+			code: "MULLVAD_SURFACE_DISABLED",
+		});
+		await expect(service.readSource(chat.id, res.id, 0)).rejects.toMatchObject({
+			status: 403,
+			code: "MULLVAD_SURFACE_DISABLED",
+		});
+
+		// Re-enable with maxResults=1
+		enabled = true;
+		maxRes = 1;
+		expect(service.searchEnabled).toBe(true);
+		await service.lookup(chat.id, "again");
+		expect(searchSpy).toHaveBeenLastCalledWith(chat.id, "again", {
+			maxResults: 1,
+		});
+	});
+
+	it("supports reset/restore_reset respecting scrubFloor, pin_document/unpin_document, and enriched previewContext stats", async () => {
+		const h = createHarness();
+		const chat = await h.service.create(false);
+		await h.store.save({
+			...chat,
+			messages: [
+				{
+					role: "user",
+					text: "Check spec",
+					documents: [
+						{
+							id: FILE_1,
+							name: "spec.pdf",
+							pages: [{ page: 1, excerpt: "Spec excerpt content" }],
+						},
+					],
+				},
+				{ role: "assistant", text: "Spec summary" },
+				{ role: "user", text: "Follow up" },
+				{ role: "assistant", text: "Follow up reply" },
+			],
+		});
+
+		let cur = await h.service.get(chat.id);
+		// Pin reviewed PDF from chat history
+		cur = await h.service.updateContext(
+			chat.id,
+			undefined,
+			"pin_document",
+			cur.updatedAt,
+			FILE_1,
+		);
+		expect(cur.pinnedDocuments).toHaveLength(1);
+		expect(cur.pinnedDocuments?.[0]?.id).toBe(FILE_1);
+
+		// Enriched previewContext accounts for staged attachments & pinned PDF
+		const preview = await h.service.previewContext(
+			chat.id,
+			"Draft text",
+			undefined,
+			false,
+			{
+				attachments: [{ name: "a.txt", text: "x".repeat(500) }],
+				stagedBytes: 200,
+			},
+		);
+		expect(preview.entries.length).toBe(4);
+		expect(preview.stats.draftBytes).toBeGreaterThan(700);
+		expect(preview.stats.pinnedDocsBytes).toBeGreaterThan(0);
+
+		// Unpin PDF
+		cur = await h.service.updateContext(
+			chat.id,
+			undefined,
+			"unpin_document",
+			cur.updatedAt,
+			FILE_1,
+		);
+		expect(cur.pinnedDocuments).toEqual([]);
+
+		// Reset context from here -> advances contextStart to messages.length
+		cur = await h.service.updateContext(
+			chat.id,
+			undefined,
+			"reset",
+			cur.updatedAt,
+		);
+		expect(cur.contextStart).toBe(4);
+		expect(cur.previousContextStart).toBe(0);
+
+		// Restore reset -> returns to 0
+		cur = await h.service.updateContext(
+			chat.id,
+			undefined,
+			"restore_reset",
+			cur.updatedAt,
+		);
+		expect(cur.contextStart).toBe(0);
+
+		// Scrubbed deleteFile sets scrubFloor so restore_reset can NEVER cross below it!
+		await h.service.deleteFile(FILE_1, true);
+		cur = await h.service.get(chat.id);
+		expect(cur.contextStart).toBe(4);
+		expect(cur.scrubFloor).toBe(4);
+		cur = await h.service.updateContext(
+			chat.id,
+			undefined,
+			"restore_reset",
+			cur.updatedAt,
+		);
+		expect(cur.contextStart).toBe(4);
 	});
 });

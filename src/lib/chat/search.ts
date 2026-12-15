@@ -73,7 +73,10 @@ export class ChatSearch {
 	async search(
 		chatId: string,
 		query: string,
-		options?: { allowSecretsOnce?: boolean | undefined },
+		options?: {
+			allowSecretsOnce?: boolean | undefined;
+			maxResults?: number | undefined;
+		},
 	): Promise<ChatSearchResult> {
 		return this.service.search(this.scopeKey(chatId), query, options);
 	}

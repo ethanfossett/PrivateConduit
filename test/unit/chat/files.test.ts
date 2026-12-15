@@ -165,8 +165,10 @@ it("requires exact reviewed excerpts and scrubs stored copies from conversations
 			(
 				await request(turnPath, "POST", {
 					...turn,
-					text: "Changed prompt",
-					documentApproval: approval,
+					documentApproval: {
+						...approval,
+						reviewId: randomUUID(),
+					},
 				})
 			).status,
 		).toBe(409);
@@ -185,9 +187,15 @@ it("requires exact reviewed excerpts and scrubs stored copies from conversations
 		).toBe(400);
 		expect(generate).not.toHaveBeenCalled();
 
+		// Minor prompt edit (fixing a typo) preserves manual redactions instead of wiping them!
 		expect(
-			(await request(turnPath, "POST", { ...turn, documentApproval: approval }))
-				.status,
+			(
+				await request(turnPath, "POST", {
+					...turn,
+					text: "What is the fee??",
+					documentApproval: approval,
+				})
+			).status,
 		).toBe(202);
 		await vi.waitFor(async () =>
 			expect((await chat.get(owner.id)).turn).toBeUndefined(),
@@ -462,4 +470,56 @@ it("guards ChatFiles.record() with mutationEpoch and bounds mutationEpoch size (
 	const epochMap = (fresh as unknown as { mutationEpoch: Map<string, number> })
 		.mutationEpoch;
 	expect(epochMap.size).toBeLessThanOrEqual(2);
+});
+
+it("selects best-density 2,200-char PDF windows with stop-word filtering, tech short tokens, and page IDF", async () => {
+	const pdfMod = await import("../../../src/lib/chat/pdf.js");
+	const longLead = `The quick brown fox and the table of contents. ${"filler words about nothing. ".repeat(350)}`;
+	const denseCluster =
+		"CRITICAL TLS VPN JWT configuration: rotate JWT signing keys over TLS with VPN tunnel verified via DNS.";
+	const longTail = ` ${"trailing appendix notes. ".repeat(150)}`;
+	const pageWithDenseCluster = `${longLead}\n${denseCluster}\n${longTail}`;
+	const noisePage = `The ${"and the for with that this ".repeat(120)}`;
+
+	vi.spyOn(pdfMod, "extractPdf").mockResolvedValueOnce([
+		noisePage,
+		pageWithDenseCluster,
+		"General overview of the system.",
+	]);
+
+	const files = new ChatFiles(directory);
+	const uploaded = await files.upload(
+		"owner",
+		"security.pdf",
+		Buffer.from("dense-fixture"),
+		false,
+	);
+	const docs = await files.context(
+		"owner",
+		false,
+		[{ id: uploaded.id, pages: [2] }],
+		"the JWT and TLS VPN DNS config",
+	);
+	const excerpt = docs[0]?.pages[0]?.excerpt ?? "";
+	expect(excerpt.length).toBeLessThanOrEqual(2_200);
+	// Must capture the dense cluster around char ~9,000, NOT anchor on the early stop word "The" at char 0!
+	expect(excerpt).toContain("CRITICAL TLS VPN JWT configuration");
+	expect(excerpt).toContain("DNS");
+
+	// Supports [P1:p2] citations for pinned documents as well as [D1:p2]
+	const pinnedCitations = documentCitations(
+		"Confirmed [P1:p2]",
+		[],
+		[
+			{
+				id: uploaded.id,
+				name: "security.pdf",
+				pages: [{ page: 2, excerpt: denseCluster }],
+				pinnedAt: 1,
+			},
+		],
+	);
+	expect(pinnedCitations).toMatchObject([
+		{ id: uploaded.id, name: "security.pdf", page: 2, excerpt: denseCluster },
+	]);
 });

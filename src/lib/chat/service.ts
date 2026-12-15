@@ -7,8 +7,18 @@ import {
 	type MullvadSearchService,
 	ResearchSecretError,
 } from "../privacy/mullvad-search.js";
-import { type ChatGenerateFn, resolveConfiguredChatOptions } from "./config.js";
-import { assembleHistory, canRecall } from "./context.js";
+import {
+	type ChatGenerateFn,
+	DEFAULT_LOCAL_CONTEXT_BYTES,
+	resolveConfiguredChatOptions,
+} from "./config.js";
+import {
+	assembleHistoryDetailed,
+	canRecall,
+	MAX_PINNED_DOCUMENTS,
+	MAX_PINNED_DOCUMENTS_BYTES,
+	measurePinnedDocumentsBytes,
+} from "./context.js";
 import { DocumentReviews } from "./document-review.js";
 import { ChatError } from "./errors.js";
 import { ChatFiles } from "./files.js";
@@ -21,14 +31,17 @@ import {
 	FileChatStore,
 	TemporaryChatStore,
 } from "./store.js";
-import { ChatTurnRunner } from "./turn-runner.js";
+import { ChatTurnRunner, mergePinnedDocuments } from "./turn-runner.js";
 import {
 	ChatTurnStreamBroker,
 	type TurnStreamBrokerOptions,
 } from "./turn-stream.js";
 import type {
+	ChatAttachment,
 	ChatContextChange,
+	ChatContextPreview,
 	ChatConversation,
+	ChatDocumentApproval,
 	ChatFileSelection,
 	ChatModel,
 	ChatSummary,
@@ -37,18 +50,29 @@ import type {
 
 export type { ChatGenerateFn } from "./config.js";
 export { configuredChatEndpoint, configuredChatPorts } from "./config.js";
-export { ChatError } from "./errors.js";
+export { ChatError, ChatError as ChatServiceError } from "./errors.js";
 export type { ChatConversationStore } from "./store.js";
 
 const MAX_CONVERSATIONS = 300;
 const MAX_ACTIVE_SEARCHES = 2;
 
-export interface ChatServiceDeps {
+/**
+ * Cross-Track Contract (Track 3 Mullvad runtime search controls).
+ * Allows live toggling of Chat interactive search and capping max results
+ * without recreating ChatService.
+ */
+export interface ChatServiceOptions {
+	isSearchEnabled?: (() => boolean) | undefined;
+	getMaxSearchResults?: (() => number) | undefined;
+}
+
+export interface ChatServiceDeps extends ChatServiceOptions {
 	store?: ChatConversationStore | undefined;
 	files?: ChatFiles | undefined;
 	turnStreams?: ChatTurnStreamBroker | undefined;
 	documentReviews?: DocumentReviews | undefined;
 	promptBuilder?: TurnPromptBuilder | undefined;
+	localContextBytes?: number | undefined;
 	now?: (() => number) | undefined;
 	warn?: ((message: string, detail?: unknown) => void) | undefined;
 }
@@ -64,6 +88,9 @@ export class ChatService {
 	private readonly chatLocks = new KeyedLock<string>();
 	private readonly activeSearches = new Set<string>();
 	private readonly now: () => number;
+	private readonly localContextBytes: number;
+	private isSearchEnabled: (() => boolean) | undefined;
+	private getMaxSearchResults: (() => number) | undefined;
 
 	readonly files: ChatFiles;
 
@@ -78,6 +105,10 @@ export class ChatService {
 		deps?: ChatServiceDeps,
 	) {
 		this.now = deps?.now ?? (() => Date.now());
+		this.localContextBytes =
+			deps?.localContextBytes ?? DEFAULT_LOCAL_CONTEXT_BYTES;
+		this.isSearchEnabled = deps?.isSearchEnabled;
+		this.getMaxSearchResults = deps?.getMaxSearchResults;
 		this.files =
 			deps?.files ??
 			new ChatFiles(
@@ -102,7 +133,9 @@ export class ChatService {
 				this.files.dropTemporary(id);
 			},
 		});
-		const promptBuilder = deps?.promptBuilder ?? new TurnPromptBuilder(models);
+		const promptBuilder =
+			deps?.promptBuilder ??
+			new TurnPromptBuilder(models, this.localContextBytes);
 		this.turnRunner = new ChatTurnRunner({
 			generate,
 			promptBuilder,
@@ -142,7 +175,17 @@ export class ChatService {
 	}
 
 	get searchEnabled() {
-		return !!this.searchWorker;
+		return Boolean(this.searchWorker) && (this.isSearchEnabled?.() ?? true);
+	}
+
+	/** Update runtime search gate / max-results hooks dynamically (Track 3). */
+	setSearchOptions(options: ChatServiceOptions): void {
+		if ("isSearchEnabled" in options) {
+			this.isSearchEnabled = options.isSearchEnabled;
+		}
+		if ("getMaxSearchResults" in options) {
+			this.getMaxSearchResults = options.getMaxSearchResults;
+		}
 	}
 
 	/** Bind the daemon-owned shared MullvadSearchService into Chat's search adapter. */
@@ -175,16 +218,50 @@ export class ChatService {
 		input: string,
 		options?: { allowSecretsOnce?: boolean | undefined },
 	) {
+		if (this.isSearchEnabled && !this.isSearchEnabled()) {
+			throw new ChatError(
+				403,
+				"Private search is disabled in Mullvad settings.",
+				{
+					code: "MULLVAD_SURFACE_DISABLED",
+				},
+			);
+		}
 		const query = input.trim();
 		if (!query || query.length > 400)
 			throw new ChatError(
 				400,
 				"Enter a search query of at most 400 characters.",
 			);
-		return this.withSearch(id, (worker) => worker.search(id, query, options));
+		const rawMax = this.getMaxSearchResults?.();
+		const maxResults =
+			typeof rawMax === "number" && Number.isFinite(rawMax)
+				? Math.max(1, Math.min(5, Math.floor(rawMax)))
+				: undefined;
+		const effectiveOptions =
+			options || maxResults !== undefined
+				? {
+						...options,
+						...(maxResults !== undefined && { maxResults }),
+					}
+				: undefined;
+		return this.withSearch(id, (worker) =>
+			effectiveOptions
+				? worker.search(id, query, effectiveOptions)
+				: worker.search(id, query),
+		);
 	}
 
 	async readSource(id: string, searchId: string, index: number) {
+		if (this.isSearchEnabled && !this.isSearchEnabled()) {
+			throw new ChatError(
+				403,
+				"Private search is disabled in Mullvad settings.",
+				{
+					code: "MULLVAD_SURFACE_DISABLED",
+				},
+			);
+		}
 		const result = await this.withSearch(id, (worker) =>
 			worker.read(id, searchId, index),
 		);
@@ -278,6 +355,15 @@ export class ChatService {
 					...(source?.contextStart && {
 						contextStart: Math.min(through, source.contextStart),
 					}),
+					...(source?.scrubFloor && {
+						scrubFloor: Math.min(through, source.scrubFloor),
+					}),
+					...(source?.windowAnchor && {
+						windowAnchor: Math.min(through, source.windowAnchor),
+					}),
+					...(source?.lastReasoning && {
+						lastReasoning: source.lastReasoning,
+					}),
 					...(source?.pinnedContext && {
 						pinnedContext: source.pinnedContext.filter(
 							(index) => index < through,
@@ -286,6 +372,13 @@ export class ChatService {
 					...(source?.excludedContext && {
 						excludedContext: source.excludedContext.filter(
 							(index) => index < through,
+						),
+					}),
+					...(source?.pinnedDocuments?.length && {
+						pinnedDocuments: source.pinnedDocuments.filter((doc) =>
+							source.messages
+								.slice(0, through)
+								.some((msg) => usesFile(msg, doc.id)),
 						),
 					}),
 				};
@@ -476,14 +569,44 @@ export class ChatService {
 							chat.turn && !usesFile(chat.turn.prompt, id)
 								? chat.turn
 								: undefined;
-						const { turn: _turn, lastContext: _context, ...rest } = chat;
+						const {
+							turn: _turn,
+							lastContext: _context,
+							previousContextStart: _prevStart,
+							pinnedDocuments: _pinnedDocs,
+							...rest
+						} = chat;
 						await this.save({
 							...rest,
 							messages,
 							contextStart: messages.length,
+							scrubFloor: messages.length,
+							windowAnchor: messages.length,
 							pinnedContext: [],
 							excludedContext: [],
+							pinnedDocuments: [],
 							...(turn && { turn }),
+						});
+					});
+				}
+			} else {
+				// Even when not scrubbing transcript history, auto-clear any session-pinned
+				// reference to the deleted PDF so deleted files are never re-injected.
+				for (const { id: chatId } of await this.fileUses(id)) {
+					await this.chatLocks.withLock(chatId, async () => {
+						const chat = await this.get(chatId).catch((error) => {
+							if (error instanceof ChatError && error.status === 404) {
+								return undefined;
+							}
+							throw error;
+						});
+						if (!chat?.pinnedDocuments?.some((doc) => doc.id === id)) return;
+						const remaining = chat.pinnedDocuments.filter(
+							(doc) => doc.id !== id,
+						);
+						await this.save({
+							...chat,
+							pinnedDocuments: remaining,
 						});
 					});
 				}
@@ -549,7 +672,14 @@ export class ChatService {
 		draft: string,
 		editFrom?: number,
 		voice = false,
-	) {
+		options?: {
+			model?: string | undefined;
+			stagedBytes?: number | undefined;
+			attachments?: ChatAttachment[] | undefined;
+			searchId?: string | undefined;
+			documentApproval?: ChatDocumentApproval | undefined;
+		},
+	): Promise<ChatContextPreview> {
 		const chat = await this.get(id);
 		const through = editFrom ?? chat.messages.length;
 		if (through < 0 || through > chat.messages.length) {
@@ -558,17 +688,63 @@ export class ChatService {
 				"The conversation changed. Refresh and try again.",
 			);
 		}
-		const bytes = Buffer.byteLength(
+		let draftBytes = Buffer.byteLength(
 			JSON.stringify({ role: "user", text: draft }),
 		);
-		return assembleHistory(chat, through, draft, bytes, voice);
+		if (options?.attachments?.length) {
+			for (const att of options.attachments) {
+				draftBytes +=
+					Buffer.byteLength(att.name) + Buffer.byteLength(att.text) + 48;
+			}
+		}
+		if (options?.documentApproval?.documents.length) {
+			for (const doc of options.documentApproval.documents) {
+				for (const page of doc.pages) {
+					draftBytes += Buffer.byteLength(page.excerpt) + 48;
+				}
+			}
+		}
+		if (options?.searchId) {
+			const search = this.searchWorker?.get(id, options.searchId);
+			if (search) {
+				draftBytes += Buffer.byteLength(JSON.stringify(search.sources));
+			}
+		}
+		if (options?.stagedBytes && options.stagedBytes > 0) {
+			draftBytes += options.stagedBytes;
+		}
+		const effectiveModel =
+			options?.model ??
+			[...chat.messages]
+				.reverse()
+				.find(({ role, model }) => role === "user" && model)?.model ??
+			this.models[0]?.id;
+		const isLocal = this.models.some(
+			({ id: modelId, local }) => local && modelId === effectiveModel,
+		);
+		const assembled = assembleHistoryDetailed(
+			chat,
+			through,
+			draft,
+			draftBytes,
+			voice,
+			{
+				isLocal,
+				localContextBytes: this.localContextBytes,
+			},
+		);
+		return {
+			entries: assembled.entries,
+			stats: assembled.stats,
+		};
 	}
 
 	async updateContext(
 		id: string,
-		index: number,
+		index: number | undefined,
 		change: ChatContextChange,
 		revision: number,
+		documentId?: string,
 	) {
 		const releaseBarrier = this.acquireFileDeletionReadGuard();
 		try {
@@ -586,7 +762,105 @@ export class ChatService {
 						"The conversation changed. Refresh and try again.",
 					);
 				}
-				if (!canRecall(chat, index)) {
+
+				if (change === "reset") {
+					const updated: ChatConversation = {
+						...chat,
+						previousContextStart: chat.contextStart ?? 0,
+						contextStart: chat.messages.length,
+						windowAnchor: chat.messages.length,
+						pinnedContext: [],
+						excludedContext: [],
+						updatedAt: Math.max(this.now(), chat.updatedAt + 1),
+					};
+					await this.save(updated);
+					return updated;
+				}
+
+				if (change === "restore_reset") {
+					const floor = chat.scrubFloor ?? 0;
+					const restoredStart = Math.max(floor, chat.previousContextStart ?? 0);
+					const { previousContextStart: _prev, ...rest } = chat;
+					const updated: ChatConversation = {
+						...rest,
+						contextStart: restoredStart,
+						windowAnchor: restoredStart,
+						updatedAt: Math.max(this.now(), chat.updatedAt + 1),
+					};
+					await this.save(updated);
+					return updated;
+				}
+
+				if (change === "unpin_document") {
+					if (!documentId) {
+						throw new ChatError(400, "Choose a pinned PDF to remove.");
+					}
+					const remaining = (chat.pinnedDocuments ?? []).filter(
+						(doc) => doc.id !== documentId,
+					);
+					const updated: ChatConversation = {
+						...chat,
+						pinnedDocuments: remaining,
+						updatedAt: Math.max(this.now(), chat.updatedAt + 1),
+					};
+					await this.save(updated);
+					return updated;
+				}
+
+				if (change === "pin_document") {
+					if (!documentId) {
+						throw new ChatError(400, "Choose a reviewed PDF to pin.");
+					}
+					const currentPinned = chat.pinnedDocuments ?? [];
+					const alreadyPinned = currentPinned.some((d) => d.id === documentId);
+					if (!alreadyPinned && currentPinned.length >= MAX_PINNED_DOCUMENTS) {
+						throw new ChatError(
+							409,
+							`Unpin a PDF before pinning another (max ${MAX_PINNED_DOCUMENTS}).`,
+						);
+					}
+					// Find most recent reviewed document excerpts for this file in the chat
+					const sourceDoc = [...chat.messages]
+						.reverse()
+						.flatMap((m) => m.documents ?? [])
+						.find(
+							(doc) =>
+								doc.id === documentId &&
+								doc.pages.some((p) => p.excerpt.trim().length > 0),
+						);
+					if (!sourceDoc) {
+						throw new ChatError(
+							409,
+							"No reviewed excerpts are available for this PDF. Review and send it first.",
+						);
+					}
+					if ((await this.files.retained([sourceDoc])).length === 0) {
+						throw new ChatError(409, "This PDF is no longer available.");
+					}
+					const nextDocs = mergePinnedDocuments(
+						currentPinned,
+						[sourceDoc],
+						this.now(),
+					);
+					if (
+						!nextDocs.some((d) => d.id === documentId) ||
+						measurePinnedDocumentsBytes(nextDocs) > MAX_PINNED_DOCUMENTS_BYTES
+					) {
+						throw new ChatError(
+							409,
+							"Pinned PDF excerpts exceed the 8 KB session pin budget.",
+						);
+					}
+					const updated: ChatConversation = {
+						...chat,
+						pinnedDocuments: nextDocs,
+						updatedAt: Math.max(this.now(), chat.updatedAt + 1),
+					};
+					await this.save(updated);
+					return updated;
+				}
+
+				if (index === undefined || !canRecall(chat, index)) {
 					throw new ChatError(
 						400,
 						"That message is unavailable for future context.",
@@ -677,6 +951,7 @@ export class ChatService {
 		fileIds: string[],
 		forceDelete: boolean,
 	): Promise<void> {
+		const deletedIds = new Set<string>();
 		for (const fileId of new Set(fileIds)) {
 			const file = await this.files.details(fileId).catch((error) => {
 				if (error instanceof ChatError && error.status === 404) {
@@ -695,6 +970,24 @@ export class ChatService {
 				if (error instanceof ChatError && error.status === 404) return;
 				throw error;
 			});
+			deletedIds.add(fileId);
+		}
+		// Auto-clear pinned PDFs if files were deleted on turn end or deleteFilesOnEnd was requested
+		if (deletedIds.size > 0 || forceDelete) {
+			const toClear = forceDelete ? new Set(fileIds) : deletedIds;
+			await this.chatLocks
+				.withLock(chatId, async () => {
+					const chat = await this.get(chatId).catch(() => undefined);
+					if (!chat?.pinnedDocuments?.some((doc) => toClear.has(doc.id)))
+						return;
+					await this.save({
+						...chat,
+						pinnedDocuments: chat.pinnedDocuments.filter(
+							(doc) => !toClear.has(doc.id),
+						),
+					});
+				})
+				.catch(() => undefined);
 		}
 	}
 
@@ -716,6 +1009,7 @@ export function createConfiguredChat(
 	codePorts: () => number[],
 	notifyTurn?: (id: string, failed: boolean) => void,
 	mullvadService?: MullvadSearchService,
+	serviceOptions?: ChatServiceOptions,
 ): ChatService | undefined {
 	const options = resolveConfiguredChatOptions(codePorts, mullvadService);
 	if (!options) return undefined;
@@ -726,5 +1020,13 @@ export function createConfiguredChat(
 		options.reasoningEnabled,
 		options.models,
 		notifyTurn,
+		undefined,
+		{
+			localContextBytes: options.localContextBytes,
+			...(serviceOptions && {
+				isSearchEnabled: serviceOptions.isSearchEnabled,
+				getMaxSearchResults: serviceOptions.getMaxSearchResults,
+			}),
+		},
 	);
 }

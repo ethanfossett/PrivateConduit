@@ -86,6 +86,11 @@ export function extractFileIds(chat: ChatConversation): Set<string> {
 	if (chat.turn?.prompt) {
 		collectMessageFileIds(chat.turn.prompt, fileIds);
 	}
+	if (chat.pinnedDocuments) {
+		for (const doc of chat.pinnedDocuments) {
+			fileIds.add(doc.id);
+		}
+	}
 	return fileIds;
 }
 

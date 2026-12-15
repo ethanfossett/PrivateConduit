@@ -438,4 +438,141 @@ describe("streamNodeCode SSE frame parsing", () => {
 			vi.useRealTimers();
 		}
 	});
+
+	it("sends stream_options.include_usage, parses cached_tokens usage, and falls back when a local server rejects stream_options", async () => {
+		// 1. Hosted stream returns trailing usage chunk with prompt_tokens_details.cached_tokens
+		const fetchHosted = vi.fn(
+			async () =>
+				new Response(
+					[
+						'data: {"choices":[{"delta":{"content":"Cached answer"}}]}',
+						'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}',
+						'data: {"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":40,"total_tokens":1040,"prompt_tokens_details":{"cached_tokens":850}}}',
+						"data: [DONE]",
+					].join("\n\n"),
+					{ headers: { "Content-Type": "text/event-stream" } },
+				),
+		);
+		vi.stubGlobal("fetch", fetchHosted);
+		const onMeta = vi.fn();
+		const reply = await streamNodeCode(
+			"test-token",
+			"synthetic",
+			new AbortController().signal,
+			vi.fn(),
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			[{ role: "user", content: "hi" }],
+			onMeta,
+		);
+		expect(reply).toBe("Cached answer");
+		const sentBody = JSON.parse(
+			String(
+				(fetchHosted.mock.calls[0] as unknown as [string, RequestInit])[1].body,
+			),
+		) as Record<string, unknown>;
+		expect(sentBody["stream_options"]).toEqual({ include_usage: true });
+		expect(sentBody["temperature"]).toBeUndefined();
+		expect(onMeta).toHaveBeenCalledWith({
+			truncated: false,
+			usage: {
+				promptTokens: 1000,
+				completionTokens: 40,
+				cachedTokens: 850,
+				totalTokens: 1040,
+			},
+		});
+
+		// 2. Local server rejecting stream_options with 400 triggers single clean retry without stream_options
+		const fetchLocal = vi
+			.fn()
+			.mockResolvedValueOnce(
+				new Response(
+					JSON.stringify({ error: "unknown field stream_options" }),
+					{
+						status: 400,
+						headers: { "Content-Type": "application/json" },
+					},
+				),
+			)
+			.mockResolvedValueOnce(
+				new Response(
+					'data: {"choices":[{"delta":{"content":"Local OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+					{ headers: { "Content-Type": "text/event-stream" } },
+				),
+			);
+		vi.stubGlobal("fetch", fetchLocal);
+		const localReply = await streamNodeCode(
+			"",
+			"hi",
+			new AbortController().signal,
+			vi.fn(),
+			undefined,
+			"qwen3-local",
+			"http://127.0.0.1:8085/v1/chat/completions",
+			4096,
+			[{ role: "user", content: "hi" }],
+		);
+		expect(localReply).toBe("Local OK");
+		expect(fetchLocal).toHaveBeenCalledTimes(2);
+		const retryBody = JSON.parse(
+			String(
+				(fetchLocal.mock.calls[1] as unknown as [string, RequestInit])[1].body,
+			),
+		) as Record<string, unknown>;
+		expect(retryBody["stream_options"]).toBeUndefined();
+		expect(retryBody["temperature"]).toBe(0.35);
+	});
+
+	it("retains the 50s pre-first-token watchdog for largeRequest > 24 KB even without high reasoning", async () => {
+		vi.useFakeTimers();
+		try {
+			const encoder = new TextEncoder();
+			let push!: (chunk: string) => void;
+			let finish!: () => void;
+			const stream = new ReadableStream<Uint8Array>({
+				start(controller) {
+					push = (chunk) => controller.enqueue(encoder.encode(chunk));
+					finish = () => controller.close();
+				},
+			});
+			vi.stubGlobal(
+				"fetch",
+				vi.fn(
+					async () =>
+						new Response(stream, {
+							headers: { "Content-Type": "text/event-stream" },
+						}),
+				),
+			);
+
+			const largeMessages = [
+				{ role: "user" as const, content: "x".repeat(26_000) },
+			];
+			const promise = streamNodeCode(
+				"",
+				"ignored",
+				new AbortController().signal,
+				vi.fn(),
+				undefined,
+				"qwen3-local",
+				"http://127.0.0.1:8085/v1/chat/completions",
+				4096,
+				largeMessages,
+			);
+
+			// Advance 35 seconds (> 25s standard stall, < 50s largeRequest pre-first-token deadline)
+			await vi.advanceTimersByTimeAsync(35_000);
+			push(
+				'data: {"choices":[{"delta":{"content":"Prefill done"},"finish_reason":"stop"}]}\n\n',
+			);
+			finish();
+
+			await expect(promise).resolves.toBe("Prefill done");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });

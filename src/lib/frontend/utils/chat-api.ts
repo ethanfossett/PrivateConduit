@@ -1,7 +1,9 @@
 import type {
+	ChatAttachment,
 	ChatContextChange,
-	ChatContextEntry,
+	ChatContextPreview,
 	ChatConversation,
+	ChatDocumentApproval,
 	ChatDocumentReview,
 	ChatFileSelection,
 	ChatModel,
@@ -306,7 +308,12 @@ export function createChatApi(options: CreateChatApiOptions = {}) {
 		},
 		updateContext(
 			id: string,
-			body: { index: number; change: ChatContextChange; revision: number },
+			body: {
+				index?: number;
+				change: ChatContextChange;
+				revision: number;
+				documentId?: string;
+			},
 		) {
 			return req<ChatConversation>(
 				`/${encodeURIComponent(id)}/context`,
@@ -316,9 +323,18 @@ export function createChatApi(options: CreateChatApiOptions = {}) {
 		},
 		previewContext(
 			id: string,
-			body: { draft: string; editFrom?: number; voice?: true },
+			body: {
+				draft: string;
+				editFrom?: number;
+				voice?: true;
+				model?: string;
+				stagedBytes?: number;
+				attachments?: ChatAttachment[];
+				searchId?: string;
+				documentApproval?: ChatDocumentApproval;
+			},
 		) {
-			return req<ChatContextEntry[]>(
+			return req<ChatContextPreview>(
 				`/${encodeURIComponent(id)}/context/preview`,
 				"POST",
 				body,
