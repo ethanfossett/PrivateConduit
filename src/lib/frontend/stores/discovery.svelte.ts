@@ -28,6 +28,16 @@ export type WebBridgeKind = "mullvad-mcp" | "none";
 
 export type MullvadHealthStatus = "verified" | "blocked" | "unconfigured";
 
+export type MullvadProvider = "searxng" | "brave" | "unknown";
+
+export type MullvadDiagnosticCode =
+	| "verified"
+	| "unconfigured"
+	| "relay_unreachable"
+	| "auth_mismatch"
+	| "exit_unverified"
+	| "search_backend_failed";
+
 export interface MullvadHealthPosture {
 	configured?: boolean;
 	status: MullvadHealthStatus;
@@ -35,6 +45,8 @@ export interface MullvadHealthPosture {
 	ttlMs?: number;
 	errorCode?: string;
 	error?: string;
+	provider?: MullvadProvider;
+	diagnosticCode?: MullvadDiagnosticCode;
 	exitCountry?: string;
 	exitCity?: string;
 }
@@ -138,6 +150,23 @@ function normalizeMullvadPosture(raw: unknown): MullvadHealthPosture | null {
 	}
 	if (typeof obj["error"] === "string") {
 		posture.error = obj["error"];
+	}
+	if (
+		obj["provider"] === "searxng" ||
+		obj["provider"] === "brave" ||
+		obj["provider"] === "unknown"
+	) {
+		posture.provider = obj["provider"];
+	}
+	if (
+		obj["diagnosticCode"] === "verified" ||
+		obj["diagnosticCode"] === "unconfigured" ||
+		obj["diagnosticCode"] === "relay_unreachable" ||
+		obj["diagnosticCode"] === "auth_mismatch" ||
+		obj["diagnosticCode"] === "exit_unverified" ||
+		obj["diagnosticCode"] === "search_backend_failed"
+	) {
+		posture.diagnosticCode = obj["diagnosticCode"];
 	}
 	if (typeof obj["exitCountry"] === "string") {
 		posture.exitCountry = obj["exitCountry"];

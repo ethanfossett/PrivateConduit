@@ -396,6 +396,84 @@ describe("deploy/code/run-opencode.sh", () => {
 		}
 	});
 
+	it("bind-mounts dedicated 0700 Mullvad MCP socket parent dir at /bridge/mullvad-mcp to eliminate boot deadlock", () => {
+		const dedicatedDir = join(tempRoot, "conduit-mullvad-mcp");
+		const dedicatedSock = join(dedicatedDir, "mullvad-mcp.sock");
+
+		// Works even when neither the socket nor the directory exists yet (boot deadlock fix)
+		const res = runLauncher(["--dry-run"], {
+			HOME: fakeHomeDir,
+			CONDUIT_CODE_WORKSPACE: workspaceDir,
+			CONDUIT_CODE_OPENCODE_BINARY: dummyBinary,
+			CONDUIT_SANDBOX_NO_NET: "1",
+			CONDUIT_MULLVAD_MCP_SOCK: dedicatedSock,
+			CONDUIT_MULLVAD_MCP_PORT: "8755",
+		});
+
+		expect(res.status).toBe(0);
+		expect(res.stderr).toBe("");
+		expect(
+			hasConsecutiveArgs(
+				res.args,
+				"--ro-bind",
+				dedicatedDir,
+				"/bridge/mullvad-mcp",
+			),
+		).toBe(true);
+		expect(
+			res.args.some(
+				(arg) =>
+					arg.includes("TCP4-LISTEN:8755,bind=127.0.0.1,reuseaddr,fork") &&
+					arg.includes("UNIX-CONNECT:/bridge/mullvad-mcp/mullvad-mcp.sock"),
+			),
+		).toBe(true);
+
+		// Rejects sensitive parent paths even when named conduit-mullvad-mcp
+		const sensitiveDedicated = join(
+			fakePrivateConduitDir,
+			"conduit-mullvad-mcp",
+			"mullvad-mcp.sock",
+		);
+		const badSensitive = runLauncher(["--dry-run"], {
+			HOME: fakeHomeDir,
+			CONDUIT_CODE_WORKSPACE: workspaceDir,
+			CONDUIT_CODE_OPENCODE_BINARY: dummyBinary,
+			CONDUIT_SANDBOX_NO_NET: "1",
+			CONDUIT_MULLVAD_MCP_SOCK: sensitiveDedicated,
+		});
+		expect(badSensitive.status).not.toBe(0);
+
+		// Never bind-mounts shared /tmp, $HOME, or /run/user/$UID root when socket does not exist
+		for (const sharedPath of [
+			"/tmp/mullvad-mcp.sock",
+			join(fakeHomeDir, "mullvad-mcp.sock"),
+		]) {
+			const badShared = runLauncher([], {
+				HOME: fakeHomeDir,
+				CONDUIT_CODE_WORKSPACE: workspaceDir,
+				CONDUIT_CODE_OPENCODE_BINARY: dummyBinary,
+				CONDUIT_SANDBOX_NO_NET: "1",
+				CONDUIT_MULLVAD_MCP_SOCK: sharedPath,
+			});
+			expect(badShared.status, sharedPath).not.toBe(0);
+			expect(badShared.stderr).toContain("refuses to bind-mount");
+		}
+
+		// Rejects a dedicated socket dir with overly permissive mode (!= 0700) in live mode
+		const looseDir = join(tempRoot, "loose-mullvad-mcp");
+		mkdirSync(looseDir, { recursive: true, mode: 0o755 });
+		chmodSync(looseDir, 0o755);
+		const badMode = runLauncher([], {
+			HOME: fakeHomeDir,
+			CONDUIT_CODE_WORKSPACE: workspaceDir,
+			CONDUIT_CODE_OPENCODE_BINARY: dummyBinary,
+			CONDUIT_SANDBOX_NO_NET: "1",
+			CONDUIT_MULLVAD_MCP_SOCK: join(looseDir, "mullvad-mcp.sock"),
+		});
+		expect(badMode.status).not.toBe(0);
+		expect(badMode.stderr).toContain("mode 0700");
+	});
+
 	it("mounts read-only OPENCODE_CONFIG when CONDUIT_SANDBOX_MULLVAD_ONLY=1 even with NO_NET=0", () => {
 		const res = runLauncher(["--dry-run"], {
 			HOME: fakeHomeDir,

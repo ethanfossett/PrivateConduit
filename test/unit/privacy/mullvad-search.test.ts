@@ -403,4 +403,220 @@ describe("MullvadSearchService", () => {
 			JSON.stringify({ url: "https://example.org/1", max_chars: 5000 }),
 		);
 	});
+
+	it("classifies all diagnostic codes (verified, relay_unreachable, auth_mismatch, exit_unverified, search_backend_failed) and provider", async () => {
+		vi.stubEnv("CONDUIT_MULLVAD_SEARCH_URL", VALID_URL);
+		vi.stubEnv("CONDUIT_MULLVAD_SEARCH_TOKEN", VALID_TOKEN);
+
+		const fetchMock = vi.fn<typeof fetch>();
+		vi.stubGlobal("fetch", fetchMock);
+
+		const svc = createConfiguredMullvadSearch();
+		if (!svc) throw new Error("expected configured service");
+
+		// 1. Verified with provider searxng
+		fetchMock.mockResolvedValueOnce(
+			jsonResponse({ mullvad: true, provider: "searxng" }, true, 200),
+		);
+		expect(await svc.getHealthStatus({ force: true })).toMatchObject({
+			configured: true,
+			status: "verified",
+			provider: "searxng",
+			diagnosticCode: "verified",
+		});
+
+		// 2. Network/ECONNREFUSED -> relay_unreachable
+		fetchMock.mockRejectedValueOnce(new Error("connect ECONNREFUSED"));
+		expect(await svc.getHealthStatus({ force: true })).toMatchObject({
+			configured: true,
+			status: "blocked",
+			diagnosticCode: "relay_unreachable",
+			errorCode: "relay_unreachable",
+		});
+
+		// 3. HTTP 401 -> auth_mismatch
+		fetchMock.mockResolvedValueOnce(jsonResponse({}, false, 401));
+		expect(await svc.getHealthStatus({ force: true })).toMatchObject({
+			configured: true,
+			status: "blocked",
+			diagnosticCode: "auth_mismatch",
+			errorCode: "auth_mismatch",
+		});
+
+		// 4. HTTP 503 stage=exit_check -> exit_unverified
+		fetchMock.mockResolvedValueOnce(
+			jsonResponse(
+				{
+					code: "exit_unverified",
+					stage: "exit_check",
+					provider: "searxng",
+				},
+				false,
+				503,
+			),
+		);
+		expect(await svc.getHealthStatus({ force: true })).toMatchObject({
+			configured: true,
+			status: "blocked",
+			provider: "searxng",
+			diagnosticCode: "exit_unverified",
+			errorCode: "exit_unverified",
+		});
+
+		// 5. HTTP 503 stage=searxng_search -> search_backend_failed
+		fetchMock.mockResolvedValueOnce(
+			jsonResponse(
+				{
+					code: "proxy_connect_error",
+					stage: "searxng_search",
+					provider: "searxng",
+				},
+				false,
+				503,
+			),
+		);
+		expect(
+			await svc.getHealthStatus({ force: true, checkBackend: true }),
+		).toMatchObject({
+			configured: true,
+			status: "blocked",
+			provider: "searxng",
+			diagnosticCode: "search_backend_failed",
+			errorCode: "search_backend_failed",
+		});
+
+		// 6. HTTP 503 stage=brave_search -> search_backend_failed
+		fetchMock.mockResolvedValueOnce(
+			jsonResponse(
+				{
+					code: "auth_failed",
+					stage: "brave_search",
+					provider: "brave",
+				},
+				false,
+				503,
+			),
+		);
+		expect(
+			await svc.getHealthStatus({ force: true, checkBackend: true }),
+		).toMatchObject({
+			configured: true,
+			status: "blocked",
+			provider: "brave",
+			diagnosticCode: "search_backend_failed",
+			errorCode: "search_backend_failed",
+		});
+	});
+
+	it("enforces verifyNow() 5s cooldown, 10/min sliding window, and single-flight coalescing", async () => {
+		let fakeNow = 1_000_000;
+		let resolveInFlight!: (res: { verified: boolean }) => void;
+		const verifyStatus = vi.fn(
+			() =>
+				new Promise<{ verified: boolean }>((resolve) => {
+					resolveInFlight = resolve;
+				}),
+		);
+		const svc = new MullvadSearchService({
+			backend: {
+				lookup: async () => [],
+				readPage: async () => "ok",
+				verifyStatus,
+			},
+			now: () => fakeNow,
+		});
+
+		// Single-flight coalescing: two concurrent verifyNow() calls share one probe
+		const p1 = svc.verifyNow();
+		const p2 = svc.verifyNow();
+		expect(verifyStatus).toHaveBeenCalledTimes(1);
+		resolveInFlight({ verified: true });
+		const [r1, r2] = await Promise.all([p1, p2]);
+		expect(r1.ok).toBe(true);
+		expect(r2.ok).toBe(true);
+
+		// Within 5s cooldown -> throttled with retryAfterSec
+		fakeNow += 2_000;
+		const throttled = await svc.verifyNow();
+		expect(throttled.ok).toBe(false);
+		if (!throttled.ok) {
+			expect(throttled.throttled).toBe(true);
+			expect(throttled.retryAfterSec).toBe(3);
+		}
+		expect(verifyStatus).toHaveBeenCalledTimes(1);
+
+		// Advance past 5s cooldown and exhaust 10/min sliding window (9 more probes = 10 total)
+		verifyStatus.mockResolvedValue({ verified: true });
+		for (let i = 0; i < 9; i++) {
+			fakeNow += 5_100;
+			const res = await svc.verifyNow();
+			expect(res.ok).toBe(true);
+		}
+		expect(verifyStatus).toHaveBeenCalledTimes(10);
+
+		// 11th probe within 60s window (even after >5s cooldown) -> throttled by 10/min cap
+		fakeNow += 5_100;
+		const windowThrottled = await svc.verifyNow();
+		expect(windowThrottled.ok).toBe(false);
+		if (!windowThrottled.ok) {
+			expect(windowThrottled.throttled).toBe(true);
+			expect(windowThrottled.retryAfterSec).toBeGreaterThanOrEqual(1);
+		}
+
+		// Advance past 60s from first timestamp -> allowed again
+		fakeNow += 15_000;
+		const recovered = await svc.verifyNow();
+		expect(recovered.ok).toBe(true);
+		expect(verifyStatus).toHaveBeenCalledTimes(11);
+	});
+
+	it("applies runtime maxResults, codeMaxChars clamping, and surface enable gates", async () => {
+		let chatEnabled = true;
+		let codeEnabled = false;
+		let maxResults = 2;
+		let codeMaxChars = 9999; // clamps to 6000
+
+		const lookup = vi.fn(async () => [
+			{ url: "https://example.org/1", title: "1", snippet: "s1" },
+			{ url: "https://example.org/2", title: "2", snippet: "s2" },
+			{ url: "https://example.org/3", title: "3", snippet: "s3" },
+		]);
+		const readPage = vi.fn(async (_url: string, max?: number) =>
+			"X".repeat(max ?? 2400),
+		);
+
+		const svc = new MullvadSearchService({
+			backend: { lookup, readPage },
+			getDefaultMaxResults: () => maxResults,
+			getDefaultCodeMaxChars: () => codeMaxChars,
+			isSurfaceEnabled: (surface) =>
+				surface === "chat" ? chatEnabled : codeEnabled,
+		});
+
+		// Code disabled -> 403 MULLVAD_SURFACE_DISABLED
+		await expect(svc.search("code:app:s1", "hello")).rejects.toMatchObject({
+			status: 403,
+			code: "MULLVAD_SURFACE_DISABLED",
+		});
+
+		// Chat enabled -> respects runtime maxResults=2 and codeMaxChars clamped to 6000
+		const res = await svc.search("chat:c1", "hello");
+		expect(res.sources).toHaveLength(2);
+
+		const readRes = await svc.readSource("chat:c1", res.id, 0);
+		expect(readRes?.sources[0]?.excerpt).toHaveLength(6000);
+		expect(readPage).toHaveBeenCalledWith("https://example.org/1", 6000);
+
+		// Flip chatEnabled off -> blocks readSource fail-closed
+		chatEnabled = false;
+		await expect(svc.readSource("chat:c1", res.id, 0)).rejects.toMatchObject({
+			status: 403,
+			code: "MULLVAD_SURFACE_DISABLED",
+		});
+		codeEnabled = true;
+		maxResults = 99; // clamps to 5
+		codeMaxChars = 500; // clamps to 2400
+		const codeRes = await svc.search("code:app:s1", "hello");
+		expect(codeRes.sources).toHaveLength(3);
+	});
 });

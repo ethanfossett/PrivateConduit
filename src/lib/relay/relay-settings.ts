@@ -15,6 +15,93 @@ import type { ModelOverride } from "../session/session-overrides.js";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
+export const MULLVAD_CODE_MAX_CHARS_MIN = 2400;
+export const MULLVAD_CODE_MAX_CHARS_MAX = 6000;
+export const MULLVAD_MAX_RESULTS_MIN = 1;
+export const MULLVAD_MAX_RESULTS_MAX = 5;
+
+export interface MullvadRuntimeSettings {
+	interactiveChatEnabled: boolean;
+	interactiveCodeEnabled: boolean;
+	agentMcpEnabled: boolean;
+	codeMaxChars: number;
+	maxResults: number;
+}
+
+export const DEFAULT_MULLVAD_RUNTIME_SETTINGS: Readonly<MullvadRuntimeSettings> =
+	Object.freeze({
+		interactiveChatEnabled: true,
+		interactiveCodeEnabled: true,
+		agentMcpEnabled: true,
+		codeMaxChars: MULLVAD_CODE_MAX_CHARS_MIN,
+		maxResults: MULLVAD_MAX_RESULTS_MAX,
+	});
+
+function clampInt(
+	raw: unknown,
+	min: number,
+	max: number,
+	fallback: number,
+): number {
+	if (typeof raw !== "number" || !Number.isFinite(raw)) return fallback;
+	return Math.max(min, Math.min(max, Math.trunc(raw)));
+}
+
+/**
+ * Validate and clamp Mullvad runtime settings strictly against safe bounds.
+ */
+export function normalizeMullvadSettings(
+	input: Partial<Record<keyof MullvadRuntimeSettings, unknown>> | undefined,
+	base: MullvadRuntimeSettings = DEFAULT_MULLVAD_RUNTIME_SETTINGS,
+): MullvadRuntimeSettings {
+	if (!input || typeof input !== "object") {
+		return {
+			interactiveChatEnabled: Boolean(base.interactiveChatEnabled),
+			interactiveCodeEnabled: Boolean(base.interactiveCodeEnabled),
+			agentMcpEnabled: Boolean(base.agentMcpEnabled),
+			codeMaxChars: clampInt(
+				base.codeMaxChars,
+				MULLVAD_CODE_MAX_CHARS_MIN,
+				MULLVAD_CODE_MAX_CHARS_MAX,
+				DEFAULT_MULLVAD_RUNTIME_SETTINGS.codeMaxChars,
+			),
+			maxResults: clampInt(
+				base.maxResults,
+				MULLVAD_MAX_RESULTS_MIN,
+				MULLVAD_MAX_RESULTS_MAX,
+				DEFAULT_MULLVAD_RUNTIME_SETTINGS.maxResults,
+			),
+		};
+	}
+
+	return {
+		interactiveChatEnabled:
+			typeof input.interactiveChatEnabled === "boolean"
+				? input.interactiveChatEnabled
+				: base.interactiveChatEnabled,
+		interactiveCodeEnabled:
+			typeof input.interactiveCodeEnabled === "boolean"
+				? input.interactiveCodeEnabled
+				: base.interactiveCodeEnabled,
+		agentMcpEnabled:
+			typeof input.agentMcpEnabled === "boolean"
+				? input.agentMcpEnabled
+				: base.agentMcpEnabled,
+		codeMaxChars: clampInt(
+			input.codeMaxChars,
+			MULLVAD_CODE_MAX_CHARS_MIN,
+			MULLVAD_CODE_MAX_CHARS_MAX,
+			base.codeMaxChars,
+		),
+		maxResults: clampInt(
+			input.maxResults,
+			MULLVAD_MAX_RESULTS_MIN,
+			MULLVAD_MAX_RESULTS_MAX,
+			base.maxResults,
+		),
+	};
+}
+
 export interface RelaySettings {
 	defaultModel?: string;
 	defaultVariants?: Record<string, string>;
@@ -28,6 +115,8 @@ export interface RelaySettings {
 	sessionSystemPrompts?: Record<string, string>;
 	/** Per-session Read-Only / Plan safety mode, persisted across restarts. */
 	sessionReadOnly?: Record<string, boolean>;
+	/** Persisted runtime Mullvad privacy & research controls. */
+	mullvad?: Partial<MullvadRuntimeSettings>;
 }
 
 // ─── Constants ──────────────────────────────────────────────────────────────
@@ -55,7 +144,19 @@ export function loadRelaySettings(configDir?: string): RelaySettings {
 	try {
 		const dir = resolveDir(configDir);
 		const raw = readFileSync(join(dir, SETTINGS_FILE), "utf-8");
-		return JSON.parse(stripComments(raw)) as RelaySettings;
+		const parsed = JSON.parse(stripComments(raw)) as RelaySettings;
+		if (parsed && typeof parsed === "object" && parsed.mullvad !== undefined) {
+			if (
+				parsed.mullvad &&
+				typeof parsed.mullvad === "object" &&
+				!Array.isArray(parsed.mullvad)
+			) {
+				parsed.mullvad = normalizeMullvadSettings(parsed.mullvad);
+			} else {
+				delete parsed.mullvad;
+			}
+		}
+		return parsed;
 	} catch {
 		return {};
 	}
@@ -122,6 +223,14 @@ export function saveRelaySettings(
 			...existing.sessionReadOnly,
 			...settings.sessionReadOnly,
 		};
+	}
+
+	if (settings.mullvad) {
+		const existingMullvad = normalizeMullvadSettings(existing.mullvad);
+		merged.mullvad = normalizeMullvadSettings(
+			settings.mullvad,
+			existingMullvad,
+		);
 	}
 
 	const tmpPath = join(dir, `.${SETTINGS_FILE}.tmp`);

@@ -6,6 +6,7 @@ import { inspect } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	createMullvadMcpServer,
+	MULLVAD_MCP_DISABLED_ERROR,
 	MULLVAD_UNVERIFIED_ERROR,
 	type MullvadMcpBackend,
 	type MullvadMcpServer,
@@ -623,5 +624,120 @@ describe("MullvadMcpServer", () => {
 		expect(fetchRes.content[0]?.text).toBe(MULLVAD_UNVERIFIED_ERROR);
 		expect(fetchRes.content[0]?.text).not.toContain("10.64.0.1");
 		expect(onBackendError).toHaveBeenCalledTimes(2);
+	});
+
+	it("fails closed immediately when disabled via isEnabled/setEnabled and honors runtime maxResults & maxFetchChars hooks", async () => {
+		let maxResults = 2;
+		let maxFetchChars = 3200;
+		const backend: MullvadMcpBackend = {
+			searchDirect: vi.fn().mockResolvedValue([
+				{ url: "https://example.org/1", title: "1", snippet: "s1" },
+				{ url: "https://example.org/2", title: "2", snippet: "s2" },
+				{ url: "https://example.org/3", title: "3", snippet: "s3" },
+			]),
+			readDirect: vi.fn().mockResolvedValue("A".repeat(5000)),
+		};
+
+		const server = createMullvadMcpServer({
+			backend,
+			port: 0,
+			isEnabled: () => false,
+			getMaxResults: () => maxResults,
+			getMaxFetchChars: () => maxFetchChars,
+		});
+		activeServers.push(server);
+		const { url } = await server.start();
+
+		// Disabled initially: tools/list returns [], tools/call fails closed with MULLVAD_MCP_DISABLED
+		const listDisabled = await postRpc(url as string, server.token, {
+			jsonrpc: "2.0",
+			id: 1,
+			method: "tools/list",
+		});
+		expect(
+			(listDisabled.json?.["result"] as { tools: unknown[] }).tools,
+		).toEqual([]);
+
+		const callDisabled = await postRpc(url as string, server.token, {
+			jsonrpc: "2.0",
+			id: 2,
+			method: "tools/call",
+			params: {
+				name: "private_web_search",
+				arguments: { query: "svelte" },
+			},
+		});
+		const disabledRes = callDisabled.json?.["result"] as {
+			isError?: boolean;
+			content: Array<{ text: string }>;
+		};
+		expect(disabledRes.isError).toBe(true);
+		expect(disabledRes.content[0]?.text).toBe(MULLVAD_MCP_DISABLED_ERROR);
+		expect(backend.searchDirect).not.toHaveBeenCalled();
+
+		// Live toggle ON via setEnabled(true): tools/list exposes both tools, runtime limits apply
+		server.setEnabled(true);
+		const listEnabled = await postRpc(url as string, server.token, {
+			jsonrpc: "2.0",
+			id: 3,
+			method: "tools/list",
+		});
+		expect(
+			(listEnabled.json?.["result"] as { tools: unknown[] }).tools,
+		).toHaveLength(2);
+
+		// Requesting maxResults=5 is capped by runtime getMaxResults()=2
+		const searchOk = await postRpc(url as string, server.token, {
+			jsonrpc: "2.0",
+			id: 4,
+			method: "tools/call",
+			params: {
+				name: "private_web_search",
+				arguments: { query: "svelte", maxResults: 5 },
+			},
+		});
+		expect(searchOk.status).toBe(200);
+		expect(backend.searchDirect).toHaveBeenCalledWith("svelte", {
+			maxResults: 2,
+		});
+
+		// Fetch respects runtime getMaxFetchChars()=3200
+		const fetchOk = await postRpc(url as string, server.token, {
+			jsonrpc: "2.0",
+			id: 5,
+			method: "tools/call",
+			params: {
+				name: "private_web_fetch",
+				arguments: { url: "https://docs.svelte.dev/" },
+			},
+		});
+		expect(fetchOk.status).toBe(200);
+		expect(backend.readDirect).toHaveBeenCalledWith(
+			"https://docs.svelte.dev/",
+			{
+				maxChars: 3200,
+			},
+		);
+
+		// Toggle back OFF live -> immediately fails closed again
+		server.setEnabled(false);
+		maxResults = 5;
+		maxFetchChars = 6000;
+		const callDisabledAgain = await postRpc(url as string, server.token, {
+			jsonrpc: "2.0",
+			id: 6,
+			method: "tools/call",
+			params: {
+				name: "private_web_fetch",
+				arguments: { url: "https://docs.svelte.dev/" },
+			},
+		});
+		const disabledAgain = callDisabledAgain.json?.["result"] as {
+			isError?: boolean;
+			content: Array<{ text: string }>;
+		};
+		expect(disabledAgain.isError).toBe(true);
+		expect(disabledAgain.content[0]?.text).toBe(MULLVAD_MCP_DISABLED_ERROR);
+		expect(backend.readDirect).toHaveBeenCalledTimes(1);
 	});
 });

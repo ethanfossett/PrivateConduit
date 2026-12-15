@@ -20,7 +20,9 @@ set -euo pipefail
 #       * Optional CONDUIT_SANDBOX_LLM_TARGET bridges a single LLM upstream
 #         (127.0.0.1:<port> or <hostname>:443) via /bridge/llm.sock.
 #       * Optional CONDUIT_MULLVAD_MCP_SOCK bind-mounts the host Private Conduit
-#         Mullvad MCP UDS read-only at /bridge/mullvad-mcp.sock and exposes it
+#         Mullvad MCP UDS read-only at /bridge/mullvad-mcp.sock (or its
+#         dedicated 0700 parent directory at /bridge/mullvad-mcp/ so OpenCode
+#         can start before the daemon without a boot deadlock) and exposes it
 #         inside the netns on 127.0.0.1:${CONDUIT_MULLVAD_MCP_PORT:-8755}.
 #       * Read-only OPENCODE_CONFIG=/code-opencode.json denies native
 #         webfetch/websearch and sets private_mullvad__* to "ask" with zero
@@ -134,6 +136,54 @@ is_blocked_workspace() {
   return 1
 }
 
+is_blocked_mcp_sock_dir() {
+  local candidate="$1"
+  if [[ -z "$candidate" ]]; then
+    return 0
+  fi
+  if is_blocked_ro_bind "$candidate"; then
+    return 0
+  fi
+  case "$candidate" in
+    /tmp|/var/tmp|/run|/var/run|/run/user|/var/run/user)
+      return 0
+      ;;
+  esac
+  if [[ "$candidate" =~ ^(/var)?/run/user/[0-9]+$ ]]; then
+    return 0
+  fi
+  if [[ -n "${workspace:-}" && "$candidate" == "$workspace" ]]; then
+    return 0
+  fi
+  return 1
+}
+
+is_dedicated_mcp_sock_dir_name() {
+  local base
+  base="$(basename -- "$1")"
+  [[ "$base" == "conduit-mullvad-mcp" || "$base" == "mullvad-mcp" || "$base" =~ ^conduit-mullvad-mcp[-._A-Za-z0-9]+$ || "$base" =~ ^[A-Za-z0-9._-]+-mullvad-mcp$ ]]
+}
+
+dir_has_only_sockets() {
+  local dir="$1"
+  local entry
+  local had_nullglob=0
+  local had_dotglob=0
+  shopt -q nullglob && had_nullglob=1
+  shopt -q dotglob && had_dotglob=1
+  shopt -s nullglob dotglob
+  local ok=0
+  for entry in "$dir"/*; do
+    if [[ ! -S "$entry" ]]; then
+      ok=1
+      break
+    fi
+  done
+  ((had_nullglob)) || shopt -u nullglob
+  ((had_dotglob)) || shopt -u dotglob
+  return "$ok"
+}
+
 is_blocked_ro_bind() {
   local candidate="$1"
 
@@ -171,6 +221,54 @@ is_blocked_ro_bind() {
   fi
 
   return 1
+}
+
+is_blocked_mcp_sock_dir() {
+  local candidate="$1"
+  if [[ -z "$candidate" ]]; then
+    return 0
+  fi
+  if is_blocked_ro_bind "$candidate"; then
+    return 0
+  fi
+  case "$candidate" in
+    /tmp|/var/tmp|/run|/var/run|/run/user|/var/run/user)
+      return 0
+      ;;
+  esac
+  if [[ "$candidate" =~ ^(/var)?/run/user/[0-9]+$ ]]; then
+    return 0
+  fi
+  if [[ -n "${workspace:-}" && "$candidate" == "$workspace" ]]; then
+    return 0
+  fi
+  return 1
+}
+
+is_dedicated_mcp_sock_dir_name() {
+  local base
+  base="$(basename -- "$1")"
+  [[ "$base" == "conduit-mullvad-mcp" || "$base" == "mullvad-mcp" || "$base" =~ ^conduit-mullvad-mcp[-._A-Za-z0-9]+$ || "$base" =~ ^[A-Za-z0-9._-]+-mullvad-mcp$ ]]
+}
+
+dir_has_only_sockets() {
+  local dir="$1"
+  local entry
+  local had_nullglob=0
+  local had_dotglob=0
+  shopt -q nullglob && had_nullglob=1
+  shopt -q dotglob && had_dotglob=1
+  shopt -s nullglob dotglob
+  local ok=0
+  for entry in "$dir"/*; do
+    if [[ ! -S "$entry" ]]; then
+      ok=1
+      break
+    fi
+  done
+  ((had_nullglob)) || shopt -u nullglob
+  ((had_dotglob)) || shopt -u dotglob
+  return "$ok"
 }
 
 # 1. Validate workspace selection
@@ -329,7 +427,10 @@ fi
 
 # 5b. Validate optional Mullvad MCP UDS bridge (only active under --unshare-net)
 has_mullvad_mcp=0
+mullvad_mcp_mount_mode="file"
 mullvad_mcp_sock=""
+mullvad_mcp_sock_dir=""
+mullvad_mcp_connect_path="/bridge/mullvad-mcp.sock"
 mullvad_mcp_port="${CONDUIT_MULLVAD_MCP_PORT:-8755}"
 
 if ((no_net)) && [[ -n "${CONDUIT_MULLVAD_MCP_SOCK:-}" ]]; then
@@ -357,18 +458,84 @@ if ((no_net)) && [[ -n "${CONDUIT_MULLVAD_MCP_SOCK:-}" ]]; then
     exit 1
   fi
 
-  if [[ "$dry_run" == "1" ]]; then
-    mullvad_mcp_sock="$norm_mcp_sock"
-  else
-    if [[ ! -S "$raw_mcp_sock" ]]; then
-      echo "Error: CONDUIT_MULLVAD_MCP_SOCK must be an existing Unix socket: $raw_mcp_sock" >&2
+  mcp_sock_parent="$(dirname -- "$norm_mcp_sock")"
+  mcp_sock_base="$(basename -- "$norm_mcp_sock")"
+  if [[ -z "$mcp_sock_base" || "$mcp_sock_base" == "." || "$mcp_sock_base" == ".." || ! "$mcp_sock_base" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "Error: CONDUIT_MULLVAD_MCP_SOCK has an invalid socket filename: $raw_mcp_sock" >&2
+    exit 1
+  fi
+
+  if is_dedicated_mcp_sock_dir_name "$mcp_sock_parent"; then
+    if is_blocked_mcp_sock_dir "$mcp_sock_parent"; then
+      echo "Error: CONDUIT_MULLVAD_MCP_SOCK rejects blocked socket directory: $mcp_sock_parent" >&2
       exit 1
     fi
+    mullvad_mcp_mount_mode="dir"
+    mullvad_mcp_connect_path="/bridge/mullvad-mcp/${mcp_sock_base}"
+    if [[ "$dry_run" == "1" ]]; then
+      mullvad_mcp_sock_dir="$mcp_sock_parent"
+    else
+      if [[ -L "$mcp_sock_parent" ]]; then
+        echo "Error: CONDUIT_MULLVAD_MCP_SOCK parent directory must not be a symlink: $mcp_sock_parent" >&2
+        exit 1
+      fi
+      if [[ ! -e "$mcp_sock_parent" ]]; then
+        mkdir -p -m 0700 -- "$mcp_sock_parent"
+        chmod 700 -- "$mcp_sock_parent"
+      fi
+      if [[ ! -d "$mcp_sock_parent" ]]; then
+        echo "Error: CONDUIT_MULLVAD_MCP_SOCK parent is not a directory: $mcp_sock_parent" >&2
+        exit 1
+      fi
+      real_mcp_sock_dir="$(realpath -- "$mcp_sock_parent")"
+      if is_blocked_mcp_sock_dir "$real_mcp_sock_dir"; then
+        echo "Error: CONDUIT_MULLVAD_MCP_SOCK rejects blocked socket directory: $real_mcp_sock_dir" >&2
+        exit 1
+      fi
+      if [[ ! -O "$real_mcp_sock_dir" ]]; then
+        echo "Error: CONDUIT_MULLVAD_MCP_SOCK parent directory must be owned by current user: $real_mcp_sock_dir" >&2
+        exit 1
+      fi
+      sock_dir_mode="$(stat -c '%a' -- "$real_mcp_sock_dir")"
+      if [[ "$sock_dir_mode" != "700" ]]; then
+        echo "Error: CONDUIT_MULLVAD_MCP_SOCK parent directory must have mode 0700 (got $sock_dir_mode): $real_mcp_sock_dir" >&2
+        exit 1
+      fi
+      mullvad_mcp_sock_dir="$real_mcp_sock_dir"
+    fi
+  elif [[ "$dry_run" == "1" ]]; then
+    mullvad_mcp_sock="$norm_mcp_sock"
+  elif [[ -S "$raw_mcp_sock" ]]; then
     mullvad_mcp_sock="$(realpath -- "$raw_mcp_sock")"
     if is_blocked_ro_bind "$mullvad_mcp_sock"; then
       echo "Error: CONDUIT_MULLVAD_MCP_SOCK rejects sensitive path: $mullvad_mcp_sock" >&2
       exit 1
     fi
+  elif [[ -d "$mcp_sock_parent" && ! -L "$mcp_sock_parent" ]]; then
+    real_mcp_sock_dir="$(realpath -- "$mcp_sock_parent")"
+    if is_blocked_mcp_sock_dir "$real_mcp_sock_dir"; then
+      echo "Error: CONDUIT_MULLVAD_MCP_SOCK refuses to bind-mount shared or sensitive parent directory: $real_mcp_sock_dir (use a dedicated 0700 directory such as /run/user/\$UID/conduit-mullvad-mcp/)" >&2
+      exit 1
+    fi
+    if [[ ! -O "$real_mcp_sock_dir" ]]; then
+      echo "Error: CONDUIT_MULLVAD_MCP_SOCK parent directory must be owned by current user: $real_mcp_sock_dir" >&2
+      exit 1
+    fi
+    sock_dir_mode="$(stat -c '%a' -- "$real_mcp_sock_dir")"
+    if [[ "$sock_dir_mode" != "700" ]]; then
+      echo "Error: CONDUIT_MULLVAD_MCP_SOCK parent directory must have mode 0700 (got $sock_dir_mode): $real_mcp_sock_dir" >&2
+      exit 1
+    fi
+    if ! dir_has_only_sockets "$real_mcp_sock_dir"; then
+      echo "Error: CONDUIT_MULLVAD_MCP_SOCK parent directory must contain only sockets when socket does not yet exist: $real_mcp_sock_dir" >&2
+      exit 1
+    fi
+    mullvad_mcp_mount_mode="dir"
+    mullvad_mcp_sock_dir="$real_mcp_sock_dir"
+    mullvad_mcp_connect_path="/bridge/mullvad-mcp/${mcp_sock_base}"
+  else
+    echo "Error: CONDUIT_MULLVAD_MCP_SOCK must be an existing Unix socket or inside a dedicated 0700 socket directory (e.g. /run/user/\$UID/conduit-mullvad-mcp/mullvad-mcp.sock): $raw_mcp_sock" >&2
+    exit 1
   fi
   has_mullvad_mcp=1
 fi
@@ -559,7 +726,11 @@ if ((no_net)); then
   )
 
   if ((has_mullvad_mcp)); then
-    bwrap_args+=(--ro-bind "$mullvad_mcp_sock" /bridge/mullvad-mcp.sock)
+    if [[ "$mullvad_mcp_mount_mode" == "dir" ]]; then
+      bwrap_args+=(--ro-bind "$mullvad_mcp_sock_dir" /bridge/mullvad-mcp)
+    else
+      bwrap_args+=(--ro-bind "$mullvad_mcp_sock" /bridge/mullvad-mcp.sock)
+    fi
   fi
 fi
 
@@ -599,7 +770,7 @@ if ((no_net)); then
     inner_cmd+="socat \"TCP4-LISTEN:${llm_local_port},bind=${llm_local_bind},reuseaddr,fork\" \"UNIX-CONNECT:/bridge/llm.sock\" & "
   fi
   if ((has_mullvad_mcp)); then
-    inner_cmd+="socat \"TCP4-LISTEN:${mullvad_mcp_port},bind=127.0.0.1,reuseaddr,fork\" \"UNIX-CONNECT:/bridge/mullvad-mcp.sock\" & "
+    inner_cmd+="socat \"TCP4-LISTEN:${mullvad_mcp_port},bind=127.0.0.1,reuseaddr,fork\" \"UNIX-CONNECT:${mullvad_mcp_connect_path}\" & "
   fi
   inner_cmd+='exec /usr/local/bin/opencode serve --hostname 127.0.0.1 --port "$1" </dev/null'
 

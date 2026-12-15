@@ -2,6 +2,7 @@
 <!-- Modal settings panel shell with tabbed navigation across domain tabs. -->
 
 <script lang="ts">
+	import type { Component } from "svelte";
 	import {
 		featureFlags,
 		toggleFeature,
@@ -17,7 +18,7 @@
 	import SettingsNotificationsTab from "./settings/SettingsNotificationsTab.svelte";
 	import SettingsServerTab from "./settings/SettingsServerTab.svelte";
 
-	type SettingsTabId = "notifications" | "appearance" | "advanced";
+	type SettingsTabId = "notifications" | "appearance" | "privacy" | "advanced";
 
 	let {
 		visible = false,
@@ -27,6 +28,7 @@
 
 	function normalizeTab(tab: string | undefined): SettingsTabId {
 		if (tab === "appearance") return "appearance";
+		if (tab === "privacy" || tab === "mullvad") return "privacy";
 		if (tab === "advanced" || tab === "server" || tab === "mcp" || tab === "debug") {
 			return "advanced";
 		}
@@ -36,10 +38,15 @@
 	let activeTab = $state<SettingsTabId>("notifications");
 	let dialogEl: HTMLDialogElement | undefined = $state();
 	let previouslyFocused: HTMLElement | null = null;
+	let MullvadControlCenterComp = $state.raw<Component<{
+		surface?: "chat" | "code" | "settings";
+		compact?: boolean;
+	}> | null>(null);
 
 	const TABS = [
 		{ id: "notifications", label: "Alerts" },
 		{ id: "appearance", label: "Theme" },
+		{ id: "privacy", label: "Privacy" },
 		{ id: "advanced", label: "Advanced" },
 	] as const;
 
@@ -75,12 +82,16 @@
 		}
 	});
 
-	// Lazily load server & MCP status only when the Advanced tab is viewed.
+	// Lazily load server & MCP status on Advanced tab, and MullvadControlCenter on Privacy tab.
 	$effect(() => {
 		if (!visible) return;
 		if (activeTab === "advanced") {
 			requestServerInfo(wsSend);
 			requestMcp(wsSend);
+		} else if (activeTab === "privacy" && !MullvadControlCenterComp) {
+			void import("../privacy/MullvadControlCenter.svelte").then((m) => {
+				MullvadControlCenterComp = m.default;
+			});
 		}
 	});
 
@@ -165,6 +176,14 @@
 					<SettingsNotificationsTab />
 				{:else if activeTab === "appearance"}
 					<SettingsAppearanceTab />
+				{:else if activeTab === "privacy"}
+					{#if MullvadControlCenterComp}
+						<MullvadControlCenterComp surface="settings" />
+					{:else}
+						<div class="py-6 text-center text-xs text-text-muted font-brand">
+							Loading Mullvad privacy controls…
+						</div>
+					{/if}
 				{:else if activeTab === "advanced"}
 					<div class="space-y-6">
 						<section class="space-y-2">

@@ -23,6 +23,7 @@ import { loadRelaySettings } from "../relay/relay-settings.js";
 import type { ProjectRelay } from "../relay/relay-stack.js";
 import { RequestRouter, type RouterProject } from "../server/http-router.js";
 import type { PushNotificationManager } from "../server/push.js";
+import type { MullvadControlAdapter } from "../server/routes/research.js";
 import type { OpenCodeInstance, StoredProject } from "../types.js";
 import type { AsyncTracker } from "./async-tracker.js";
 import type { DaemonStatus } from "./daemon.js";
@@ -286,6 +287,7 @@ export interface CreateRouterDeps {
 		instanceId?: string,
 	) => Promise<StoredProject>;
 	removeProject: (slug: string) => Promise<void>;
+	mullvadControl?: MullvadControlAdapter | undefined;
 }
 
 /** Construct the HTTP RequestRouter with `/health` vs `/api/status` separation. */
@@ -294,6 +296,7 @@ export function createDaemonRequestRouter(
 ): RequestRouter {
 	const router = new RequestRouter({
 		...(deps.chat && { chat: deps.chat }),
+		...(deps.mullvadControl && { mullvadControl: deps.mullvadControl }),
 		auth: deps.auth,
 		staticDir: deps.staticDir,
 		getProjects: () => {

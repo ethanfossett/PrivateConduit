@@ -30,7 +30,10 @@ import {
 	type RouterProject,
 } from "./routes/projects.js";
 import { handlePushRoutes } from "./routes/push.js";
-import { handleResearchRoutes } from "./routes/research.js";
+import {
+	handleResearchRoutes,
+	type MullvadControlAdapter,
+} from "./routes/research.js";
 import { handleSttRoute } from "./routes/stt.js";
 import { handleCaDownload, handleSystemRoutes } from "./routes/system.js";
 import { serveStaticFile, tryServeStatic } from "./static-files.js";
@@ -43,6 +46,7 @@ const log = createLogger("router");
 export interface RequestRouterDeps {
 	chat?: ChatService;
 	mullvadSearch?: MullvadSearchService | undefined;
+	mullvadControl?: MullvadControlAdapter | undefined;
 	auth: AuthManager;
 	staticDir: string;
 	getProjects: () => RouterProject[];
@@ -95,6 +99,7 @@ function sendForbidden(res: ServerResponse, message: string): void {
 export class RequestRouter {
 	private readonly chat: ChatService | undefined;
 	private mullvadSearch: MullvadSearchService | undefined;
+	private mullvadControl: MullvadControlAdapter | undefined;
 	private readonly auth: AuthManager;
 	private readonly sessionCookieName = getSessionCookieName();
 	private readonly staticDir: string;
@@ -119,6 +124,7 @@ export class RequestRouter {
 	constructor(deps: RequestRouterDeps) {
 		this.chat = deps.chat;
 		this.mullvadSearch = deps.mullvadSearch;
+		this.mullvadControl = deps.mullvadControl;
 		this.auth = deps.auth;
 		this.staticDir = deps.staticDir;
 		this.getProjects = deps.getProjects;
@@ -151,6 +157,11 @@ export class RequestRouter {
 	/** Attach or replace the shared daemon-owned MullvadSearchService. */
 	setMullvadSearch(service: MullvadSearchService | undefined): void {
 		this.mullvadSearch = service;
+	}
+
+	/** Attach or replace the Mullvad runtime control & session-domain adapter. */
+	setMullvadControl(control: MullvadControlAdapter | undefined): void {
+		this.mullvadControl = control;
 	}
 
 	async handleRequest(
@@ -360,6 +371,7 @@ export class RequestRouter {
 			if (
 				await handleResearchRoutes(pathname, url, req, res, {
 					mullvadSearch: this.mullvadSearch,
+					mullvadControl: this.mullvadControl,
 					getProjects: this.getProjects,
 				})
 			) {

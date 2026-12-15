@@ -1,9 +1,17 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+	DEFAULT_MULLVAD_RUNTIME_SETTINGS,
 	loadRelaySettings,
+	normalizeMullvadSettings,
 	parseDefaultModel,
 	pruneSessionSettings,
 	saveRelaySettings,
@@ -237,6 +245,74 @@ describe("relay-settings", () => {
 				providerID: "anthropic",
 				modelID: "claude-opus-4-6",
 			});
+		});
+	});
+
+	describe("mullvad runtime settings persistence & clamping", () => {
+		it("persists mullvad settings atomically with 0600 permissions and clamps bounds strictly", () => {
+			saveRelaySettings(
+				{
+					mullvad: {
+						interactiveChatEnabled: false,
+						interactiveCodeEnabled: true,
+						agentMcpEnabled: false,
+						codeMaxChars: 99999,
+						maxResults: 0,
+					},
+				},
+				tempDir,
+			);
+
+			const fileMode = statSync(join(tempDir, "settings.jsonc")).mode & 0o777;
+			expect(fileMode).toBe(0o600);
+
+			const loaded = loadRelaySettings(tempDir);
+			expect(loaded.mullvad).toEqual({
+				interactiveChatEnabled: false,
+				interactiveCodeEnabled: true,
+				agentMcpEnabled: false,
+				codeMaxChars: 6000,
+				maxResults: 1,
+			});
+
+			// Partial update merges with existing mullvad fields
+			saveRelaySettings(
+				{
+					mullvad: {
+						codeMaxChars: 100,
+						maxResults: 42,
+					},
+				},
+				tempDir,
+			);
+			expect(loadRelaySettings(tempDir).mullvad).toEqual({
+				interactiveChatEnabled: false,
+				interactiveCodeEnabled: true,
+				agentMcpEnabled: false,
+				codeMaxChars: 2400,
+				maxResults: 5,
+			});
+		});
+
+		it("sanitizes corrupt or out-of-range mullvad values on load", () => {
+			writeFileSync(
+				join(tempDir, "settings.jsonc"),
+				JSON.stringify({
+					mullvad: {
+						interactiveChatEnabled: "nope",
+						codeMaxChars: -50,
+						maxResults: 100,
+					},
+				}),
+			);
+			expect(loadRelaySettings(tempDir).mullvad).toEqual({
+				...DEFAULT_MULLVAD_RUNTIME_SETTINGS,
+				codeMaxChars: 2400,
+				maxResults: 5,
+			});
+			expect(normalizeMullvadSettings(undefined)).toEqual(
+				DEFAULT_MULLVAD_RUNTIME_SETTINGS,
+			);
 		});
 	});
 });

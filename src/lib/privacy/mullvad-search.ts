@@ -14,11 +14,15 @@ import {
 } from "./secret-scanner.js";
 
 export const DEFAULT_HEALTH_TTL_MS = 15_000;
+export const DEFAULT_VERIFY_COOLDOWN_MS = 5_000;
+export const DEFAULT_VERIFY_MAX_PER_MINUTE = 10;
+export const DEFAULT_VERIFY_WINDOW_MS = 60_000;
 export const DEFAULT_SEARCH_LIFETIME_MS = 10 * 60_000;
 export const DEFAULT_MAX_PENDING_ENTRIES = 60;
 export const MAX_RESEARCH_SOURCES = 5;
 export const DEFAULT_READ_MAX_CHARS = 2400;
 export const MIN_READ_MAX_CHARS = 200;
+export const MIN_CODE_MAX_CHARS = 2400;
 export const MAX_READ_MAX_CHARS = 6000;
 export const MAX_QUERY_LENGTH = 400;
 export const MAX_URL_LENGTH = 2048;
@@ -64,12 +68,69 @@ export interface ConsumedResearch {
 
 export type MullvadHealthStatus = "verified" | "blocked" | "unconfigured";
 
+export type MullvadProvider = "searxng" | "brave" | "unknown";
+
+export type MullvadDiagnosticCode =
+	| "verified"
+	| "unconfigured"
+	| "relay_unreachable"
+	| "auth_mismatch"
+	| "exit_unverified"
+	| "search_backend_failed";
+
 export interface MullvadHealthPosture {
 	configured: boolean;
 	status: MullvadHealthStatus;
 	checkedAt: number;
 	ttlMs: number;
 	errorCode?: string;
+	provider?: MullvadProvider;
+	diagnosticCode?: MullvadDiagnosticCode;
+}
+
+export interface MullvadStatusProbeResult {
+	verified: boolean;
+	provider?: MullvadProvider | undefined;
+	diagnosticCode?: MullvadDiagnosticCode | undefined;
+	errorCode?: string | undefined;
+}
+
+export type MullvadVerifyNowResult =
+	| {
+			ok: true;
+			throttled?: false;
+			posture: MullvadHealthPosture;
+	  }
+	| {
+			ok: false;
+			throttled: true;
+			retryAfterSec: number;
+			posture: MullvadHealthPosture;
+	  };
+
+function normalizeMullvadProvider(raw: unknown): MullvadProvider | undefined {
+	if (raw === "searxng" || raw === "brave" || raw === "unknown") {
+		return raw;
+	}
+	return undefined;
+}
+
+function inferDiagnosticCodeFromError(
+	errorCode: string | undefined,
+): MullvadDiagnosticCode {
+	switch (errorCode) {
+		case "auth_mismatch":
+			return "auth_mismatch";
+		case "search_backend_failed":
+			return "search_backend_failed";
+		case "relay_unreachable":
+		case "network_error":
+			return "relay_unreachable";
+		case "unconfigured":
+			return "unconfigured";
+		default:
+			return "exit_unverified";
+	}
 }
 
 export interface ResearchSecretPreview {
@@ -316,6 +377,15 @@ export function clampReadMaxChars(maxChars?: number): number {
 	);
 }
 
+export function clampCodeMaxChars(maxChars?: number): number {
+	if (maxChars === undefined) return MIN_CODE_MAX_CHARS;
+	if (!Number.isFinite(maxChars)) return MIN_CODE_MAX_CHARS;
+	return Math.max(
+		MIN_CODE_MAX_CHARS,
+		Math.min(MAX_READ_MAX_CHARS, Math.trunc(maxChars)),
+	);
+}
+
 export function clampMaxResults(maxResults?: number): number {
 	if (maxResults === undefined) return MAX_RESEARCH_SOURCES;
 	if (!Number.isFinite(maxResults)) return MAX_RESEARCH_SOURCES;
@@ -376,11 +446,24 @@ export interface MullvadSearchBackend {
 	lookup: (query: string) => Promise<ResearchSource[]>;
 	readPage: (url: string, maxChars?: number) => Promise<string>;
 	verifyMullvad?: (() => Promise<boolean>) | undefined;
+	verifyStatus?:
+		| ((options?: {
+				checkBackend?: boolean | undefined;
+		  }) => Promise<MullvadStatusProbeResult>)
+		| undefined;
 }
 
-export interface MullvadSearchServiceOptions {
+export interface MullvadSearchRuntimeHooks {
+	getDefaultMaxResults?: (() => number) | undefined;
+	getDefaultCodeMaxChars?: (() => number) | undefined;
+	isSurfaceEnabled?: ((surface: "chat" | "code") => boolean) | undefined;
+}
+
+export interface MullvadSearchServiceOptions extends MullvadSearchRuntimeHooks {
 	backend?: MullvadSearchBackend | undefined;
 	healthTtlMs?: number | undefined;
+	verifyCooldownMs?: number | undefined;
+	verifyMaxPerMinute?: number | undefined;
 	searchLifetimeMs?: number | undefined;
 	maxPendingEntries?: number | undefined;
 	now?: (() => number) | undefined;
@@ -395,21 +478,54 @@ interface PendingResearchEntry {
 export class MullvadSearchService {
 	private readonly backend: MullvadSearchBackend | undefined;
 	private readonly healthTtlMs: number;
+	private readonly verifyCooldownMs: number;
+	private readonly verifyMaxPerMinute: number;
 	private readonly searchLifetimeMs: number;
 	private readonly maxPendingEntries: number;
 	private readonly now: () => number;
 	private readonly pending = new Map<string, PendingResearchEntry>();
 	private cachedHealth: MullvadHealthPosture | undefined;
 	private inFlightHealth: Promise<MullvadHealthPosture> | undefined;
+	private lastForcedVerifyAt = 0;
+	private readonly forcedVerifyTimestamps: number[] = [];
+	private getDefaultMaxResultsHook: (() => number) | undefined;
+	private getDefaultCodeMaxCharsHook: (() => number) | undefined;
+	private isSurfaceEnabledHook:
+		| ((surface: "chat" | "code") => boolean)
+		| undefined;
 
 	constructor(options?: MullvadSearchServiceOptions) {
 		this.backend = options?.backend;
 		this.healthTtlMs = options?.healthTtlMs ?? DEFAULT_HEALTH_TTL_MS;
+		this.verifyCooldownMs = Math.max(
+			0,
+			options?.verifyCooldownMs ?? DEFAULT_VERIFY_COOLDOWN_MS,
+		);
+		this.verifyMaxPerMinute = Math.max(
+			1,
+			Math.floor(options?.verifyMaxPerMinute ?? DEFAULT_VERIFY_MAX_PER_MINUTE),
+		);
 		this.searchLifetimeMs =
 			options?.searchLifetimeMs ?? DEFAULT_SEARCH_LIFETIME_MS;
 		this.maxPendingEntries =
 			options?.maxPendingEntries ?? DEFAULT_MAX_PENDING_ENTRIES;
 		this.now = options?.now ?? (() => Date.now());
+		this.getDefaultMaxResultsHook = options?.getDefaultMaxResults;
+		this.getDefaultCodeMaxCharsHook = options?.getDefaultCodeMaxChars;
+		this.isSurfaceEnabledHook = options?.isSurfaceEnabled;
+	}
+
+	/** Bind or update live runtime settings getters (maxResults, codeMaxChars, surface gates). */
+	setRuntimeHooks(hooks: MullvadSearchRuntimeHooks): void {
+		if ("getDefaultMaxResults" in hooks) {
+			this.getDefaultMaxResultsHook = hooks.getDefaultMaxResults;
+		}
+		if ("getDefaultCodeMaxChars" in hooks) {
+			this.getDefaultCodeMaxCharsHook = hooks.getDefaultCodeMaxChars;
+		}
+		if ("isSurfaceEnabled" in hooks) {
+			this.isSurfaceEnabledHook = hooks.isSurfaceEnabled;
+		}
 	}
 
 	get configured(): boolean {
@@ -427,6 +543,7 @@ export class MullvadSearchService {
 				status: "unconfigured",
 				checkedAt: 0,
 				ttlMs: this.healthTtlMs,
+				diagnosticCode: "unconfigured",
 			};
 		}
 		if (
@@ -435,12 +552,19 @@ export class MullvadSearchService {
 		) {
 			return { ...this.cachedHealth };
 		}
+		const errorCode = this.cachedHealth?.errorCode ?? "unverified";
 		return {
 			configured: true,
 			status: "blocked",
 			checkedAt: this.cachedHealth?.checkedAt ?? 0,
 			ttlMs: this.healthTtlMs,
-			errorCode: this.cachedHealth?.errorCode ?? "unverified",
+			errorCode,
+			diagnosticCode:
+				this.cachedHealth?.diagnosticCode ??
+				inferDiagnosticCodeFromError(errorCode),
+			...(this.cachedHealth?.provider !== undefined && {
+				provider: this.cachedHealth.provider,
+			}),
 		};
 	}
 
@@ -448,7 +572,10 @@ export class MullvadSearchService {
 	 * Immediately flip the cached Mullvad health posture to `"blocked"` when a
 	 * live `/search` or `/read` call fails (503 / exit_unverified / network error).
 	 */
-	invalidateHealth(errorCode = "exit_unverified"): void {
+	invalidateHealth(
+		errorCode = "exit_unverified",
+		diagnosticCode?: MullvadDiagnosticCode,
+	): void {
 		if (!this.backend) return;
 		this.cachedHealth = {
 			configured: true,
@@ -456,6 +583,10 @@ export class MullvadSearchService {
 			checkedAt: this.now(),
 			ttlMs: this.healthTtlMs,
 			errorCode,
+			diagnosticCode: diagnosticCode ?? inferDiagnosticCodeFromError(errorCode),
+			...(this.cachedHealth?.provider !== undefined && {
+				provider: this.cachedHealth.provider,
+			}),
 		};
 	}
 
@@ -465,6 +596,7 @@ export class MullvadSearchService {
 	 */
 	async getHealthStatus(options?: {
 		force?: boolean | undefined;
+		checkBackend?: boolean | undefined;
 	}): Promise<MullvadHealthPosture> {
 		if (!this.backend) {
 			return {
@@ -472,6 +604,7 @@ export class MullvadSearchService {
 				status: "unconfigured",
 				checkedAt: this.now(),
 				ttlMs: this.healthTtlMs,
+				diagnosticCode: "unconfigured",
 			};
 		}
 
@@ -488,36 +621,68 @@ export class MullvadSearchService {
 		}
 
 		const backend = this.backend;
+		const checkBackend = options?.checkBackend === true;
 		const probe = (async (): Promise<MullvadHealthPosture> => {
 			try {
-				const verified = backend.verifyMullvad
-					? (await backend.verifyMullvad()) === true
-					: false;
-				const posture: MullvadHealthPosture = verified
+				let result: MullvadStatusProbeResult;
+				if (backend.verifyStatus) {
+					result = await backend.verifyStatus({ checkBackend });
+				} else if (backend.verifyMullvad) {
+					const verified = (await backend.verifyMullvad()) === true;
+					result = verified
+						? { verified: true, diagnosticCode: "verified" }
+						: {
+								verified: false,
+								diagnosticCode: "exit_unverified",
+								errorCode: "exit_unverified",
+							};
+				} else {
+					result = {
+						verified: false,
+						diagnosticCode: "exit_unverified",
+						errorCode: "exit_unverified",
+					};
+				}
+
+				const provider =
+					result.provider ?? this.cachedHealth?.provider ?? undefined;
+				const posture: MullvadHealthPosture = result.verified
 					? {
 							configured: true,
 							status: "verified",
 							checkedAt: this.now(),
 							ttlMs: this.healthTtlMs,
+							diagnosticCode: "verified",
+							...(provider !== undefined && { provider }),
 						}
 					: {
 							configured: true,
 							status: "blocked",
 							checkedAt: this.now(),
 							ttlMs: this.healthTtlMs,
-							errorCode: "exit_unverified",
+							errorCode:
+								result.errorCode ?? result.diagnosticCode ?? "exit_unverified",
+							diagnosticCode:
+								result.diagnosticCode ??
+								inferDiagnosticCodeFromError(result.errorCode),
+							...(provider !== undefined && { provider }),
 						};
 				this.cachedHealth = posture;
 				return { ...posture };
 			} catch (err) {
 				const errorCode =
 					err instanceof MullvadSearchError ? err.code : "network_error";
+				const diagnosticCode = inferDiagnosticCodeFromError(errorCode);
 				const posture: MullvadHealthPosture = {
 					configured: true,
 					status: "blocked",
 					checkedAt: this.now(),
 					ttlMs: this.healthTtlMs,
 					errorCode,
+					diagnosticCode,
+					...(this.cachedHealth?.provider !== undefined && {
+						provider: this.cachedHealth.provider,
+					}),
 				};
 				this.cachedHealth = posture;
 				return { ...posture };
@@ -530,6 +695,97 @@ export class MullvadSearchService {
 		return probe;
 	}
 
+	/**
+	 * Rate-limited, single-flight coalesced forced verification probe.
+	 * Enforces a minimum 5s cooldown between forced probes and a 10/min sliding
+	 * window, returning `{ ok: false, throttled: true, retryAfterSec, posture }`
+	 * when throttled.
+	 */
+	async verifyNow(options?: {
+		checkBackend?: boolean | undefined;
+	}): Promise<MullvadVerifyNowResult> {
+		if (!this.backend) {
+			return {
+				ok: true,
+				posture: {
+					configured: false,
+					status: "unconfigured",
+					checkedAt: this.now(),
+					ttlMs: this.healthTtlMs,
+					diagnosticCode: "unconfigured",
+				},
+			};
+		}
+
+		if (this.inFlightHealth) {
+			const posture = await this.inFlightHealth;
+			return { ok: true, posture };
+		}
+
+		const nowMs = this.now();
+		const windowCutoff = nowMs - DEFAULT_VERIFY_WINDOW_MS;
+		while (
+			this.forcedVerifyTimestamps.length > 0 &&
+			(this.forcedVerifyTimestamps[0] ?? 0) <= windowCutoff
+		) {
+			this.forcedVerifyTimestamps.shift();
+		}
+
+		if (
+			this.lastForcedVerifyAt > 0 &&
+			nowMs - this.lastForcedVerifyAt < this.verifyCooldownMs
+		) {
+			const remainingMs =
+				this.verifyCooldownMs - (nowMs - this.lastForcedVerifyAt);
+			return {
+				ok: false,
+				throttled: true,
+				retryAfterSec: Math.max(1, Math.ceil(remainingMs / 1000)),
+				posture: this.getCachedHealthStatus(),
+			};
+		}
+
+		if (this.forcedVerifyTimestamps.length >= this.verifyMaxPerMinute) {
+			const oldest = this.forcedVerifyTimestamps[0] ?? nowMs;
+			const remainingMs = Math.max(
+				1000,
+				oldest + DEFAULT_VERIFY_WINDOW_MS - nowMs,
+			);
+			return {
+				ok: false,
+				throttled: true,
+				retryAfterSec: Math.max(1, Math.ceil(remainingMs / 1000)),
+				posture: this.getCachedHealthStatus(),
+			};
+		}
+
+		this.lastForcedVerifyAt = nowMs;
+		this.forcedVerifyTimestamps.push(nowMs);
+		const posture = await this.getHealthStatus({
+			force: true,
+			checkBackend: options?.checkBackend ?? true,
+		});
+		return { ok: true, posture };
+	}
+
+	private assertSurfaceEnabled(scopeKey: string): void {
+		if (!this.isSurfaceEnabledHook) return;
+		if (scopeKey.startsWith("chat:") && !this.isSurfaceEnabledHook("chat")) {
+			throw new MullvadSearchError(
+				403,
+				"MULLVAD_SURFACE_DISABLED",
+				"Chat private research is disabled in Private Conduit settings.",
+			);
+		}
+		if (scopeKey.startsWith("code:") && !this.isSurfaceEnabledHook("code")) {
+			throw new MullvadSearchError(
+				403,
+				"MULLVAD_SURFACE_DISABLED",
+				"Code private research is disabled in Private Conduit settings.",
+			);
+		}
+	}
+
 	async search(
 		scopeKey: string,
 		query: string,
@@ -538,6 +794,7 @@ export class MullvadSearchService {
 			maxResults?: number | undefined;
 		},
 	): Promise<ResearchSearchResult> {
+		this.assertSurfaceEnabled(scopeKey);
 		const trimmed = validateQuery(query);
 		scanResearchOutboundSecrets(trimmed, "Research Query", {
 			allowSecretsOnce: options?.allowSecretsOnce,
@@ -573,6 +830,7 @@ export class MullvadSearchService {
 			allowSecretsOnce?: boolean | undefined;
 		},
 	): Promise<ResearchSearchResult | undefined> {
+		this.assertSurfaceEnabled(scopeKey);
 		const result = this.get(scopeKey, searchId);
 		if (!result || !Number.isInteger(index)) return undefined;
 		const source = result.sources[index];
@@ -743,7 +1001,9 @@ export class MullvadSearchService {
 				"Private search is not configured.",
 			);
 		}
-		const limit = clampMaxResults(maxResults);
+		const limit = clampMaxResults(
+			maxResults ?? this.getDefaultMaxResultsHook?.(),
+		);
 		try {
 			const rawSources = await this.backend.lookup(query);
 			const validated = parseSources(rawSources);
@@ -762,15 +1022,17 @@ export class MullvadSearchService {
 				"Private search is not configured.",
 			);
 		}
+		const resolvedDefault = this.getDefaultCodeMaxCharsHook
+			? clampCodeMaxChars(this.getDefaultCodeMaxCharsHook())
+			: DEFAULT_READ_MAX_CHARS;
 		const maxLen =
-			maxChars !== undefined
-				? clampReadMaxChars(maxChars)
-				: DEFAULT_READ_MAX_CHARS;
+			maxChars !== undefined ? clampReadMaxChars(maxChars) : resolvedDefault;
+		const shouldPassMaxLen =
+			maxChars !== undefined || resolvedDefault !== DEFAULT_READ_MAX_CHARS;
 		try {
-			const excerpt =
-				maxChars !== undefined
-					? await this.backend.readPage(url, maxLen)
-					: await this.backend.readPage(url);
+			const excerpt = shouldPassMaxLen
+				? await this.backend.readPage(url, maxLen)
+				: await this.backend.readPage(url);
 			if (typeof excerpt !== "string" || !excerpt) {
 				throw new Error("Invalid excerpt response.");
 			}
@@ -845,21 +1107,84 @@ export function createConfiguredMullvadSearch(
 	if (!config) return undefined;
 	const { origin, token } = config;
 
+	async function safeParseJson(
+		response: Response,
+	): Promise<Record<string, unknown> | null> {
+		try {
+			const data: unknown = await response.json();
+			if (data && typeof data === "object" && !Array.isArray(data)) {
+				return data as Record<string, unknown>;
+			}
+		} catch {
+			// Ignore malformed or empty error bodies
+		}
+		return null;
+	}
+
+	function classifyWorkerFailure(
+		status: number,
+		body: Record<string, unknown> | null,
+	): {
+		diagnosticCode: MullvadDiagnosticCode;
+		errorCode: string;
+		provider?: MullvadProvider | undefined;
+	} {
+		const provider = normalizeMullvadProvider(body?.["provider"]);
+		if (status === 401 || status === 403) {
+			return {
+				diagnosticCode: "auth_mismatch",
+				errorCode: "auth_mismatch",
+				provider,
+			};
+		}
+		if (status === 503) {
+			const stage = typeof body?.["stage"] === "string" ? body["stage"] : "";
+			if (stage === "searxng_search" || stage === "brave_search") {
+				return {
+					diagnosticCode: "search_backend_failed",
+					errorCode: "search_backend_failed",
+					provider,
+				};
+			}
+			return {
+				diagnosticCode: "exit_unverified",
+				errorCode: "exit_unverified",
+				provider,
+			};
+		}
+		return {
+			diagnosticCode: "exit_unverified",
+			errorCode: "MULLVAD_UNAVAILABLE",
+			provider,
+		};
+	}
+
 	async function workerRequest(path: string, body: unknown): Promise<object> {
-		const response = await fetch(new URL(path, origin), {
-			method: "POST",
-			headers: {
-				Authorization: `Bearer ${token}`,
-				"Content-Type": "application/json",
-			},
-			body: JSON.stringify(body),
-			signal: AbortSignal.timeout(23_000),
-			redirect: "error",
-		});
-		if (!response.ok) {
+		let response: Response;
+		try {
+			response = await fetch(new URL(path, origin), {
+				method: "POST",
+				headers: {
+					Authorization: `Bearer ${token}`,
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify(body),
+				signal: AbortSignal.timeout(23_000),
+				redirect: "error",
+			});
+		} catch {
 			throw new MullvadSearchError(
 				503,
-				response.status === 503 ? "exit_unverified" : "MULLVAD_UNAVAILABLE",
+				"relay_unreachable",
+				"Search worker unreachable.",
+			);
+		}
+		if (!response.ok) {
+			const errBody = await safeParseJson(response);
+			const classified = classifyWorkerFailure(response.status, errBody);
+			throw new MullvadSearchError(
+				503,
+				classified.errorCode,
 				"Search unavailable.",
 			);
 		}
@@ -890,13 +1215,59 @@ export function createConfiguredMullvadSearch(
 			}
 			return data.excerpt;
 		},
-		verifyMullvad: async () => {
+		verifyStatus: async (probeOpts) => {
+			let response: Response;
 			try {
-				const data = await workerRequest("/status", {});
-				return "mullvad" in data && data.mullvad === true;
+				response = await fetch(new URL("/status", origin), {
+					method: "POST",
+					headers: {
+						Authorization: `Bearer ${token}`,
+						"Content-Type": "application/json",
+					},
+					body: JSON.stringify(
+						probeOpts?.checkBackend ? { check_backend: true } : {},
+					),
+					signal: AbortSignal.timeout(12_000),
+					redirect: "error",
+				});
 			} catch {
-				return false;
+				return {
+					verified: false,
+					diagnosticCode: "relay_unreachable",
+					errorCode: "relay_unreachable",
+				};
 			}
+
+			const data = await safeParseJson(response);
+			if (!response.ok) {
+				const classified = classifyWorkerFailure(response.status, data);
+				return {
+					verified: false,
+					diagnosticCode: classified.diagnosticCode,
+					errorCode: classified.errorCode,
+					provider: classified.provider,
+				};
+			}
+
+			const provider =
+				normalizeMullvadProvider(data?.["provider"]) ?? "unknown";
+			if (data && data["mullvad"] === true) {
+				return {
+					verified: true,
+					provider,
+					diagnosticCode: "verified",
+				};
+			}
+			return {
+				verified: false,
+				provider,
+				diagnosticCode: "exit_unverified",
+				errorCode: "exit_unverified",
+			};
+		},
+		verifyMullvad: async () => {
+			const probe = await backend.verifyStatus?.({});
+			return probe?.verified === true;
 		},
 	};
 

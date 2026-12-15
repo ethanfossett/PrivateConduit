@@ -6,6 +6,7 @@
 <!--   3. Browser & Session Hygiene (Clear drafts + Lock / Log out)            -->
 
 <script lang="ts">
+	import type { Component } from "svelte";
 	import {
 		discoveryState,
 		type MullvadHealthPosture,
@@ -73,6 +74,11 @@
 	let clearingDrafts = $state(false);
 	let loggingOut = $state(false);
 	let reverifyingMullvad = $state(false);
+	let mullvadControlsOpen = $state(false);
+	let MullvadControlCenterComp = $state.raw<Component<{
+		surface?: "chat" | "code" | "settings";
+		compact?: boolean;
+	}> | null>(null);
 	let hygieneStatus = $state("");
 	let copiedHint = $state(false);
 	let nowMs = $state(Date.now());
@@ -136,8 +142,20 @@
 		formatMullvadCheckedAge(effectiveMullvad, nowMs),
 	);
 
+	function toggleMullvadControls() {
+		mullvadControlsOpen = !mullvadControlsOpen;
+		if (mullvadControlsOpen && !MullvadControlCenterComp) {
+			void import("./MullvadControlCenter.svelte").then((m) => {
+				MullvadControlCenterComp = m.default;
+			});
+		}
+	}
+
 	$effect(() => {
-		if (!open) return;
+		if (!open) {
+			mullvadControlsOpen = false;
+			return;
+		}
 		nowMs = Date.now();
 		const id = setInterval(() => {
 			nowMs = Date.now();
@@ -339,21 +357,48 @@
 							>
 								{mullvadAgeLabel}
 							</span>
-							<button
-								type="button"
-								data-testid="privacy-reverify-mullvad"
-								disabled={reverifyingMullvad}
-								class="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-border bg-bg-surface px-3 py-1.5 text-xs font-medium text-text hover:bg-bg-alt cursor-pointer disabled:opacity-50"
-								onclick={handleReverifyMullvad}
-							>
-								<Icon
-									name="refresh-cw"
-									size={13}
-									class={reverifyingMullvad ? "icon-spin-inline text-accent" : "text-text-muted"}
-								/>
-								<span>{reverifyingMullvad ? "Verifying…" : "Re-verify Mullvad"}</span>
-							</button>
+							<div class="flex items-center gap-2 flex-wrap">
+								<button
+									type="button"
+									data-testid="privacy-reverify-mullvad"
+									disabled={reverifyingMullvad}
+									class="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-border bg-bg-surface px-3 py-1.5 text-xs font-medium text-text hover:bg-bg-alt cursor-pointer disabled:opacity-50"
+									onclick={handleReverifyMullvad}
+								>
+									<Icon
+										name="refresh-cw"
+										size={13}
+										class={reverifyingMullvad ? "icon-spin-inline text-accent" : "text-text-muted"}
+									/>
+									<span>{reverifyingMullvad ? "Verifying…" : "Re-verify Mullvad"}</span>
+								</button>
+								<button
+									type="button"
+									data-testid="privacy-mullvad-controls-toggle"
+									aria-expanded={mullvadControlsOpen}
+									class="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-border bg-bg-surface px-3 py-1.5 text-xs font-medium text-text hover:bg-bg-alt cursor-pointer"
+									onclick={toggleMullvadControls}
+								>
+									<Icon name="sliders-horizontal" size={13} class="text-text-muted" />
+									<span>{mullvadControlsOpen ? "Hide Controls" : "Mullvad Controls"}</span>
+								</button>
+							</div>
 						</div>
+
+						{#if mullvadControlsOpen}
+							<div
+								data-testid="privacy-mullvad-controls-drawer"
+								class="border-t border-border-subtle pt-3 mt-2"
+							>
+								{#if MullvadControlCenterComp}
+									<MullvadControlCenterComp surface={surface} compact={true} />
+								{:else}
+									<p class="py-3 text-center text-xs text-text-muted">
+										Loading Mullvad controls…
+									</p>
+								{/if}
+							</div>
+						{/if}
 					</div>
 				{/snippet}
 

@@ -1,5 +1,8 @@
+import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthManager } from "../../../src/lib/auth.js";
 import { Daemon } from "../../../src/lib/daemon/daemon.js";
@@ -8,9 +11,14 @@ import {
 	MullvadSearchService,
 } from "../../../src/lib/privacy/mullvad-search.js";
 import {
+	DEFAULT_MULLVAD_RUNTIME_SETTINGS,
+	type MullvadRuntimeSettings,
+} from "../../../src/lib/relay/relay-settings.js";
+import {
 	RequestRouter,
 	type RequestRouterDeps,
 } from "../../../src/lib/server/http-router.js";
+import type { MullvadControlAdapter } from "../../../src/lib/server/routes/research.js";
 
 const FAKE_ANTHROPIC_KEY = "sk-ant-api03-1234567890abcdef1234567890";
 
@@ -388,5 +396,425 @@ describe("Research HTTP routes & /api/status Mullvad health", () => {
 		expect(daemonStatus.mullvad?.configured).toBe(
 			daemon.mullvadSearch.configured,
 		);
+	});
+
+	it("handles GET /api/privacy/mullvad, PATCH /settings, POST /verify (with 429 cooldown), surface gating, and per-session domain CRUD", async () => {
+		const auth = new AuthManager();
+		auth.setPin("654321");
+
+		let fakeNow = 5_000_000;
+		const verifyStatus = vi.fn(async () => ({
+			verified: true,
+			provider: "searxng" as const,
+			diagnosticCode: "verified" as const,
+		}));
+		const lookup = vi.fn(async () => [
+			{ url: "https://example.org/1", title: "1", snippet: "s1" },
+			{ url: "https://example.org/2", title: "2", snippet: "s2" },
+			{ url: "https://example.org/3", title: "3", snippet: "s3" },
+		]);
+		const readPage = vi.fn(async (_url: string, max?: number) =>
+			"R".repeat(max ?? 2400),
+		);
+		const mullvadSearch = new MullvadSearchService({
+			backend: { lookup, readPage, verifyStatus },
+			now: () => fakeNow,
+		});
+
+		let settings: MullvadRuntimeSettings = {
+			...DEFAULT_MULLVAD_RUNTIME_SETTINGS,
+		};
+		const sessionDomains = new Map<string, Set<string>>();
+
+		const mullvadControl: MullvadControlAdapter = {
+			getSettings: () => ({ ...settings }),
+			updateSettings: async (patch) => {
+				settings = { ...settings, ...patch };
+				return { ...settings };
+			},
+			getCapabilities: (posture) => ({
+				workerConfigured: true,
+				provider: posture?.provider ?? "searxng",
+				mcpSocketConfigured: true,
+				mcpServerRunning: true,
+				mcpRegisteredCount: settings.agentMcpEnabled ? 1 : 0,
+				sandboxed: true,
+				networkIsolated: true,
+				webBridge: settings.agentMcpEnabled ? "mullvad-mcp" : "none",
+				egressMode: settings.agentMcpEnabled ? "mullvad_verified" : "offline",
+			}),
+			domains: {
+				listDomains: async (slug, sid) =>
+					[...(sessionDomains.get(`${slug}:${sid}`) ?? [])].sort(),
+				addDomain: async (slug, sid, host) => {
+					const key = `${slug}:${sid}`;
+					const set = sessionDomains.get(key) ?? new Set<string>();
+					set.add(host);
+					sessionDomains.set(key, set);
+					return [...set].sort();
+				},
+				removeDomain: async (slug, sid, host) => {
+					const key = `${slug}:${sid}`;
+					const set = sessionDomains.get(key) ?? new Set<string>();
+					set.delete(host);
+					return [...set].sort();
+				},
+				clearDomains: async (slug, sid) => {
+					sessionDomains.delete(`${slug}:${sid}`);
+					return [];
+				},
+			},
+		};
+
+		const app = await startRouterServer({
+			auth,
+			mullvadSearch,
+			mullvadControl,
+		});
+		server = app.server;
+
+		const pinHeaders = { "X-Relay-Pin": "654321" };
+		const mutHeaders = {
+			...pinHeaders,
+			"Content-Type": "application/json",
+			"x-conduit-request": "1",
+		};
+
+		// Unauthenticated -> 401
+		expect((await fetch(app.url("/api/privacy/mullvad"))).status).toBe(401);
+		expect(
+			(
+				await fetch(app.url("/api/privacy/mullvad/settings"), {
+					method: "PATCH",
+					headers: {
+						"Content-Type": "application/json",
+						"x-conduit-request": "1",
+					},
+					body: JSON.stringify({ interactiveCodeEnabled: false }),
+				})
+			).status,
+		).toBe(401);
+
+		// Missing x-conduit-request on mutations -> 403
+		expect(
+			(
+				await fetch(app.url("/api/privacy/mullvad/settings"), {
+					method: "PATCH",
+					headers: { ...pinHeaders, "Content-Type": "application/json" },
+					body: JSON.stringify({ interactiveCodeEnabled: false }),
+				})
+			).status,
+		).toBe(403);
+		expect(
+			(
+				await fetch(app.url("/api/privacy/mullvad/verify"), {
+					method: "POST",
+					headers: { ...pinHeaders, "Content-Type": "application/json" },
+					body: JSON.stringify({}),
+				})
+			).status,
+		).toBe(403);
+
+		// GET /api/privacy/mullvad returns full posture + settings + capabilities
+		const getRes = await fetch(app.url("/api/privacy/mullvad"), {
+			headers: pinHeaders,
+		});
+		expect(getRes.status).toBe(200);
+		expect(await getRes.json()).toMatchObject({
+			posture: {
+				status: "verified",
+				provider: "searxng",
+				diagnosticCode: "verified",
+			},
+			settings: DEFAULT_MULLVAD_RUNTIME_SETTINGS,
+			capabilities: {
+				workerConfigured: true,
+				mcpSocketConfigured: true,
+				webBridge: "mullvad-mcp",
+				egressMode: "mullvad_verified",
+			},
+		});
+
+		// POST /api/privacy/mullvad/verify -> 200 first, then 429 with retryAfterSec inside 5s cooldown
+		const verify1 = await fetch(app.url("/api/privacy/mullvad/verify"), {
+			method: "POST",
+			headers: mutHeaders,
+			body: JSON.stringify({}),
+		});
+		expect(verify1.status).toBe(200);
+		expect(await verify1.json()).toMatchObject({
+			ok: true,
+			posture: { status: "verified", diagnosticCode: "verified" },
+		});
+
+		fakeNow += 2_000;
+		const verify2 = await fetch(app.url("/api/privacy/mullvad/verify"), {
+			method: "POST",
+			headers: mutHeaders,
+			body: JSON.stringify({}),
+		});
+		expect(verify2.status).toBe(429);
+		expect(verify2.headers.get("retry-after")).toBe("3");
+		expect(await verify2.json()).toMatchObject({
+			code: "RATE_LIMITED",
+			retryAfterSec: 3,
+		});
+
+		// PATCH /api/privacy/mullvad/settings rejects unknown key & out-of-range values
+		expect(
+			(
+				await fetch(app.url("/api/privacy/mullvad/settings"), {
+					method: "PATCH",
+					headers: mutHeaders,
+					body: JSON.stringify({ rogueKey: true }),
+				})
+			).status,
+		).toBe(400);
+		expect(
+			(
+				await fetch(app.url("/api/privacy/mullvad/settings"), {
+					method: "PATCH",
+					headers: mutHeaders,
+					body: JSON.stringify({ codeMaxChars: 9999 }),
+				})
+			).status,
+		).toBe(400);
+
+		// PATCH updates maxResults=2, codeMaxChars=4000, agentMcpEnabled=false
+		const patchRes = await fetch(app.url("/api/privacy/mullvad/settings"), {
+			method: "PATCH",
+			headers: mutHeaders,
+			body: JSON.stringify({
+				maxResults: 2,
+				codeMaxChars: 4000,
+				agentMcpEnabled: false,
+			}),
+		});
+		expect(patchRes.status).toBe(200);
+		expect(await patchRes.json()).toMatchObject({
+			settings: {
+				maxResults: 2,
+				codeMaxChars: 4000,
+				agentMcpEnabled: false,
+			},
+			capabilities: {
+				webBridge: "none",
+				egressMode: "offline",
+			},
+		});
+
+		// Code research applies runtime maxResults=2 and codeMaxChars=4000
+		const searchRes = await fetch(app.url("/api/code/my-app/research/search"), {
+			method: "POST",
+			headers: mutHeaders,
+			body: JSON.stringify({ sessionId: "ses_1", query: "svelte" }),
+		});
+		expect(searchRes.status).toBe(200);
+		const searchData = (await searchRes.json()) as {
+			id: string;
+			sources: unknown[];
+		};
+		expect(searchData.sources).toHaveLength(2);
+
+		const readRes = await fetch(app.url("/api/code/my-app/research/read"), {
+			method: "POST",
+			headers: mutHeaders,
+			body: JSON.stringify({
+				sessionId: "ses_1",
+				searchId: searchData.id,
+				index: 0,
+			}),
+		});
+		expect(readRes.status).toBe(200);
+		expect(readPage).toHaveBeenCalledWith("https://example.org/1", 4000);
+
+		// Disabling interactiveCodeEnabled -> 403 MULLVAD_SURFACE_DISABLED
+		await fetch(app.url("/api/privacy/mullvad/settings"), {
+			method: "PATCH",
+			headers: mutHeaders,
+			body: JSON.stringify({ interactiveCodeEnabled: false }),
+		});
+		const blockedCodeRes = await fetch(
+			app.url("/api/code/my-app/research/search"),
+			{
+				method: "POST",
+				headers: mutHeaders,
+				body: JSON.stringify({ sessionId: "ses_1", query: "svelte" }),
+			},
+		);
+		expect(blockedCodeRes.status).toBe(403);
+		expect(await blockedCodeRes.json()).toMatchObject({
+			code: "MULLVAD_SURFACE_DISABLED",
+		});
+
+		// Session Mullvad Domains CRUD + strict FQDN rejection
+		const domUrl = app.url("/api/code/my-app/sessions/ses_1/mullvad-domains");
+
+		// Reject wildcards, IPs, private/Tailnet suffixes, schemes
+		for (const badHost of [
+			"*",
+			"*.svelte.dev",
+			"127.0.0.1",
+			"10.0.0.1",
+			"box.example.ts.net",
+			"printer.local",
+			"https://docs.svelte.dev",
+		]) {
+			const badRes = await fetch(domUrl, {
+				method: "POST",
+				headers: mutHeaders,
+				body: JSON.stringify({ host: badHost }),
+			});
+			expect(badRes.status, badHost).toBe(400);
+			expect(await badRes.json()).toMatchObject({ code: "INVALID_DOMAIN" });
+		}
+
+		// Add two valid public FQDNs
+		const add1 = await fetch(domUrl, {
+			method: "POST",
+			headers: mutHeaders,
+			body: JSON.stringify({ host: "Docs.Svelte.DEV" }),
+		});
+		expect(add1.status).toBe(200);
+		expect(await add1.json()).toMatchObject({
+			host: "docs.svelte.dev",
+			domains: ["docs.svelte.dev"],
+		});
+
+		const add2 = await fetch(domUrl, {
+			method: "POST",
+			headers: mutHeaders,
+			body: JSON.stringify({ host: "developer.mozilla.org" }),
+		});
+		expect(add2.status).toBe(200);
+		expect(await add2.json()).toMatchObject({
+			domains: ["developer.mozilla.org", "docs.svelte.dev"],
+		});
+
+		// List domains
+		const listRes = await fetch(domUrl, { headers: pinHeaders });
+		expect(listRes.status).toBe(200);
+		expect(await listRes.json()).toMatchObject({
+			domains: ["developer.mozilla.org", "docs.svelte.dev"],
+		});
+
+		// Delete single domain (missing CSRF -> 403; with CSRF -> 200)
+		expect(
+			(
+				await fetch(`${domUrl}/docs.svelte.dev`, {
+					method: "DELETE",
+					headers: pinHeaders,
+				})
+			).status,
+		).toBe(403);
+		const delOne = await fetch(`${domUrl}/docs.svelte.dev`, {
+			method: "DELETE",
+			headers: mutHeaders,
+		});
+		expect(delOne.status).toBe(200);
+		expect(await delOne.json()).toMatchObject({
+			domains: ["developer.mozilla.org"],
+		});
+
+		// Clear all domains
+		const clearAll = await fetch(domUrl, {
+			method: "DELETE",
+			headers: mutHeaders,
+		});
+		expect(clearAll.status).toBe(200);
+		expect(await clearAll.json()).toMatchObject({ domains: [] });
+	});
+
+	it("performs dual-layer live Agent MCP toggle on Daemon (disconnectMcpServer / register+connect without OpenCode restart)", async () => {
+		const tmpDir = mkdtempSync(join(tmpdir(), "conduit-daemon-mullvad-"));
+		const mcpRequests: Array<{ method: string; url: string }> = [];
+		const mockOpencode = createServer((req, res) => {
+			mcpRequests.push({ method: req.method ?? "", url: req.url ?? "" });
+			if (req.url === "/api/location" || req.url === "/health") {
+				res.writeHead(200, { "Content-Type": "application/json" });
+				res.end(JSON.stringify({ ok: true }));
+				return;
+			}
+			res.writeHead(200, { "Content-Type": "application/json" });
+			res.end(JSON.stringify({ ok: true }));
+		});
+		await new Promise<void>((resolve) =>
+			mockOpencode.listen(0, "127.0.0.1", resolve),
+		);
+		const ocPort = (mockOpencode.address() as AddressInfo).port;
+
+		const mullvadSearch = new MullvadSearchService({
+			backend: {
+				lookup: async () => [],
+				readPage: async () => "ok",
+				verifyStatus: async () => ({
+					verified: true,
+					provider: "searxng",
+					diagnosticCode: "verified",
+				}),
+			},
+		});
+
+		const sockDir = join(tmpDir, "conduit-mullvad-mcp");
+		const sockPath = join(sockDir, "mullvad-mcp.sock");
+		const daemon = new Daemon({
+			port: 0,
+			configDir: tmpDir,
+			smartDefault: false,
+			opencodeUrl: `http://127.0.0.1:${ocPort}`,
+			mullvadSearch,
+			mullvadMcpSocketPath: sockPath,
+			mullvadMcpPort: 8755,
+		});
+
+		try {
+			await daemon.start();
+			// Mark default instance healthy and wait for registration
+			const inst = daemon.getInstances()[0];
+			if (!inst) throw new Error("expected default instance");
+			await daemon.updateMullvadRuntimeSettings({ agentMcpEnabled: true });
+
+			// Force instance healthy for test
+			(inst as { status: string }).status = "healthy";
+			await daemon.updateMullvadRuntimeSettings({ agentMcpEnabled: true });
+
+			expect(daemon.getMullvadMcpServer()?.enabled).toBe(true);
+			expect(daemon.isMullvadMcpRegistered(inst.id)).toBe(true);
+			expect(
+				mcpRequests.some(
+					(r) =>
+						r.method === "PUT" &&
+						r.url.includes("/experimental/mcp/private_mullvad"),
+				),
+			).toBe(true);
+
+			// Toggle Agent MCP OFF live -> MullvadMcpServer fails closed + OpenCode disconnect called
+			await daemon.updateMullvadRuntimeSettings({ agentMcpEnabled: false });
+			expect(daemon.getMullvadMcpServer()?.enabled).toBe(false);
+			expect(daemon.isMullvadMcpRegistered(inst.id)).toBe(false);
+			expect(
+				mcpRequests.some(
+					(r) =>
+						r.method === "POST" &&
+						r.url.includes("/experimental/mcp/private_mullvad/disconnect"),
+				),
+			).toBe(true);
+
+			// Toggle Agent MCP back ON live -> re-enabled & re-registered without restarting OpenCode
+			await daemon.updateMullvadRuntimeSettings({ agentMcpEnabled: true });
+			expect(daemon.getMullvadMcpServer()?.enabled).toBe(true);
+			expect(daemon.isMullvadMcpRegistered(inst.id)).toBe(true);
+			expect(
+				mcpRequests.some(
+					(r) =>
+						r.method === "POST" &&
+						r.url.includes("/experimental/mcp/private_mullvad/connect"),
+				),
+			).toBe(true);
+		} finally {
+			await daemon.stop();
+			await stopServer(mockOpencode);
+			rmSync(tmpDir, { recursive: true, force: true });
+		}
 	});
 });

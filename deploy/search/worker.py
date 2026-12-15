@@ -294,6 +294,77 @@ def verify_exit():
         )
 
 
+def verify_search_backend(provider, key):
+    started = time.monotonic()
+    if provider == "searxng":
+        for method, path in (("GET", "/healthz"), ("HEAD", "/")):
+            engine = HTTPConnection("127.0.0.1", 8988, timeout=2)
+            try:
+                try:
+                    engine.request(method, path, headers={"X-Forwarded-For": "127.0.0.1"})
+                    response = engine.getresponse()
+                    response.read(4096)
+                except TimeoutError:
+                    _raise_stage_error(
+                        "searxng_search",
+                        "Search engine timed out",
+                        error_type="timeout",
+                        elapsed_ms=_elapsed_ms(started),
+                        provider="searxng",
+                    )
+                except OSError:
+                    _raise_stage_error(
+                        "searxng_search",
+                        "Search engine unavailable",
+                        error_type="proxy_connect_error",
+                        elapsed_ms=_elapsed_ms(started),
+                        provider="searxng",
+                    )
+                except HTTPException:
+                    _raise_stage_error(
+                        "searxng_search",
+                        "Search engine unavailable",
+                        error_type="invalid_response",
+                        elapsed_ms=_elapsed_ms(started),
+                        provider="searxng",
+                    )
+                if 200 <= response.status <= 299:
+                    return
+                if method == "GET" and response.status in (404, 405):
+                    continue
+                _raise_stage_error(
+                    "searxng_search",
+                    "Search engine unavailable",
+                    error_type="http_error",
+                    status_bucket=status_to_bucket(response.status),
+                    elapsed_ms=_elapsed_ms(started),
+                    provider="searxng",
+                )
+            finally:
+                engine.close()
+        return
+
+    if provider == "brave":
+        if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{8,256}", key):
+            _raise_stage_error(
+                "brave_search",
+                "Brave search API key not configured",
+                error_type="auth_failed",
+                status_bucket="none",
+                elapsed_ms=_elapsed_ms(started),
+                provider="brave",
+            )
+        return
+
+    _raise_stage_error(
+        "http_request",
+        "Unsupported search provider",
+        error_type="invalid_request",
+        status_bucket="none",
+        elapsed_ms=_elapsed_ms(started),
+    )
+
+
 def search(query, key, provider="brave"):
     verify_exit()
     if provider == "searxng":
@@ -763,7 +834,13 @@ def create_server(token, key, provider, bind="127.0.0.1", port=8754):
                     request = json.loads(self.rfile.read(size))
                     if not isinstance(request, dict):
                         raise ValueError("Invalid request")
-                    if endpoint == "read":
+                    if endpoint == "status":
+                        check_backend = False
+                        if "check_backend" in request and request["check_backend"] is not None:
+                            if type(request["check_backend"]) is not bool:
+                                raise ValueError("Invalid check_backend")
+                            check_backend = request["check_backend"]
+                    elif endpoint == "read":
                         target_url = request["url"]
                         max_chars = DEFAULT_READ_MAX_CHARS
                         if "max_chars" in request and request["max_chars"] is not None:
@@ -788,15 +865,26 @@ def create_server(token, key, provider, bind="127.0.0.1", port=8754):
                         elapsed_ms=_elapsed_ms(started),
                     )
 
+                safe_provider = _allow(provider, ALLOWED_PROVIDERS)
                 if endpoint == "status":
                     verify_exit()
-                    result = {"mullvad": True}
+                    if check_backend:
+                        verify_search_backend(provider, key)
+                    result = {"mullvad": True, "provider": safe_provider}
                 elif endpoint == "read":
                     result = {"excerpt": read_page(target_url, max_chars=max_chars)}
                 else:
                     result = {"sources": search(query, key, provider)}
-            except StageError:
-                self.respond(503, {"message": "Private search unavailable."})
+            except StageError as err:
+                self.respond(
+                    503,
+                    {
+                        "message": "Private search unavailable.",
+                        "code": _allow(err.error_type, ALLOWED_ERROR_TYPES, "unexpected_error"),
+                        "stage": _allow(err.stage, ALLOWED_STAGES, "http_request"),
+                        "provider": _allow(provider, ALLOWED_PROVIDERS),
+                    },
+                )
                 return
             except (ValueError, KeyError, TypeError, AttributeError, OSError, HTTPException, subprocess.SubprocessError) as exc:
                 err_type, _ = _classify_exception(exc)

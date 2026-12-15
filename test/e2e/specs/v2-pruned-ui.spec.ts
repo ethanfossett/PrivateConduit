@@ -85,11 +85,11 @@ test.describe("v2 Pruned UI & Kept Workflows", () => {
 			await expect(app.sidebar).not.toHaveClass(/open/);
 		}
 
-		// 4. SettingsPanel <dialog>: ONLY 3 tabs (Alerts, Theme, Advanced) & no McpAddForm
+		// 4. SettingsPanel <dialog>: 4 focused tabs (Alerts, Theme, Privacy, Advanced) & no McpAddForm
 		const dialog = await openSettingsDialog(page);
 		const tabs = dialog.getByRole("tab");
-		await expect(tabs).toHaveCount(3);
-		await expect(tabs).toHaveText(["Alerts", "Theme", "Advanced"]);
+		await expect(tabs).toHaveCount(4);
+		await expect(tabs).toHaveText(["Alerts", "Theme", "Privacy", "Advanced"]);
 
 		// Verify tab navigation across all 3 tabs
 		await dialog.getByRole("tab", { name: "Alerts" }).click();

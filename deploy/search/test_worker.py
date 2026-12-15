@@ -394,7 +394,7 @@ class SearchWorkerTest(unittest.TestCase):
                 with patch.object(worker, "verify_exit"):
                     status, body = post("/status", b"{}", auth_headers)
                     self.assertEqual(status, 200)
-                    self.assertEqual(json.loads(body), {"mullvad": True})
+                    self.assertEqual(json.loads(body), {"mullvad": True, "provider": "brave"})
 
                 # 200 /search
                 with patch.object(
@@ -552,6 +552,119 @@ class SearchWorkerTest(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(timeout=2)
+
+    def test_status_provider_check_backend_and_allowlisted_503_diagnostics(self):
+        out, err = io.StringIO(), io.StringIO()
+
+        def run_status_server(provider, key, fn):
+            server = worker.create_server(CANARY_TOKEN, key, provider, bind="127.0.0.1", port=0)
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+            thread.start()
+            auth_headers = {
+                "Authorization": f"Bearer {CANARY_TOKEN}",
+                "Content-Type": "application/json",
+            }
+            try:
+                def post_status(payload):
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                    try:
+                        conn.request("POST", "/status", body=json.dumps(payload).encode(), headers=auth_headers)
+                        resp = conn.getresponse()
+                        return resp.status, json.loads(resp.read())
+                    finally:
+                        conn.close()
+                fn(post_status)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            # 1. SearXNG provider: check_backend=True probes /healthz (and falls back to HEAD / on 404)
+            def check_searxng(post_status):
+                with patch.object(worker, "verify_exit"):
+                    with patch.object(worker, "HTTPConnection") as conn_cls:
+                        resp_ok = Mock(status=200)
+                        resp_ok.read.return_value = b"ok"
+                        conn_cls.return_value.getresponse.return_value = resp_ok
+                        status, data = post_status({"check_backend": True})
+                        self.assertEqual(status, 200)
+                        self.assertEqual(data, {"mullvad": True, "provider": "searxng"})
+                        conn_cls.assert_called_once_with("127.0.0.1", 8988, timeout=2)
+                        conn_cls.return_value.request.assert_called_once_with(
+                            "GET", "/healthz", headers={"X-Forwarded-For": "127.0.0.1"}
+                        )
+
+                    # Fallback to HEAD / when /healthz returns 404
+                    with patch.object(worker, "HTTPConnection") as conn_cls:
+                        resp_404 = Mock(status=404)
+                        resp_404.read.return_value = b"not found"
+                        resp_200 = Mock(status=200)
+                        resp_200.read.return_value = b""
+                        conn_cls.return_value.getresponse.side_effect = [resp_404, resp_200]
+                        status, data = post_status({"check_backend": True})
+                        self.assertEqual(status, 200)
+                        self.assertEqual(data, {"mullvad": True, "provider": "searxng"})
+                        self.assertEqual(conn_cls.return_value.request.call_count, 2)
+                        self.assertEqual(conn_cls.return_value.request.call_args_list[1].args[:2], ("HEAD", "/"))
+
+                    # Backend unreachable -> 503 with allowlisted searxng_search stage & code
+                    with patch.object(worker, "HTTPConnection") as conn_cls:
+                        conn_cls.return_value.getresponse.side_effect = ConnectionRefusedError(CANARY_EXC_MSG)
+                        status, data = post_status({"check_backend": True})
+                        self.assertEqual(status, 503)
+                        self.assertEqual(data["code"], "proxy_connect_error")
+                        self.assertEqual(data["stage"], "searxng_search")
+                        self.assertEqual(data["provider"], "searxng")
+                        self.assertIn(data["code"], worker.ALLOWED_ERROR_TYPES)
+                        self.assertIn(data["stage"], worker.ALLOWED_STAGES)
+                        self.assertIn(data["provider"], worker.ALLOWED_PROVIDERS)
+
+                # Exit check failure -> 503 with exit_check stage & zero canary leak
+                with patch.object(
+                    worker,
+                    "verify_exit",
+                    side_effect=worker.StageError(
+                        CANARY_EXC_MSG, stage="exit_check", error_type="exit_unverified"
+                    ),
+                ):
+                    status, data = post_status({})
+                    self.assertEqual(status, 503)
+                    self.assertEqual(data["code"], "exit_unverified")
+                    self.assertEqual(data["stage"], "exit_check")
+                    self.assertEqual(data["provider"], "searxng")
+
+                # Invalid non-bool check_backend -> 503 http_parse/invalid_request
+                status, data = post_status({"check_backend": "yes"})
+                self.assertEqual(status, 503)
+                self.assertEqual(data["stage"], "http_parse")
+                self.assertEqual(data["code"], "invalid_request")
+
+            run_status_server("searxng", "", check_searxng)
+
+            # 2. Brave provider: check_backend=True validates key locally without network calls
+            def check_brave_valid(post_status):
+                with patch.object(worker, "verify_exit"), patch.object(worker, "proxy_get") as proxy_mock:
+                    status, data = post_status({"check_backend": True})
+                    self.assertEqual(status, 200)
+                    self.assertEqual(data, {"mullvad": True, "provider": "brave"})
+                    proxy_mock.assert_not_called()
+
+            run_status_server("brave", CANARY_KEY, check_brave_valid)
+
+            def check_brave_missing_key(post_status):
+                with patch.object(worker, "verify_exit"), patch.object(worker, "proxy_get") as proxy_mock:
+                    status, data = post_status({"check_backend": True})
+                    self.assertEqual(status, 503)
+                    self.assertEqual(data["code"], "auth_failed")
+                    self.assertEqual(data["stage"], "brave_search")
+                    self.assertEqual(data["provider"], "brave")
+                    proxy_mock.assert_not_called()
+
+            run_status_server("brave", "", check_brave_missing_key)
+
+        self.assert_zero_leak(out.getvalue(), err.getvalue())
 
 
 if __name__ == "__main__":
