@@ -3,22 +3,29 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	closePanel,
 	destroyAll,
+	formatTerminalTabTitle,
 	getScrollback,
 	getScrollbackSize,
+	getTerminalBufferText,
+	getTerminalLastCommandOutput,
+	getTerminalSelectionText,
 	handlePtyCreated,
 	handlePtyDeleted,
 	handlePtyError,
 	handlePtyExited,
 	handlePtyList,
 	handlePtyOutput,
+	handlePtyTitle,
 	onOutput,
 	openPanel,
+	registerTerminalAdapter,
 	renameTab,
 	requestCloseTab,
 	requestCreateTab,
 	switchTab,
 	terminalState,
 	togglePanel,
+	unregisterTerminalAdapter,
 } from "../../../src/lib/frontend/stores/terminal.svelte.js";
 import type { RelayMessage } from "../../../src/lib/frontend/types.js";
 
@@ -619,5 +626,101 @@ describe("openPanel / closePanel", () => {
 		terminalState.panelOpen = true;
 		closePanel();
 		expect(terminalState.panelOpen).toBe(false);
+	});
+});
+
+// ─── handlePtyTitle & formatTerminalTabTitle ────────────────────────────────
+
+describe("handlePtyTitle and formatTerminalTabTitle", () => {
+	it("updates tab title dynamically when customTitle is not set", () => {
+		handlePtyCreated(ptyCreatedMsg("pty1"));
+		expect(terminalState.tabs.get("pty1")?.title).toBe("Terminal 1");
+
+		handlePtyTitle({
+			type: "pty_title",
+			ptyId: "pty1",
+			title: "ethan@devbox: /home/ethan/Projects/PrivateConduit-Testing",
+		});
+		expect(terminalState.tabs.get("pty1")?.title).toBe(
+			"ethan@devbox: /home/ethan/Projects/PrivateConduit-Testing",
+		);
+	});
+
+	it("preserves manual renameTab() lock against subsequent pty_title updates", () => {
+		handlePtyCreated(ptyCreatedMsg("pty1"));
+		renameTab("pty1", "My Build Shell");
+		expect(terminalState.tabs.get("pty1")?.customTitle).toBe(true);
+
+		handlePtyTitle({
+			type: "pty_title",
+			ptyId: "pty1",
+			title: "ethan@devbox: ~/other",
+		});
+		expect(terminalState.tabs.get("pty1")?.title).toBe("My Build Shell");
+	});
+
+	it("ignores empty, control-only, or unknown ptyId title updates", () => {
+		handlePtyCreated(ptyCreatedMsg("pty1"));
+		handlePtyTitle({
+			type: "pty_title",
+			ptyId: "pty1",
+			title: "   \x00\x07\x1b  ",
+		});
+		expect(terminalState.tabs.get("pty1")?.title).toBe("Terminal 1");
+
+		handlePtyTitle({
+			type: "pty_title",
+			ptyId: "missing",
+			title: "vim",
+		});
+		expect(terminalState.tabs.has("missing")).toBe(false);
+	});
+
+	it("compacts verbose user@host paths cleanly for narrow mobile display", () => {
+		expect(
+			formatTerminalTabTitle(
+				"ethan@devbox: /home/ethan/Projects/PrivateConduit-Testing",
+			),
+		).toBe("PrivateConduit-Testing");
+		expect(formatTerminalTabTitle("ethan@devbox: ~")).toBe("~");
+		expect(formatTerminalTabTitle("ethan@devbox: ~/app")).toBe("~/app");
+		expect(formatTerminalTabTitle("vim src/app.ts")).toBe("vim src/app.ts");
+		expect(formatTerminalTabTitle("Terminal 1")).toBe("Terminal 1");
+	});
+});
+
+// ─── Copy / Buffer / Last-Command store helpers ─────────────────────────────
+
+describe("terminal copy helpers with adapter and scrollback fallback", () => {
+	it("falls back to ANSI-stripped scrollback without 16 KiB truncation banner", () => {
+		handlePtyCreated(ptyCreatedMsg("pty1"));
+		handlePtyOutput({
+			type: "pty_output",
+			ptyId: "pty1",
+			data: "$ echo first\r\nfirst-out\r\n$ \x1b[32mecho second\x1b[0m\r\nsecond-line-1\r\nsecond-line-2\r\n$ ",
+		});
+
+		expect(getTerminalSelectionText("pty1")).toBe("");
+		expect(getTerminalBufferText("pty1", 3)).toBe(
+			"second-line-1\nsecond-line-2\n$",
+		);
+		expect(getTerminalLastCommandOutput("pty1")).toBe(
+			"$ echo second\nsecond-line-1\nsecond-line-2",
+		);
+	});
+
+	it("delegates selection, buffer, and last-command extraction to registered adapter", () => {
+		handlePtyCreated(ptyCreatedMsg("pty2"));
+		registerTerminalAdapter("pty2", {
+			paste: vi.fn(),
+			getSelectionText: vi.fn(() => "picked text"),
+			getBufferText: vi.fn((n) => `buf:${n}`),
+			getLastCommandOutput: vi.fn(() => "$ ls\nfile.ts"),
+		});
+
+		expect(getTerminalSelectionText("pty2")).toBe("picked text");
+		expect(getTerminalBufferText("pty2", 25)).toBe("buf:25");
+		expect(getTerminalLastCommandOutput("pty2")).toBe("$ ls\nfile.ts");
+		unregisterTerminalAdapter("pty2");
 	});
 });

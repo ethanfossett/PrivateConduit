@@ -6,10 +6,13 @@
 // them: the relay re-lists a session's terminals and reconnects with a cursor to
 // replay buffered output (see handlers/terminal.ts).
 //
-// The connect stream mixes two kinds of text frames:
-//   - raw terminal output (ANSI bytes) → forwarded to browsers as pty_output
-//   - JSON control frames (`attached`, `replay_complete`, `controller_changed`,
-//     `resized`, `exited`, …) → consumed by the relay, never forwarded
+// The connect stream uses WebSocket opcodes to separate data and control:
+//   - BINARY frames (`isBinary === true`) → raw terminal stdout/replay bytes
+//     (never JSON-parsed; forwarded to browsers as pty_output)
+//   - TEXT frames (`isBinary === false`) → JSON control envelopes (`attached`,
+//     `replay_complete`, `controller_changed`, `resized`, `exited`,
+//     `title_changed`, `foreground_process_changed`, …) consumed by the relay
+//     and never forwarded verbatim into xterm
 // Binary frames beginning with 0x00 are legacy cursor metadata and are dropped.
 
 import type { Logger } from "../logger.js";
@@ -29,6 +32,7 @@ export interface PtyUpstreamDeps {
 		appendScrollback(ptyId: string, text: string): void;
 		markExited(ptyId: string, exitCode: number): void;
 		hasSession(ptyId: string): boolean;
+		setTitle?(ptyId: string, title: string): void;
 	};
 	wsHandler: {
 		broadcast(msg: RelayMessage): void;
@@ -91,9 +95,11 @@ function getInFlightPtyConnects(
 }
 
 /**
- * Control frame types emitted by the persistent-PTY connect stream. Any JSON
- * object frame whose `type` is in this set is consumed by the relay rather than
- * forwarded as terminal output.
+ * Control frame types emitted by the persistent-PTY connect stream.
+ * Used as the conservative fallback when `isBinary` is unavailable (legacy/test
+ * callers). On live WebSocket TEXT frames (`isBinary === false`), ANY JSON
+ * object with a string `type` is classified as a control frame so future
+ * upstream control envelopes never leak into terminal output.
  */
 export const PTY_CONTROL_TYPES: ReadonlySet<string> = new Set([
 	"attached",
@@ -104,30 +110,62 @@ export const PTY_CONTROL_TYPES: ReadonlySet<string> = new Set([
 	"detached",
 	"error",
 	"ready",
+	"title_changed",
+	"foreground_process_changed",
+	"cwd_changed",
+	"bell",
+	"pong",
+	"status",
+	"exit",
 ]);
+
+/** Maximum allowed length for a sanitized PTY title. */
+const MAX_PTY_TITLE_LENGTH = 120;
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional sanitization of terminal title control bytes
+const PTY_TITLE_CONTROL_RE = /[\x00-\x1f\x7f]/g;
+
+/**
+ * Sanitize an upstream `title_changed` title string: strip ASCII control
+ * characters (`0x00–0x1f`, `0x7f`), trim whitespace, and cap at 120 chars.
+ * Returns `""` when the title is missing or empty after sanitization.
+ */
+export function sanitizePtyTitle(raw: unknown): string {
+	if (typeof raw !== "string") return "";
+	return raw
+		.replace(PTY_TITLE_CONTROL_RE, "")
+		.trim()
+		.slice(0, MAX_PTY_TITLE_LENGTH)
+		.trim();
+}
 
 /** A parsed persistent-PTY control frame. */
 export interface PtyControlFrame {
 	type: string;
 	exitCode?: number;
 	endOffset?: number;
+	title?: string;
 	[key: string]: unknown;
 }
 
 /**
- * Classify an incoming frame from the persistent-PTY connect stream.
+ * Classify an incoming frame from the persistent-PTY connect stream using
+ * opcode-first framing:
  *
- * Returns `{ kind: "control", frame }` for JSON control frames, `null` for
- * frames that should be skipped entirely (empty / 0x00 cursor metadata), or
- * `{ kind: "output", text }` for terminal output.
- *
- * Detection is intentionally conservative: a frame is only treated as a
- * control frame when it parses as a JSON object with a string `type` that is a
- * known control type. Any other frame (including JSON-looking terminal output)
- * is forwarded verbatim.
+ * - Empty frames or legacy `0x00`-prefixed cursor metadata → `null`.
+ * - `isBinary === true` (OpenCode v2 terminal stdout/replay) → ALWAYS
+ *   `{ kind: "output", text }` (never JSON-parsed, preventing stdout from
+ *   spoofing control frames like `exited` and preserving `curl | jq` / JSON).
+ * - `isBinary === false` (OpenCode v2 control channel, WS TEXT frame) →
+ *   parse JSON object; if `typeof parsed.type === "string"`, return
+ *   `{ kind: "control", frame }` for ALL types (known & unknown/future) so
+ *   raw JSON never leaks into `xterm.write()` or scrollback.
+ * - `isBinary === undefined` (legacy/unit-test callers) → conservative
+ *   fallback checking `PTY_CONTROL_TYPES`.
  */
 export function classifyPtyFrame(
 	data: RawData,
+	isBinary?: boolean,
 ):
 	| { kind: "control"; frame: PtyControlFrame }
 	| { kind: "output"; text: string }
@@ -137,6 +175,8 @@ export function classifyPtyFrame(
 		buf = data;
 	} else if (typeof data === "string") {
 		buf = Buffer.from(data);
+	} else if (Array.isArray(data)) {
+		buf = Buffer.concat(data);
 	} else {
 		buf = Buffer.from(data as ArrayBuffer);
 	}
@@ -145,8 +185,14 @@ export function classifyPtyFrame(
 	// Legacy cursor metadata: 0x00-prefixed binary frame.
 	if (buf[0] === 0x00) return null;
 
-	const text = buf.toString();
+	const text = buf.toString("utf8");
 	if (!text) return null;
+
+	// Binary WebSocket frames carry raw terminal output/replay only — never
+	// interpret them as JSON control frames.
+	if (isBinary === true) {
+		return { kind: "output", text };
+	}
 
 	// Only look at frames that could be JSON objects.
 	const first = text.charCodeAt(0);
@@ -155,8 +201,10 @@ export function classifyPtyFrame(
 			const parsed: unknown = JSON.parse(text);
 			if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
 				const type = (parsed as { type?: unknown }).type;
-				if (typeof type === "string" && PTY_CONTROL_TYPES.has(type)) {
-					return { kind: "control", frame: parsed as PtyControlFrame };
+				if (typeof type === "string") {
+					if (isBinary === false || PTY_CONTROL_TYPES.has(type)) {
+						return { kind: "control", frame: parsed as PtyControlFrame };
+					}
 				}
 			}
 		} catch {
@@ -360,30 +408,44 @@ async function connectPtyUpstreamOnce(
 		}, 10_000);
 
 		// Install message handler BEFORE "open" fires.
-		upstream.on("message", (data: RawData) => {
-			const classified = classifyPtyFrame(data);
+		upstream.on("message", (data: RawData, isBinary?: boolean) => {
+			const classified = classifyPtyFrame(data, isBinary);
 			if (classified === null) return;
 
 			if (classified.kind === "control") {
-				if (classified.frame.type === "attached") {
-					const attachmentID = classified.frame["attachmentID"];
+				const { frame } = classified;
+				if (frame.type === "attached") {
+					const attachmentID = frame["attachmentID"];
 					if (typeof attachmentID === "string") {
 						ptyManager.setAttachmentID(
 							ptyId,
 							attachmentID,
-							classified.frame["inputProtocol"] === 1 ? 1 : 0,
+							frame["inputProtocol"] === 1 ? 1 : 0,
 						);
 					}
 					connected = true;
 					clearTimeout(connectTimeout);
 					resolve();
+					return;
 				}
-				if (classified.frame.type === "exited") {
-					const code =
-						typeof classified.frame.exitCode === "number"
-							? classified.frame.exitCode
-							: 0;
+				if (frame.type === "exited") {
+					const code = typeof frame.exitCode === "number" ? frame.exitCode : 0;
 					broadcastExit(code);
+					return;
+				}
+				if (frame.type === "title_changed") {
+					const title = sanitizePtyTitle(frame.title);
+					if (title) {
+						ptyManager.setTitle?.(ptyId, title);
+						wsHandler.broadcast({ type: "pty_title", ptyId, title });
+					}
+					return;
+				}
+				if (
+					frame.type === "foreground_process_changed" ||
+					!PTY_CONTROL_TYPES.has(frame.type)
+				) {
+					log.debug(`PTY control frame (${ptyId}): ${frame.type}`);
 				}
 				return;
 			}

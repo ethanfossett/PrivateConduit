@@ -454,6 +454,7 @@ export class MockOpenCodeServer {
 	private exactQueues = new Map<string, QueuedRestResponse[]>();
 	private normalizedQueues = new Map<string, QueuedRestResponse[]>();
 	private ptyQueues = new Map<string, PtyInteraction[]>();
+	private ptySockets = new Map<string, WebSocket>();
 	private sseClients = new Set<ServerResponse>();
 	private keepaliveIntervals = new Set<ReturnType<typeof setInterval>>();
 
@@ -608,6 +609,7 @@ export class MockOpenCodeServer {
 		this.exactQueues.clear();
 		this.normalizedQueues.clear();
 		this.ptyQueues.clear();
+		this.ptySockets.clear();
 		this.sseSegments = [[]];
 		this.promptsFired = 0;
 		this.ptyCounter = 0;
@@ -2082,6 +2084,12 @@ export class MockOpenCodeServer {
 
 		if (!queue || queue.length === 0) {
 			wss.handleUpgrade(req, socket, head, (ws) => {
+				this.ptySockets.set(ptyId, ws);
+				ws.on("close", () => {
+					if (this.ptySockets.get(ptyId) === ws) {
+						this.ptySockets.delete(ptyId);
+					}
+				});
 				if (ws.readyState === WebSocket.OPEN) {
 					ws.send(
 						JSON.stringify({
@@ -2132,6 +2140,30 @@ export class MockOpenCodeServer {
 				if (nextInput >= 0) currentQueue.splice(nextInput, 1);
 			});
 		});
+	}
+
+	/**
+	 * Inject a raw WebSocket frame on an active mock PTY upstream socket.
+	 * Pass `{ binary: true }` to emulate OpenCode v2 binary stdout frames or
+	 * `{ binary: false }` to emulate WS TEXT JSON control frames.
+	 */
+	sendPtyFrame(
+		ptyId: string,
+		data: string | Buffer,
+		options?: { binary?: boolean },
+	): boolean {
+		const ws = this.ptySockets.get(ptyId);
+		if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+		if (options?.binary) {
+			ws.send(Buffer.isBuffer(data) ? data : Buffer.from(data, "utf8"), {
+				binary: true,
+			});
+		} else {
+			ws.send(typeof data === "string" ? data : data.toString("utf8"), {
+				binary: false,
+			});
+		}
+		return true;
 	}
 
 	private async replayPtyOutput(ptyId: string, ws: WebSocket): Promise<void> {

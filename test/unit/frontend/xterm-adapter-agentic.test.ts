@@ -9,13 +9,24 @@ interface MockLine {
 	isWrapped?: boolean;
 }
 
+interface MockMarker {
+	id: number;
+	line: number;
+	isDisposed: boolean;
+	dispose: ReturnType<typeof vi.fn>;
+	onDispose: ReturnType<typeof vi.fn>;
+}
+
 interface MockTerminalController {
 	cols: number;
 	rows: number;
 	selection: string;
 	baseY: number;
 	cursorY: number;
+	bufferType: "normal" | "alternate";
 	lines: MockLine[];
+	markers: MockMarker[];
+	emitData: (data: string) => void;
 	clear: ReturnType<typeof vi.fn>;
 	focus: ReturnType<typeof vi.fn>;
 	paste: ReturnType<typeof vi.fn>;
@@ -27,6 +38,7 @@ interface MockTerminalController {
 	loadAddon: ReturnType<typeof vi.fn>;
 	onData: ReturnType<typeof vi.fn>;
 	onResize: ReturnType<typeof vi.fn>;
+	registerMarker: ReturnType<typeof vi.fn>;
 }
 
 const mockTerminalState = vi.hoisted(() => ({
@@ -50,7 +62,11 @@ vi.mock("@xterm/xterm", () => ({
 		private selection = "";
 		private baseY = 0;
 		private cursorY = 0;
+		private bufferType: "normal" | "alternate" = "normal";
 		private lines: MockLine[] = [];
+		private dataListeners: Array<(data: string) => void> = [];
+		private markers: MockMarker[] = [];
+		private nextMarkerId = 1;
 
 		clear = vi.fn(() => {
 			this.lines = [];
@@ -65,8 +81,29 @@ vi.mock("@xterm/xterm", () => ({
 		open = vi.fn();
 		dispose = vi.fn();
 		loadAddon = vi.fn();
-		onData = vi.fn();
+		onData = vi.fn((cb: (data: string) => void) => {
+			this.dataListeners.push(cb);
+			return {
+				dispose: () => {
+					this.dataListeners = this.dataListeners.filter((fn) => fn !== cb);
+				},
+			};
+		});
 		onResize = vi.fn();
+		registerMarker = vi.fn((cursorYOffset = 0) => {
+			const marker: MockMarker = {
+				id: this.nextMarkerId++,
+				line: this.baseY + this.cursorY + cursorYOffset,
+				isDisposed: false,
+				dispose: vi.fn(() => {
+					marker.isDisposed = true;
+					marker.line = -1;
+				}),
+				onDispose: vi.fn(() => ({ dispose: vi.fn() })),
+			};
+			this.markers.push(marker);
+			return marker;
+		});
 
 		constructor() {
 			const self = this;
@@ -101,11 +138,23 @@ vi.mock("@xterm/xterm", () => ({
 				set cursorY(v: number) {
 					self.cursorY = v;
 				},
+				get bufferType() {
+					return self.bufferType;
+				},
+				set bufferType(v: "normal" | "alternate") {
+					self.bufferType = v;
+				},
 				get lines() {
 					return self.lines;
 				},
 				set lines(v: MockLine[]) {
 					self.lines = v;
+				},
+				get markers() {
+					return self.markers;
+				},
+				emitData(data: string) {
+					for (const fn of [...self.dataListeners]) fn(data);
 				},
 				clear: this.clear,
 				focus: this.focus,
@@ -118,6 +167,7 @@ vi.mock("@xterm/xterm", () => ({
 				loadAddon: this.loadAddon,
 				onData: this.onData,
 				onResize: this.onResize,
+				registerMarker: this.registerMarker,
 			};
 		}
 
@@ -129,6 +179,9 @@ vi.mock("@xterm/xterm", () => ({
 			const self = this;
 			return {
 				active: {
+					get type() {
+						return self.bufferType;
+					},
 					get baseY() {
 						return self.baseY;
 					},
@@ -354,6 +407,93 @@ describe("XtermAdapter agentic methods", () => {
 		expect(adapter.getBufferText(2)).toBe(
 			"wrapped-part-1-wrapped-part-2\nline 3",
 		);
+	});
+
+	it("preserves trailing spaces at soft-wrap seams without injecting 16 KiB banner", () => {
+		ctrl.lines = [
+			{ text: "foo bar " },
+			{ text: "baz   ", isWrapped: true },
+			{ text: "alpha " },
+			{ text: "beta ", isWrapped: true },
+			{ text: "gamma   ", isWrapped: true },
+		];
+
+		expect(adapter.getBufferText(50)).toBe("foo bar baz\nalpha beta gamma");
+
+		// Over 16 KiB clipboard copy must NOT inject the agent truncation banner
+		const bigLines: MockLine[] = Array.from({ length: 400 }, (_, i) => ({
+			text: `row-${String(i).padStart(4, "0")}-${"x".repeat(60)}`,
+		}));
+		ctrl.lines = bigLines;
+		const full = adapter.getBufferText(Number.POSITIVE_INFINITY);
+		expect(full).not.toContain("[...truncated to last 16 KB...]");
+		expect(full).toContain("row-0000-");
+		expect(full).toContain("row-0399-");
+	});
+
+	it("tracks last command via registerMarker(0) on Enter, falls back to prevCmdMarker, prompt heuristic, and 25 lines", () => {
+		// 1. Marker-based extraction on Enter
+		ctrl.baseY = 0;
+		ctrl.cursorY = 0;
+		ctrl.lines = [{ text: "$ echo one" }];
+		ctrl.emitData("\r"); // marker 1 pinned at line 0
+
+		ctrl.lines = [
+			{ text: "$ echo one" },
+			{ text: "one" },
+			{ text: "$ echo two" },
+		];
+		ctrl.cursorY = 2;
+		ctrl.emitData("\r"); // marker 2 pinned at line 2
+
+		ctrl.lines = [
+			{ text: "$ echo one" },
+			{ text: "one" },
+			{ text: "$ echo two" },
+			{ text: "two-a" },
+			{ text: "two-b" },
+			{ text: "$ " },
+		];
+		ctrl.cursorY = 5;
+		expect(adapter.getLastCommandOutput()).toBe("$ echo two\ntwo-a\ntwo-b");
+
+		// 2. Empty Enter falls back to prevCmdMarker
+		ctrl.emitData("\r"); // marker 3 pinned at line 5 ("$ "), prev is marker 2 (line 2)
+		ctrl.lines = [...ctrl.lines, { text: "$ " }];
+		ctrl.cursorY = 6;
+		expect(adapter.getLastCommandOutput()).toBe("$ echo two\ntwo-a\ntwo-b");
+
+		// 3. Clear disposes command markers
+		adapter.clear();
+		expect(ctrl.markers.every((m) => m.isDisposed)).toBe(true);
+
+		// 4. Alternate buffer (e.g. vim/htop) does NOT register markers
+		const countBefore = ctrl.registerMarker.mock.calls.length;
+		ctrl.bufferType = "alternate";
+		ctrl.emitData("\r");
+		expect(ctrl.registerMarker.mock.calls.length).toBe(countBefore);
+		ctrl.bufferType = "normal";
+
+		// 5. Prompt-heuristic fallback when no markers exist (reattached scrollback)
+		ctrl.lines = [
+			{ text: "ethan@devbox:~/proj$ git status" },
+			{ text: "On branch testing" },
+			{ text: "nothing to commit" },
+			{ text: "ethan@devbox:~/proj$ " },
+		];
+		expect(adapter.getLastCommandOutput()).toBe(
+			"ethan@devbox:~/proj$ git status\nOn branch testing\nnothing to commit",
+		);
+
+		// 6. 25-line fallback when neither markers nor recognizable prompts exist
+		ctrl.lines = Array.from({ length: 40 }, (_, i) => ({
+			text: `raw-log-line-${i}`,
+		}));
+		const fallback = adapter.getLastCommandOutput(25);
+		expect(fallback.split("\n")).toHaveLength(25);
+		expect(fallback).toContain("raw-log-line-15");
+		expect(fallback).toContain("raw-log-line-39");
+		expect(fallback).not.toContain("raw-log-line-14");
 	});
 
 	it("extractForAgent prefers selection when available and falls back to recent buffer", () => {

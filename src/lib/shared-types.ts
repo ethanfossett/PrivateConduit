@@ -687,6 +687,7 @@ export type RelayMessage =
 	// ── PTY / Terminal ─────────────────────────────────────────────────────
 	| { type: "pty_created"; pty: PtyInfo }
 	| { type: "pty_output"; ptyId: string; data: string }
+	| { type: "pty_title"; ptyId: string; title: string }
 	| { type: "pty_exited"; ptyId: string; exitCode: number }
 	| { type: "pty_deleted"; ptyId: string }
 	| { type: "pty_list"; ptys: PtyInfo[] }

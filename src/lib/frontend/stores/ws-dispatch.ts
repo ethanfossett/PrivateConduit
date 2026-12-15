@@ -71,6 +71,7 @@ const DIRECT_HANDLERS: DirectHandlerMap = {
 	pty_list: terminal.handlePtyList,
 	pty_created: terminal.handlePtyCreated,
 	pty_output: terminal.handlePtyOutput,
+	pty_title: terminal.handlePtyTitle,
 	pty_exited: terminal.handlePtyExited,
 	pty_deleted: terminal.handlePtyDeleted,
 	agent_list: discovery.handleAgentList,

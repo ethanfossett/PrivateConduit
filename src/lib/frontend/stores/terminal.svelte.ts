@@ -7,12 +7,17 @@ import { STATUS_MESSAGE_MS } from "../ui-constants.js";
 import {
 	capTerminalOutput,
 	countExtractedLines,
+	extractLastCommandFromLines,
+	formatTerminalTabTitle,
 	MAX_AGENT_TERMINAL_BYTES,
+	sanitizeTabTitle,
 	stripAnsi,
 	type TerminalExtractOptions,
 	type TerminalExtractResult,
 	type TerminalSearchResult,
 } from "../utils/terminal-text.js";
+
+export { formatTerminalTabTitle };
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 
@@ -57,6 +62,11 @@ function setTemporaryStatusMessage(message: string): void {
 	}, STATUS_MESSAGE_MS);
 }
 
+/** Display a temporary terminal status banner that clears automatically. */
+export function setTerminalStatusMessage(message: string): void {
+	setTemporaryStatusMessage(message);
+}
+
 // ─── Terminal adapter registry ──────────────────────────────────────────────
 // The xterm adapter lives inside TerminalTab; toolbar actions (Paste) need a
 // handle to the active terminal. Non-reactive — adapters are imperative.
@@ -71,6 +81,9 @@ export interface RegisteredTerminalAdapter {
 		direction?: "next" | "prev",
 	): TerminalSearchResult;
 	hasSelection?(): boolean;
+	getSelectionText?(): string;
+	getBufferText?(maxLines?: number): string;
+	getLastCommandOutput?(fallbackLines?: number): string;
 }
 
 const terminalAdapters = new Map<string, RegisteredTerminalAdapter>();
@@ -144,6 +157,55 @@ export function hasTerminalSelection(ptyId: string | null): boolean {
 	if (!ptyId) return false;
 	const adapter = terminalAdapters.get(ptyId);
 	return adapter?.hasSelection?.() ?? false;
+}
+
+/** Return the active xterm text selection (ANSI-stripped), or empty string. */
+export function getTerminalSelectionText(ptyId: string | null): string {
+	if (!ptyId) return "";
+	const adapter = terminalAdapters.get(ptyId);
+	return adapter?.getSelectionText?.() ?? "";
+}
+
+/**
+ * Return the last `maxLines` logical lines from the active terminal buffer
+ * (ANSI-stripped, wrap-safe, with NO 16 KiB agent truncation banner).
+ * Falls back to the in-memory scrollback buffer when no full adapter is mounted.
+ */
+export function getTerminalBufferText(
+	ptyId: string | null,
+	maxLines = 50,
+): string {
+	if (!ptyId || maxLines <= 0) return "";
+	const adapter = terminalAdapters.get(ptyId);
+	if (adapter?.getBufferText) {
+		return adapter.getBufferText(maxLines);
+	}
+	const raw = stripAnsi(getScrollback(ptyId).join(""));
+	const lines = raw.split("\n");
+	while (lines.length > 0 && (lines[lines.length - 1] ?? "").trim() === "") {
+		lines.pop();
+	}
+	const slice = Number.isFinite(maxLines) ? lines.slice(-maxLines) : lines;
+	return slice.join("\n");
+}
+
+/**
+ * Return the most recent command and its output from the active terminal,
+ * using xterm command markers when mounted and falling back to prompt
+ * detection + last `fallbackLines` lines on scrollback.
+ */
+export function getTerminalLastCommandOutput(
+	ptyId: string | null,
+	fallbackLines = 25,
+): string {
+	if (!ptyId) return "";
+	const adapter = terminalAdapters.get(ptyId);
+	if (adapter?.getLastCommandOutput) {
+		return adapter.getLastCommandOutput(fallbackLines);
+	}
+	const raw = stripAnsi(getScrollback(ptyId).join(""));
+	const lines = raw.split("\n");
+	return extractLastCommandFromLines(lines, fallbackLines);
 }
 
 /**
@@ -412,6 +474,23 @@ export function handlePtyOutput(
 	}
 }
 
+export function handlePtyTitle(
+	msg: Extract<RelayMessage, { type: "pty_title" }>,
+): void {
+	const { ptyId } = msg;
+	if (!ptyId || typeof msg.title !== "string") return;
+	const title = sanitizeTabTitle(msg.title);
+	if (!title) return;
+
+	const newTabs = new Map(terminalState.tabs);
+	const tab = newTabs.get(ptyId);
+	if (!tab || tab.customTitle) return;
+	if (tab.title === title) return;
+
+	newTabs.set(ptyId, { ...tab, title });
+	terminalState.tabs = newTabs;
+}
+
 export function handlePtyExited(
 	msg: Extract<RelayMessage, { type: "pty_exited" }>,
 ): void {
@@ -516,12 +595,12 @@ export function switchTab(ptyId: string): void {
 	}
 }
 
-/** Rename a tab. */
+/** Rename a tab and lock it against automatic shell `pty_title` updates. */
 export function renameTab(ptyId: string, title: string): void {
 	const newTabs = new Map(terminalState.tabs);
 	const tab = newTabs.get(ptyId);
 	if (tab) {
-		newTabs.set(ptyId, { ...tab, title });
+		newTabs.set(ptyId, { ...tab, title, customTitle: true });
 		terminalState.tabs = newTabs;
 	}
 }

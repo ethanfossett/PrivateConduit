@@ -7,7 +7,9 @@ import { createSilentLogger } from "../../../src/lib/logger.js";
 import {
 	classifyPtyFrame,
 	connectPtyUpstream,
+	PTY_CONTROL_TYPES,
 	type PtyUpstreamDeps,
+	sanitizePtyTitle,
 } from "../../../src/lib/relay/pty-upstream.js";
 
 // ─── Fake WebSocket ──────────────────────────────────────────────────────────
@@ -63,6 +65,7 @@ function createDeps(overrides?: Partial<PtyUpstreamDeps>) {
 			appendScrollback: vi.fn(),
 			markExited: vi.fn(),
 			hasSession: vi.fn().mockReturnValue(true),
+			setTitle: vi.fn(),
 		},
 		wsHandler: {
 			broadcast: vi.fn((msg) => broadcasts.push(msg)),
@@ -144,6 +147,67 @@ describe("classifyPtyFrame", () => {
 			kind: "output",
 			text,
 		});
+	});
+
+	it("always treats WS BINARY frames (isBinary === true) as raw output even for control-looking JSON", () => {
+		const exitedSpoof = '{"type":"exited","exitCode":42}';
+		expect(classifyPtyFrame(Buffer.from(exitedSpoof), true)).toEqual({
+			kind: "output",
+			text: exitedSpoof,
+		});
+
+		const titleJson = '{"type":"title_changed","title":"vim"}';
+		expect(classifyPtyFrame(Buffer.from(titleJson), true)).toEqual({
+			kind: "output",
+			text: titleJson,
+		});
+
+		const jqOutput = '{"type":"user","ok":true}';
+		expect(classifyPtyFrame(Buffer.from(jqOutput), true)).toEqual({
+			kind: "output",
+			text: jqOutput,
+		});
+	});
+
+	it("classifies ALL JSON objects with a string type on WS TEXT frames (isBinary === false) as control frames", () => {
+		for (const payload of [
+			'{"type":"title_changed","title":"ethan@host: ~/proj"}',
+			'{"type":"foreground_process_changed","process":"vim"}',
+			'{"type":"future_opencode_control_v3","seq":99}',
+		]) {
+			const res = classifyPtyFrame(Buffer.from(payload), false);
+			expect(res?.kind).toBe("control");
+		}
+		// Non-JSON text frames still pass through as output (e.g. mock/legacy servers).
+		expect(classifyPtyFrame(Buffer.from("$ "), false)).toEqual({
+			kind: "output",
+			text: "$ ",
+		});
+	});
+
+	it("includes expanded OpenCode v2 control types in PTY_CONTROL_TYPES for legacy undefined isBinary", () => {
+		for (const type of [
+			"title_changed",
+			"foreground_process_changed",
+			"cwd_changed",
+			"bell",
+			"pong",
+			"status",
+			"exit",
+		]) {
+			expect(PTY_CONTROL_TYPES.has(type)).toBe(true);
+			const res = classifyPtyFrame(Buffer.from(JSON.stringify({ type })));
+			expect(res?.kind).toBe("control");
+		}
+	});
+
+	it("sanitizes PTY titles by stripping control chars, trimming, and capping at 120 chars", () => {
+		expect(sanitizePtyTitle("  \x1b[0m\x07hello\tworld\x7f\n ")).toBe(
+			"[0mhelloworld",
+		);
+		expect(sanitizePtyTitle("   \x00\x1f  ")).toBe("");
+		expect(sanitizePtyTitle(123)).toBe("");
+		expect(sanitizePtyTitle("a".repeat(200))).toHaveLength(120);
 	});
 });
 
@@ -263,5 +327,121 @@ describe("connectPtyUpstream", () => {
 			ptyId: "pty_exit",
 			exitCode: 3,
 		});
+	});
+
+	it("consumes title_changed, foreground_process_changed, and unknown TEXT control frames without leaking to scrollback or pty_output", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn().mockResolvedValue({ ok: false, json: async () => ({}) }),
+		);
+		const { deps, broadcasts } = createDeps();
+		const promise = connectPtyUpstream(deps, "pty_title_test", { cursor: 0 });
+		await Promise.resolve();
+		await Promise.resolve();
+		const ws = FakeWebSocket.last();
+		ws.emit("open");
+		ws.emit(
+			"message",
+			Buffer.from(
+				'{"type":"attached","attachmentID":"controller-1","inputProtocol":1,"role":"controller"}',
+			),
+			false,
+		);
+		await promise;
+
+		// title_changed → sanitized, stored in ptyManager, broadcast as pty_title
+		ws.emit(
+			"message",
+			Buffer.from(
+				'{"type":"title_changed","title":"  ethan@box: /home/ethan/app\\u0007 "}',
+			),
+			false,
+		);
+		expect(deps.ptyManager.setTitle).toHaveBeenCalledWith(
+			"pty_title_test",
+			"ethan@box: /home/ethan/app",
+		);
+		expect(broadcasts).toContainEqual({
+			type: "pty_title",
+			ptyId: "pty_title_test",
+			title: "ethan@box: /home/ethan/app",
+		});
+
+		// Empty / control-only title_changed is ignored cleanly
+		ws.emit(
+			"message",
+			Buffer.from('{"type":"title_changed","title":"   \\u0000\\u001b "}'),
+			false,
+		);
+		expect(deps.ptyManager.setTitle).toHaveBeenCalledTimes(1);
+
+		// foreground_process_changed & future unknown control frames are consumed
+		ws.emit(
+			"message",
+			Buffer.from('{"type":"foreground_process_changed","process":"nvim"}'),
+			false,
+		);
+		ws.emit(
+			"message",
+			Buffer.from('{"type":"future_control_frame","foo":"bar"}'),
+			false,
+		);
+
+		await new Promise((r) => setTimeout(r, 25));
+		expect(deps.ptyManager.appendScrollback).not.toHaveBeenCalled();
+		expect(
+			broadcasts.some((b) => (b as { type?: string }).type === "pty_output"),
+		).toBe(false);
+	});
+
+	it("preserves binary stdout containing JSON control payloads and prevents exit spoofing", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn().mockResolvedValue({ ok: false, json: async () => ({}) }),
+		);
+		const { deps, broadcasts } = createDeps();
+		const promise = connectPtyUpstream(deps, "pty_bin", { cursor: 0 });
+		await Promise.resolve();
+		await Promise.resolve();
+		const ws = FakeWebSocket.last();
+		ws.emit("open");
+		ws.emit(
+			"message",
+			Buffer.from(
+				'{"type":"attached","attachmentID":"controller-1","inputProtocol":1,"role":"controller"}',
+			),
+			false,
+		);
+		await promise;
+
+		const spoofExit = '{"type":"exited","exitCode":42}';
+		const spoofTitle = '{"type":"title_changed","title":"spoofed"}';
+		ws.emit("message", Buffer.from(spoofExit), true);
+		ws.emit("message", Buffer.from(spoofTitle), true);
+
+		expect(deps.ptyManager.markExited).not.toHaveBeenCalled();
+		expect(deps.ptyManager.setTitle).not.toHaveBeenCalled();
+		expect(deps.ptyManager.appendScrollback).toHaveBeenCalledWith(
+			"pty_bin",
+			spoofExit,
+		);
+		expect(deps.ptyManager.appendScrollback).toHaveBeenCalledWith(
+			"pty_bin",
+			spoofTitle,
+		);
+
+		await new Promise((r) => setTimeout(r, 25));
+		expect(broadcasts).toContainEqual({
+			type: "pty_output",
+			ptyId: "pty_bin",
+			data: `${spoofExit}${spoofTitle}`,
+		});
+		expect(
+			broadcasts.some(
+				(b) =>
+					(b as { type?: string }).type === "pty_exited" ||
+					(b as { type?: string }).type === "pty_title",
+			),
+		).toBe(false);
 	});
 });

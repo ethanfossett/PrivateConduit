@@ -516,11 +516,15 @@ export async function handleClientConnected(
 	// ── PTY list + scrollback replay ─────────────────────────────────────
 	if (ptyManager.sessionCount > 0) {
 		const ptys = ptyManager.listSessions();
+		const ptysPayload = ptys.map((p) => {
+			const title = ptyManager.getSession(p.id)?.title;
+			return title ? { ...p, title } : p;
+		});
 		wsHandler.sendTo(clientId, {
 			type: "pty_list",
 			// PtyManager.listSessions() returns minimal {id, status} objects;
-			// the frontend only uses those fields from the pty_list message.
-			ptys: ptys as unknown as PtyInfo[],
+			// include session.title when set from live title_changed frames.
+			ptys: ptysPayload as unknown as PtyInfo[],
 		});
 		// Replay scrollback for each PTY to this specific client
 		for (const { id: ptyId } of ptys) {
@@ -533,6 +537,13 @@ export async function handleClientConnected(
 				});
 			}
 			const session = ptyManager.getSession(ptyId);
+			if (session?.title) {
+				wsHandler.sendTo(clientId, {
+					type: "pty_title",
+					ptyId,
+					title: session.title,
+				});
+			}
 			if (session?.exited) {
 				wsHandler.sendTo(clientId, {
 					type: "pty_exited",

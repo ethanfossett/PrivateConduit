@@ -2,7 +2,7 @@
 // Wraps @xterm/xterm (npm) with FitAddon. Implements TerminalAdapter interface.
 
 import { FitAddon } from "@xterm/addon-fit";
-import { Terminal } from "@xterm/xterm";
+import { type IDisposable, type IMarker, Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import type { TerminalAdapter } from "../types.js";
 
@@ -57,6 +57,8 @@ export const DEFAULT_XTERM_OPTIONS: Required<XtermAdapterOptions> = {
 import {
 	capTerminalOutput,
 	countExtractedLines,
+	extractLastCommandFromLines,
+	isBarePromptLine,
 	MAX_AGENT_TERMINAL_BYTES,
 	stripAnsi,
 	type TerminalExtractOptions,
@@ -109,6 +111,9 @@ export class XtermAdapter implements TerminalAdapter {
 	private disposed = false;
 	private lastSearchQuery = "";
 	private lastSearchMatchIndex = -1;
+	private prevCmdMarker: IMarker | null = null;
+	private lastCmdMarker: IMarker | null = null;
+	private onDataTrackingDisposable: IDisposable | null = null;
 
 	constructor(options?: XtermAdapterOptions) {
 		const mergedOpts = { ...DEFAULT_XTERM_OPTIONS, ...options };
@@ -124,6 +129,35 @@ export class XtermAdapter implements TerminalAdapter {
 
 		this.fitAddon = new FitAddon();
 		this.terminal.loadAddon(this.fitAddon);
+
+		// Track command submissions (Enter in normal buffer) with xterm markers
+		// so "Copy last command" can extract the exact command + output range.
+		this.onDataTrackingDisposable =
+			this.terminal.onData((data) => {
+				if (this.disposed) return;
+				if (data.includes("\r") || data.includes("\n")) {
+					this.recordCommandBoundary();
+				}
+			}) ?? null;
+	}
+
+	private recordCommandBoundary(): void {
+		if (this.disposed) return;
+		const activeBuffer = this.terminal.buffer?.active;
+		if (activeBuffer?.type === "alternate") return;
+		if (typeof this.terminal.registerMarker !== "function") return;
+		const marker = this.terminal.registerMarker(0);
+		if (!marker) return;
+		this.prevCmdMarker?.dispose();
+		this.prevCmdMarker = this.lastCmdMarker;
+		this.lastCmdMarker = marker;
+	}
+
+	private disposeCommandMarkers(): void {
+		this.prevCmdMarker?.dispose();
+		this.prevCmdMarker = null;
+		this.lastCmdMarker?.dispose();
+		this.lastCmdMarker = null;
 	}
 
 	/** Mount the terminal into a container element. */
@@ -186,9 +220,10 @@ export class XtermAdapter implements TerminalAdapter {
 		this.terminal.focus();
 	}
 
-	/** Clear the terminal scrollback buffer and reset search state. */
+	/** Clear the terminal scrollback buffer and reset search/command state. */
 	clear(): void {
 		if (this.disposed) return;
+		this.disposeCommandMarkers();
 		this.terminal.clear();
 		this.lastSearchQuery = "";
 		this.lastSearchMatchIndex = -1;
@@ -207,19 +242,30 @@ export class XtermAdapter implements TerminalAdapter {
 	}
 
 	/**
-	 * Walk the active xterm buffer, joining wrapped rows, trimming trailing
-	 * blank rows after the cursor, and returning the last `maxLines` logical
-	 * lines with an ANSI-stripping safety pass.
+	 * Walk the active xterm buffer and join soft-wrapped physical rows into
+	 * logical lines. Calls `translateToString(!continued)` so trailing spaces
+	 * are preserved across wrap seams and trimmed only on the final physical
+	 * row of each logical line.
 	 */
-	getBufferText(maxLines = 50): string {
-		if (this.disposed || maxLines <= 0) return "";
+	private getLogicalLines(): {
+		text: string;
+		startRowIndex: number;
+		lastRowIndex: number;
+	}[] {
 		const buffer = this.terminal.buffer.active;
-		const logicalLines: { text: string; lastRowIndex: number }[] = [];
+		const logicalLines: {
+			text: string;
+			startRowIndex: number;
+			lastRowIndex: number;
+		}[] = [];
 
 		for (let i = 0; i < buffer.length; i++) {
 			const line = buffer.getLine(i);
 			if (!line) continue;
-			const rowText = line.translateToString(true);
+			const nextLine =
+				i + 1 < buffer.length ? buffer.getLine(i + 1) : undefined;
+			const continued = Boolean(nextLine?.isWrapped);
+			const rowText = line.translateToString(!continued);
 			if (line.isWrapped && logicalLines.length > 0) {
 				const prev = logicalLines[logicalLines.length - 1];
 				if (prev) {
@@ -227,28 +273,101 @@ export class XtermAdapter implements TerminalAdapter {
 					prev.lastRowIndex = i;
 				}
 			} else {
-				logicalLines.push({ text: rowText, lastRowIndex: i });
+				logicalLines.push({
+					text: rowText,
+					startRowIndex: i,
+					lastRowIndex: i,
+				});
 			}
 		}
 
-		// Trim trailing blank rows (after baseY + cursorY as well as empty tail rows).
-		const cursorRow = buffer.baseY + buffer.cursorY;
+		return logicalLines;
+	}
+
+	/**
+	 * Walk the active xterm buffer, joining wrapped rows without dropping
+	 * spaces at wrap seams, trimming trailing blank logical lines, and
+	 * returning the last `maxLines` logical lines with ANSI stripped.
+	 * Never injects the 16 KiB agent truncation banner.
+	 */
+	getBufferText(maxLines = 50): string {
+		if (this.disposed || maxLines <= 0) return "";
+		const logicalLines = this.getLogicalLines();
+
 		while (logicalLines.length > 0) {
 			const last = logicalLines[logicalLines.length - 1];
-			if (!last) break;
-			if (last.text.trim() === "" && last.lastRowIndex >= cursorRow) {
-				logicalLines.pop();
-				continue;
-			}
-			if (last.text.trim() === "") {
-				logicalLines.pop();
-				continue;
-			}
-			break;
+			if (!last || last.text.trim() !== "") break;
+			logicalLines.pop();
 		}
 
-		const recent = logicalLines.slice(-maxLines).map((entry) => entry.text);
-		return stripAnsi(recent.join("\n"));
+		const slice = Number.isFinite(maxLines)
+			? logicalLines.slice(-maxLines)
+			: logicalLines;
+		return stripAnsi(slice.map((entry) => entry.text).join("\n"));
+	}
+
+	/**
+	 * Extract the most recent command and its output using xterm command
+	 * markers recorded on `\r` in the normal buffer, falling back to a
+	 * shell-prompt heuristic and finally to the last `fallbackLines` lines.
+	 */
+	getLastCommandOutput(fallbackLines = 25): string {
+		if (this.disposed) return "";
+		const logicalLines = this.getLogicalLines();
+
+		while (logicalLines.length > 0) {
+			const last = logicalLines[logicalLines.length - 1];
+			if (!last || last.text.trim() !== "") break;
+			logicalLines.pop();
+		}
+
+		if (logicalLines.length === 0) return "";
+
+		const extractRange = (startLine: number, endLineExclusive?: number) => {
+			const matched = logicalLines
+				.filter(
+					(entry) =>
+						entry.lastRowIndex >= startLine &&
+						(endLineExclusive === undefined ||
+							entry.startRowIndex < endLineExclusive),
+				)
+				.map((entry) => entry.text);
+
+			// Strip trailing blank lines and idle prompt lines.
+			while (
+				matched.length > 0 &&
+				((matched[matched.length - 1] ?? "").trim() === "" ||
+					isBarePromptLine(matched[matched.length - 1] ?? ""))
+			) {
+				matched.pop();
+			}
+			return matched;
+		};
+
+		if (this.lastCmdMarker && this.lastCmdMarker.line >= 0) {
+			const fromLast = extractRange(this.lastCmdMarker.line);
+			if (fromLast.length > 0) {
+				return stripAnsi(fromLast.join("\n"));
+			}
+			// User likely hit Enter on an empty prompt; check previous command marker.
+			if (this.prevCmdMarker && this.prevCmdMarker.line >= 0) {
+				const endExcl =
+					this.lastCmdMarker.line > this.prevCmdMarker.line
+						? this.lastCmdMarker.line
+						: undefined;
+				const fromPrev = extractRange(this.prevCmdMarker.line, endExcl);
+				if (fromPrev.length > 0) {
+					return stripAnsi(fromPrev.join("\n"));
+				}
+			}
+		}
+
+		return stripAnsi(
+			extractLastCommandFromLines(
+				logicalLines.map((entry) => entry.text),
+				fallbackLines,
+			),
+		);
 	}
 
 	/**
@@ -293,23 +412,8 @@ export class XtermAdapter implements TerminalAdapter {
 			return { found: false, lineIndex: -1, totalMatches: 0 };
 		}
 
-		const buffer = this.terminal.buffer.active;
 		const needle = query.toLowerCase();
-		const logicalLines: { text: string; startRowIndex: number }[] = [];
-
-		for (let i = 0; i < buffer.length; i++) {
-			const line = buffer.getLine(i);
-			if (!line) continue;
-			const rowText = line.translateToString(true);
-			if (line.isWrapped && logicalLines.length > 0) {
-				const prev = logicalLines[logicalLines.length - 1];
-				if (prev) {
-					prev.text += rowText;
-				}
-			} else {
-				logicalLines.push({ text: rowText, startRowIndex: i });
-			}
-		}
+		const logicalLines = this.getLogicalLines();
 
 		const matches: number[] = [];
 		for (const entry of logicalLines) {
@@ -358,6 +462,9 @@ export class XtermAdapter implements TerminalAdapter {
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
+		this.disposeCommandMarkers();
+		this.onDataTrackingDisposable?.dispose();
+		this.onDataTrackingDisposable = null;
 		this.fitAddon.dispose();
 		this.terminal.dispose();
 	}

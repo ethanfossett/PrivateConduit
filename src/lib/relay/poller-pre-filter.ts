@@ -26,6 +26,7 @@ const METADATA_TYPES: ReadonlySet<string> = new Set([
 	"input_sync",
 	"update_available",
 	"pty_list",
+	"pty_title",
 	"variant_info",
 ]);
 

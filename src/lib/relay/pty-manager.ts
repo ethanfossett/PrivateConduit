@@ -28,6 +28,7 @@ export interface PtySessionState {
 	attachmentID?: string;
 	inputProtocol?: number;
 	size?: { cols: number; rows: number };
+	title?: string;
 	scrollback: string[];
 	scrollbackSize: number;
 	exited: boolean;
@@ -102,6 +103,13 @@ export class PtyManager {
 				cols: clampDimension(cols, 80),
 				rows: clampDimension(rows, 24),
 			};
+		}
+	}
+
+	setTitle(ptyId: string, title: string): void {
+		const session = this.sessions.get(ptyId);
+		if (session) {
+			session.title = title;
 		}
 	}
 

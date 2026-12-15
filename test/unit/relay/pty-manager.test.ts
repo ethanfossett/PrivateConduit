@@ -181,6 +181,16 @@ describe("PtyManager", () => {
 		mgr.markExited("nonexistent", 1);
 	});
 
+	it("setTitle stores title on session state without changing listSessions() shape", () => {
+		const mgr = new PtyManager({ log: createSilentLogger() });
+		mgr.registerSession("pty-1", createMockUpstream());
+		mgr.setTitle("pty-1", "ethan@host: ~/proj");
+		expect(mgr.getSession("pty-1")?.title).toBe("ethan@host: ~/proj");
+		expect(mgr.listSessions()).toEqual([{ id: "pty-1", status: "running" }]);
+		// No-op for unknown pty
+		mgr.setTitle("nonexistent", "ignored");
+	});
+
 	it("uses default scrollbackMax when not specified", () => {
 		const mgr = new PtyManager({ log: createSilentLogger() });
 		mgr.registerSession("pty-1", createMockUpstream());

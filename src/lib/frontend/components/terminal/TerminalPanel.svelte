@@ -21,12 +21,19 @@
 		clearActiveTerminal,
 		focusTerminal,
 		hasTerminalSelection,
+		getTerminalSelectionText,
+		getTerminalBufferText,
+		getTerminalLastCommandOutput,
+		setTerminalStatusMessage,
+		formatTerminalTabTitle,
 		extractTerminalOutput,
 		searchTerminalBuffer,
 	} from "../../stores/terminal.svelte.js";
 	import { getIsConnected, wsSend } from "../../stores/ws.svelte.js";
+	import { copyToClipboard } from "../../utils/clipboard.js";
 	import { applyStickyCtrl } from "../../utils/xterm-adapter.js";
 	import Icon from "../shared/Icon.svelte";
+	import TerminalSelectModal from "./TerminalSelectModal.svelte";
 	import TerminalTab from "./TerminalTab.svelte";
 
 	// ─── Props ────────────────────────────────────────────────────────────────
@@ -68,6 +75,14 @@
 	let sendMenuOpen: boolean = $state(false);
 	let sendScope: SendScope = $state(50);
 	let selectionAvailable: boolean = $state(false);
+
+	// ─── Copy / Select Text state ──────────────────────────────────────────────
+
+	let copyMenuOpen: boolean = $state(false);
+	let selectModalOpen: boolean = $state(false);
+	const activeTabTitle = $derived(
+		tabs.find((t) => t.ptyId === activeTabId)?.title ?? "Terminal",
+	);
 
 	// ─── Font size state ──────────────────────────────────────────────────────
 
@@ -126,11 +141,14 @@
 	function handleSwitchTab(ptyId: string) {
 		switchTab(ptyId);
 		searchMatchStatus = "";
+		copyMenuOpen = false;
 	}
 
 	function handleClosePanel() {
 		searchOpen = false;
 		sendMenuOpen = false;
+		copyMenuOpen = false;
+		selectModalOpen = false;
 		closePanel();
 	}
 
@@ -159,6 +177,7 @@
 		searchOpen = !searchOpen;
 		if (searchOpen) {
 			sendMenuOpen = false;
+			copyMenuOpen = false;
 			tick().then(() => {
 				searchInputEl?.focus();
 				searchInputEl?.select();
@@ -202,9 +221,67 @@
 		sendMenuOpen = !sendMenuOpen;
 		if (sendMenuOpen) {
 			searchOpen = false;
+			copyMenuOpen = false;
 			selectionAvailable = hasTerminalSelection(activeTabId);
 			sendScope = selectionAvailable ? "selection" : 50;
 		}
+	}
+
+	function handleCopyButtonClick() {
+		if (!activeTabId) {
+			setTerminalStatusMessage("No active terminal");
+			return;
+		}
+		// Extract selection synchronously inside user-gesture onclick for iOS Safari.
+		const selected = getTerminalSelectionText(activeTabId);
+		if (selected.length > 0) {
+			copyMenuOpen = false;
+			void copyToClipboard(selected).then((ok) => {
+				setTerminalStatusMessage(
+					ok ? "Copied selection" : "Unable to copy to clipboard",
+				);
+			});
+			return;
+		}
+		copyMenuOpen = !copyMenuOpen;
+		if (copyMenuOpen) {
+			sendMenuOpen = false;
+			searchOpen = false;
+		}
+	}
+
+	function copyTerminalScope(scope: "last-cmd" | 25 | 50 | 100) {
+		if (!activeTabId) {
+			setTerminalStatusMessage("No active terminal");
+			return;
+		}
+		// Extract text synchronously inside user-gesture onclick before clipboard API call.
+		const text =
+			scope === "last-cmd"
+				? getTerminalLastCommandOutput(activeTabId)
+				: getTerminalBufferText(activeTabId, scope);
+		if (!text.trim()) {
+			setTerminalStatusMessage("No terminal output to copy");
+			return;
+		}
+		copyMenuOpen = false;
+		const label =
+			scope === "last-cmd" ? "Copied last command" : `Copied last ${scope} lines`;
+		void copyToClipboard(text).then((ok) => {
+			setTerminalStatusMessage(ok ? label : "Unable to copy to clipboard");
+		});
+	}
+
+	function openSelectModal() {
+		if (!activeTabId) return;
+		copyMenuOpen = false;
+		sendMenuOpen = false;
+		searchOpen = false;
+		selectModalOpen = true;
+	}
+
+	function closeSelectModal() {
+		selectModalOpen = false;
 	}
 
 	function dispatchToComposer(mode: "append" | "send") {
@@ -420,11 +497,12 @@
 					{:else}
 						<span
 							class="term-tab-label overflow-hidden text-ellipsis max-w-[120px] max-[480px]:max-w-[80px]"
+							title={tab.title}
 							role="button"
 							tabindex="-1"
 							ondblclick={(e) => startRename(e, tab.ptyId, tab.title)}
 						>
-							{tab.title}
+							{tab.customTitle ? tab.title : formatTerminalTabTitle(tab.title)}
 						</span>
 						{#if tab.ptyId === activeTabId}
 							<button
@@ -465,12 +543,12 @@
 			</div>
 
 			<!-- Agentic + terminal utility controls (second row on <640px mobile, inline right on desktop) -->
-			<div class="order-3 sm:order-2 flex items-center gap-0 shrink-0 max-sm:w-full max-sm:justify-between max-sm:border-t max-sm:border-border-subtle">
+			<div class="order-3 sm:order-2 flex items-center gap-0 shrink-0 max-sm:w-full max-sm:justify-between max-sm:overflow-x-auto max-sm:border-t max-sm:border-border-subtle">
 				{#if activeTabId}
 					<button
 						type="button"
 						data-testid="term-send-to-agent-btn"
-						class="shrink-0 inline-flex items-center gap-1 py-0.5 px-1.5 max-md:min-h-[44px] max-md:min-w-[44px] max-md:justify-center border-none rounded font-sans text-xs font-medium cursor-pointer transition-[color,background] duration-100 {sendMenuOpen
+						class="term-toolbar-btn shrink-0 inline-flex items-center gap-1 py-0.5 px-1.5 max-md:min-h-[44px] max-md:min-w-[44px] max-md:justify-center border-none rounded font-sans text-xs font-medium cursor-pointer transition-[color,background] duration-100 {sendMenuOpen
 							? 'bg-accent-bg text-accent'
 							: 'bg-transparent text-text-dimmer hover:text-text hover:bg-bg-alt'}"
 						title="Send terminal output to agent"
@@ -485,7 +563,7 @@
 					<button
 						type="button"
 						data-testid="term-search-btn"
-						class="shrink-0 inline-flex items-center justify-center py-0.5 px-1.5 max-md:min-h-[44px] max-md:min-w-[44px] border-none rounded cursor-pointer transition-[color,background] duration-100 {searchOpen
+						class="term-toolbar-btn shrink-0 inline-flex items-center justify-center py-0.5 px-1.5 max-md:min-h-[44px] max-md:min-w-[44px] border-none rounded cursor-pointer transition-[color,background] duration-100 {searchOpen
 							? 'bg-accent-bg text-accent'
 							: 'bg-transparent text-text-dimmer hover:text-text hover:bg-bg-alt'}"
 						title="Search terminal output"
@@ -498,7 +576,7 @@
 					<button
 						type="button"
 						data-testid="term-clear-btn"
-						class="shrink-0 inline-flex items-center justify-center py-0.5 px-1.5 max-md:min-h-[44px] max-md:min-w-[44px] border-none rounded bg-transparent text-text-dimmer cursor-pointer transition-[color,background] duration-100 hover:text-text hover:bg-bg-alt"
+						class="term-toolbar-btn shrink-0 inline-flex items-center justify-center py-0.5 px-1.5 max-md:min-h-[44px] max-md:min-w-[44px] border-none rounded bg-transparent text-text-dimmer cursor-pointer transition-[color,background] duration-100 hover:text-text hover:bg-bg-alt"
 						title="Clear terminal"
 						aria-label="Clear terminal"
 						onmousedown={preventFocusSteal}
@@ -506,10 +584,25 @@
 					>
 						<Icon name="trash-2" size={14} />
 					</button>
+					<button
+						type="button"
+						data-testid="term-copy-btn"
+						class="term-copy-btn term-toolbar-btn shrink-0 inline-flex items-center justify-center gap-1 py-0.5 px-1.5 max-md:min-h-[44px] max-md:min-w-[44px] border-none rounded font-sans text-xs font-medium cursor-pointer transition-[color,background] duration-100 {copyMenuOpen
+							? 'bg-accent-bg text-accent'
+							: 'bg-transparent text-text-dimmer hover:text-text hover:bg-bg-alt'}"
+						title="Copy terminal output"
+						aria-label="Copy terminal output"
+						aria-expanded={copyMenuOpen}
+						onmousedown={preventFocusSteal}
+						onclick={handleCopyButtonClick}
+					>
+						<Icon name="copy" size={14} />
+						<span class="hidden sm:inline">Copy</span>
+					</button>
 				{/if}
 				<button
 					type="button"
-					class="term-paste-btn shrink-0 py-0.5 px-1.5 max-md:min-h-[44px] max-md:min-w-[44px] border-none rounded bg-transparent text-text-dimmer font-sans text-xs font-medium cursor-pointer transition-[color,background] duration-100 hover:text-text hover:bg-bg-alt max-[480px]:px-2 max-[480px]:text-sm"
+					class="term-paste-btn term-toolbar-btn shrink-0 py-0.5 px-1.5 max-md:min-h-[44px] max-md:min-w-[44px] border-none rounded bg-transparent text-text-dimmer font-sans text-xs font-medium cursor-pointer transition-[color,background] duration-100 hover:text-text hover:bg-bg-alt max-[480px]:px-2 max-[480px]:text-sm"
 					title="Paste from clipboard into the terminal"
 					onclick={handlePaste}
 				>
@@ -561,6 +654,61 @@
 				</button>
 			</div>
 		</div>
+
+		<!-- Copy action strip (mutually exclusive with send-to-agent & search) -->
+		{#if copyMenuOpen && activeTabId}
+			<div
+				data-testid="term-copy-popover"
+				role="region"
+				aria-label="Copy terminal output options"
+				class="flex flex-wrap items-center justify-between gap-1.5 px-2 py-1.5 bg-bg-alt border-b border-border shrink-0 text-xs"
+				style="padding-left: calc(env(safe-area-inset-left, 0px) + 0.5rem); padding-right: calc(env(safe-area-inset-right, 0px) + 0.5rem);"
+			>
+				<div class="flex items-center gap-1 flex-wrap">
+					<button
+						type="button"
+						data-testid="term-copy-last-cmd"
+						class="term-copy-pill px-2.5 py-1 rounded border border-border bg-bg text-text text-xs font-medium cursor-pointer transition-[color,background,border-color] duration-100 hover:border-accent hover:text-accent"
+						onmousedown={preventFocusSteal}
+						onclick={() => copyTerminalScope("last-cmd")}
+					>
+						Last command
+					</button>
+					{#each [25, 50, 100] as count (count)}
+						<button
+							type="button"
+							data-testid={`term-copy-${count}`}
+							class="term-copy-pill px-2.5 py-1 rounded border border-border bg-bg text-text-muted text-xs cursor-pointer transition-[color,background,border-color] duration-100 hover:text-text hover:border-accent"
+							onmousedown={preventFocusSteal}
+							onclick={() => copyTerminalScope(count as 25 | 50 | 100)}
+						>
+							Last {count}
+						</button>
+					{/each}
+					<button
+						type="button"
+						data-testid="term-copy-select-btn"
+						class="term-copy-pill px-2.5 py-1 rounded border border-accent bg-accent-bg text-accent font-medium text-xs cursor-pointer transition-[opacity] duration-100 hover:opacity-90"
+						onmousedown={preventFocusSteal}
+						onclick={openSelectModal}
+					>
+						Select text&hellip;
+					</button>
+				</div>
+				<button
+					type="button"
+					class="term-copy-pill inline-flex items-center justify-center p-1 border-none rounded bg-transparent text-text-dimmer cursor-pointer hover:text-text"
+					title="Close copy options"
+					aria-label="Close copy options"
+					onclick={() => {
+						copyMenuOpen = false;
+						focusTerminal(activeTabId);
+					}}
+				>
+					<Icon name="x" size={14} />
+				</button>
+			</div>
+		{/if}
 
 		<!-- Send-to-agent popover strip -->
 		{#if sendMenuOpen && activeTabId}
@@ -750,4 +898,24 @@
 			</div>
 		{/if}
 	</div>
+
+	{#if activeTabId}
+		<TerminalSelectModal
+			open={selectModalOpen}
+			ptyId={activeTabId}
+			tabTitle={activeTabTitle}
+			onClose={closeSelectModal}
+			onCopied={(msg) => setTerminalStatusMessage(msg)}
+		/>
+	{/if}
 {/if}
+
+<style>
+	@media (max-width: 768px), (pointer: coarse) {
+		.term-toolbar-btn,
+		.term-copy-pill {
+			min-height: 44px;
+			min-width: 44px;
+		}
+	}
+</style>

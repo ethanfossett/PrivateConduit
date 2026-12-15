@@ -270,4 +270,252 @@ test.describe("Terminal Panel", () => {
 		const terminalText = await page.locator(activeRows).textContent();
 		expect(terminalText).toContain("tab1data");
 	});
+
+	test("title_changed control frames update tab title without leaking JSON while binary stdout JSON renders verbatim", async ({
+		page,
+		relayUrl,
+		mockServer,
+	}) => {
+		const app = new AppPage(page);
+		await app.goto(relayUrl);
+
+		await app.terminalToggleBtn.click();
+		const tab = page.locator(".term-tab").first();
+		await expect(tab).toBeVisible({ timeout: 10_000 });
+		await expect(
+			page.locator(".term-tab-content:not(.hidden) .xterm-screen"),
+		).toBeVisible({ timeout: 10_000 });
+
+		const ptyId = await tab.getAttribute("data-pty-id");
+		if (!ptyId) throw new Error("Missing data-pty-id on terminal tab");
+
+		// Send real upstream TEXT control frames (title_changed + foreground_process_changed + unknown)
+		const fullTitle =
+			"ethan@devbox: /home/ethan/Projects/PrivateConduit-Testing";
+		expect(
+			mockServer.sendPtyFrame(
+				ptyId,
+				JSON.stringify({ type: "title_changed", title: fullTitle }),
+				{ binary: false },
+			),
+		).toBe(true);
+		expect(
+			mockServer.sendPtyFrame(
+				ptyId,
+				JSON.stringify({ type: "foreground_process_changed", process: "bash" }),
+				{ binary: false },
+			),
+		).toBe(true);
+		expect(
+			mockServer.sendPtyFrame(
+				ptyId,
+				JSON.stringify({ type: "future_unknown_control", seq: 42 }),
+				{ binary: false },
+			),
+		).toBe(true);
+
+		// Tab label compacts verbose user@host:/path while exposing full title in tooltip
+		const label = tab.locator(".term-tab-label");
+		await expect(label).toHaveText("PrivateConduit-Testing");
+		await expect(label).toHaveAttribute("title", fullTitle);
+
+		// Send real upstream BINARY stdout frames containing JSON control-like payloads
+		const stdoutTitleJson = '{"type":"title_changed","title":"spoofed-stdout"}';
+		const stdoutExitJson = '{"type":"exited","exitCode":99}';
+		expect(
+			mockServer.sendPtyFrame(
+				ptyId,
+				`${stdoutTitleJson}\r\n${stdoutExitJson}\r\n`,
+				{ binary: true },
+			),
+		).toBe(true);
+
+		// Binary stdout JSON MUST render verbatim inside xterm
+		const rows = page.locator(".term-tab-content:not(.hidden) .xterm-rows");
+		await expect(rows).toContainText("spoofed-stdout");
+		await expect(rows).toContainText('"exitCode":99');
+
+		// Control frames from TEXT channel MUST NEVER leak into xterm
+		const rendered = (await rows.textContent()) ?? "";
+		expect(rendered).not.toContain("foreground_process_changed");
+		expect(rendered).not.toContain("future_unknown_control");
+		expect(rendered).not.toContain("PrivateConduit-Testing");
+
+		// Binary stdout MUST NOT hijack tab title or mark tab as exited
+		await expect(label).toHaveText("PrivateConduit-Testing");
+		await expect(tab).not.toHaveClass(/term-tab-exited/);
+
+		// Manual rename locks customTitle so future title_changed frames do not overwrite it
+		await tab.locator(".term-tab-rename").click();
+		const renameInput = tab.locator(".term-rename-input");
+		await expect(renameInput).toBeVisible();
+		await renameInput.fill("Pinned Shell");
+		await renameInput.press("Enter");
+		await expect(label).toHaveText("Pinned Shell");
+
+		mockServer.sendPtyFrame(
+			ptyId,
+			JSON.stringify({ type: "title_changed", title: "ethan@devbox: /tmp" }),
+			{ binary: false },
+		);
+		await page.waitForTimeout(150);
+		await expect(label).toHaveText("Pinned Shell");
+	});
+
+	test("touch-native Copy popover and TerminalSelectModal work cleanly on iPhone portrait (390x844) and landscape (844x390)", async ({
+		page,
+		relayUrl,
+		mockServer,
+	}) => {
+		// Capture clipboard writes deterministically in headless Chromium
+		await page.addInitScript(() => {
+			const copied: string[] = [];
+			(window as unknown as { __copiedTexts: string[] }).__copiedTexts = copied;
+			Object.defineProperty(navigator, "clipboard", {
+				value: {
+					writeText: async (text: string) => {
+						copied.push(text);
+					},
+					readText: async () => copied.at(-1) ?? "",
+				},
+				configurable: true,
+			});
+		});
+
+		// Test iPhone Portrait 390x844 first
+		await page.setViewportSize({ width: 390, height: 844 });
+
+		const app = new AppPage(page);
+		await app.goto(relayUrl);
+
+		await app.terminalToggleBtn.click();
+		const tab = page.locator(".term-tab").first();
+		await expect(tab).toBeVisible({ timeout: 10_000 });
+		await expect(
+			page.locator(".term-tab-content:not(.hidden) .xterm-screen"),
+		).toBeVisible({ timeout: 10_000 });
+
+		const ptyId = await tab.getAttribute("data-pty-id");
+		if (!ptyId) throw new Error("Missing data-pty-id on terminal tab");
+
+		// Stream ANSI-colored multi-command output via binary WS frame
+		mockServer.sendPtyFrame(
+			ptyId,
+			"echo old-cmd\r\nold-output\r\n$ \x1b[32mecho target-cmd\x1b[0m\r\nSELECT_ME_ALPHA\r\nSELECT_ME_BETA\r\n$ ",
+			{ binary: true },
+		);
+		await expect(
+			page.locator(".term-tab-content:not(.hidden) .xterm-rows"),
+		).toContainText("SELECT_ME_BETA");
+
+		// Copy button meets >= 44x44 touch target on 390x844 portrait
+		const copyBtn = page.getByTestId("term-copy-btn");
+		await expect(copyBtn).toBeVisible();
+		const copyBox = await copyBtn.boundingBox();
+		expect(copyBox?.width ?? 0).toBeGreaterThanOrEqual(44);
+		expect(copyBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+
+		// Clicking Copy with no xterm selection opens inline Copy Action Strip
+		await copyBtn.click();
+		const popover = page.getByTestId("term-copy-popover");
+		await expect(popover).toBeVisible();
+
+		// Verify all popover pills meet >= 44px touch height on 390x844
+		for (const testId of [
+			"term-copy-last-cmd",
+			"term-copy-25",
+			"term-copy-50",
+			"term-copy-100",
+			"term-copy-select-btn",
+		]) {
+			const box = await page.getByTestId(testId).boundingBox();
+			expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+		}
+
+		// Copy Last Command extracts ANSI-stripped last command + output
+		await page.getByTestId("term-copy-last-cmd").click();
+		await expect(popover).toBeHidden();
+		await expect(page.locator(".term-status")).toContainText(
+			"Copied last command",
+		);
+		const lastCopied = await page.evaluate(
+			() =>
+				(window as unknown as { __copiedTexts: string[] }).__copiedTexts.at(
+					-1,
+				) ?? "",
+		);
+		expect(lastCopied).toContain("echo target-cmd");
+		expect(lastCopied).toContain("SELECT_ME_ALPHA");
+		expect(lastCopied).toContain("SELECT_ME_BETA");
+		expect(lastCopied).not.toContain("\x1b[");
+
+		// Open TerminalSelectModal via Copy -> Select text…
+		await copyBtn.click();
+		await page.getByTestId("term-copy-select-btn").click();
+		const modal = page.getByTestId("term-select-modal");
+		await expect(modal).toBeVisible();
+
+		// Confirm native <dialog>.showModal() top-layer state, user-select: text, and zero backdrop-filter on <pre>
+		const preStyles = await page
+			.getByTestId("term-select-pre")
+			.evaluate((el) => {
+				const cs = window.getComputedStyle(el);
+				const dlg = el.closest("dialog");
+				return {
+					isModal: Boolean(dlg?.matches(":modal")),
+					userSelect: cs.userSelect,
+					backdropFilter: cs.backdropFilter,
+					text: el.textContent ?? "",
+				};
+			});
+		expect(preStyles.isModal).toBe(true);
+		expect(preStyles.userSelect).toBe("text");
+		expect(preStyles.backdropFilter).toBe("none");
+		expect(preStyles.text).toContain("SELECT_ME_ALPHA");
+		expect(preStyles.text).not.toContain("\x1b[");
+
+		// Select substring inside <pre>, trigger selectionchange, then simulate iOS tap collapse before Copy Selection click
+		await page.getByTestId("term-select-pre").evaluate((el) => {
+			const node = el.firstChild;
+			if (!node || node.nodeType !== Node.TEXT_NODE) {
+				throw new Error("Expected text node inside term-select-pre");
+			}
+			const text = node.textContent ?? "";
+			const start = text.indexOf("SELECT_ME_ALPHA");
+			if (start < 0) throw new Error("Target substring not found");
+			const range = document.createRange();
+			range.setStart(node, start);
+			range.setEnd(node, start + "SELECT_ME_ALPHA".length);
+			const sel = window.getSelection();
+			sel?.removeAllRanges();
+			sel?.addRange(range);
+			document.dispatchEvent(new Event("selectionchange"));
+		});
+
+		await page.getByTestId("term-select-copy-selection").click();
+		await expect(page.getByTestId("term-select-feedback")).toContainText(
+			"Copied selection",
+		);
+		const selectedCopied = await page.evaluate(
+			() =>
+				(window as unknown as { __copiedTexts: string[] }).__copiedTexts.at(
+					-1,
+				) ?? "",
+		);
+		expect(selectedCopied).toBe("SELECT_ME_ALPHA");
+
+		// Test landscape 844x390 layout — modal remains within viewport with accessible controls
+		await page.setViewportSize({ width: 844, height: 390 });
+		const modalBox = await modal.boundingBox();
+		expect(modalBox).not.toBeNull();
+		expect(modalBox?.height ?? 999).toBeLessThanOrEqual(390);
+		await expect(page.getByTestId("term-select-copy-all")).toBeVisible();
+		await page.getByTestId("term-select-copy-all").click();
+		await expect(page.getByTestId("term-select-feedback")).toContainText(
+			"Copied",
+		);
+
+		await page.getByTestId("term-select-close").click();
+		await expect(modal).toBeHidden();
+	});
 });

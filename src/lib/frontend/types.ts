@@ -212,6 +212,8 @@ export interface TabEntry {
 	ptyId: string;
 	title: string;
 	exited: boolean;
+	/** Locked true after manual user rename so shell `pty_title` frames do not overwrite it. */
+	customTitle?: boolean;
 }
 
 // ─── Discovery Types (frontend-only) ────────────────────────────────────────

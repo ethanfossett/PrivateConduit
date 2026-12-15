@@ -179,10 +179,16 @@ async function listAndReattach(
 	// Preserve PTYs tracked from other sessions so switching sessions (or a
 	// re-list) never drops an existing tab.
 	for (const tracked of deps.ptyManager.listSessions()) {
-		if (!byId.has(tracked.id)) {
+		const cachedTitle = deps.ptyManager.getSession(tracked.id)?.title;
+		const existing = byId.get(tracked.id);
+		if (existing) {
+			if (cachedTitle) {
+				existing.title = cachedTitle;
+			}
+		} else {
 			byId.set(tracked.id, {
 				id: tracked.id,
-				title: "Terminal",
+				title: cachedTitle || "Terminal",
 				command: "bash",
 				cwd: "",
 				status: tracked.status,
@@ -255,6 +261,14 @@ export async function handleTerminalCommand(
 		const ptyId = payload.ptyId ?? "";
 		if (ptyId) {
 			deps.wsHandler.subscribePty?.(clientId, ptyId);
+			const cachedTitle = deps.ptyManager.getSession(ptyId)?.title;
+			if (cachedTitle) {
+				deps.wsHandler.sendTo(clientId, {
+					type: "pty_title",
+					ptyId,
+					title: cachedTitle,
+				});
+			}
 			const scrollback = deps.ptyManager.getScrollback(ptyId);
 			if (scrollback) {
 				deps.wsHandler.sendTo(clientId, {

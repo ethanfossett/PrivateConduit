@@ -141,3 +141,113 @@ export function countExtractedLines(text: string, truncated: boolean): number {
 	if (trimmed.length === 0) return 0;
 	return trimmed.split("\n").length;
 }
+
+// ─── Prompt Heuristics & Last-Command Extraction ────────────────────────────
+
+const BARE_PROMPT_RE =
+	/^(?:[$❯›»]|(?:[\w.-]+@[\w.-]+[^\r\n]{0,80}|(?:~|\/)[^\r\n]{0,60})\s*[$#%❯›»])\s*$/;
+
+const COMMAND_PROMPT_RE =
+	/^(?:[$❯›»]|(?:[\w.-]+@[\w.-]+[^\r\n]{0,80}|(?:~|\/)[^\r\n]{0,60})\s*[$#%❯›»])\s+\S/;
+
+/** Whether a line looks like an idle shell prompt with no command typed yet. */
+export function isBarePromptLine(line: string): boolean {
+	return BARE_PROMPT_RE.test(line.trim());
+}
+
+/** Whether a line looks like a shell prompt followed by a command. */
+export function isCommandPromptLine(line: string): boolean {
+	return COMMAND_PROMPT_RE.test(line.trim());
+}
+
+/**
+ * Extract the last command and its output from an array of logical lines.
+ * Falls back to the last `fallbackLines` lines when no shell prompt is found.
+ */
+export function extractLastCommandFromLines(
+	lines: readonly string[],
+	fallbackLines = 25,
+): string {
+	const trimmed = [...lines];
+	while (
+		trimmed.length > 0 &&
+		(trimmed[trimmed.length - 1] ?? "").trim() === ""
+	) {
+		trimmed.pop();
+	}
+	if (trimmed.length === 0) return "";
+
+	// Drop a single trailing idle prompt if there is content above it.
+	if (
+		trimmed.length > 1 &&
+		isBarePromptLine(trimmed[trimmed.length - 1] ?? "")
+	) {
+		trimmed.pop();
+		while (
+			trimmed.length > 0 &&
+			(trimmed[trimmed.length - 1] ?? "").trim() === ""
+		) {
+			trimmed.pop();
+		}
+	}
+
+	// Scan backwards for the most recent command prompt line.
+	for (let i = trimmed.length - 1; i >= 0; i--) {
+		if (isCommandPromptLine(trimmed[i] ?? "")) {
+			return trimmed.slice(i).join("\n");
+		}
+	}
+
+	// No prompt recognized — fall back to last N lines.
+	if (fallbackLines <= 0) return "";
+	return trimmed.slice(-fallbackLines).join("\n");
+}
+
+// ─── Tab Title Sanitization & Compact Formatting ────────────────────────────
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional sanitization of terminal title control bytes
+const TITLE_CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/g;
+const USER_HOST_TITLE_RE = /^[^@\s]+@[^:\s]+:\s*(.+)$/;
+const MAX_TAB_TITLE_LENGTH = 120;
+
+/** Sanitize a dynamic terminal title (strip control chars, trim, cap at 120). */
+export function sanitizeTabTitle(raw: string): string {
+	return raw
+		.replace(TITLE_CONTROL_CHARS_RE, "")
+		.trim()
+		.slice(0, MAX_TAB_TITLE_LENGTH)
+		.trim();
+}
+
+/**
+ * Compact verbose shell titles (e.g. `user@host: /home/user/Projects/app`)
+ * for narrow mobile tab labels while leaving short command titles intact.
+ * The full title remains accessible via the `title` tooltip attribute.
+ */
+export function formatTerminalTabTitle(rawTitle: string): string {
+	const trimmed = rawTitle.trim();
+	if (!trimmed) return "Terminal";
+
+	const hostMatch = USER_HOST_TITLE_RE.exec(trimmed);
+	const candidate = hostMatch?.[1] ? hostMatch[1].trim() : trimmed;
+
+	if (candidate === "~" || candidate === "/") return candidate;
+
+	// If candidate is a path (or came from user@host: <path>), compact long paths
+	// to their final directory/file segment for narrow tab strips.
+	if (
+		(candidate.startsWith("/") ||
+			candidate.startsWith("~/") ||
+			hostMatch !== null) &&
+		candidate.includes("/")
+	) {
+		const withoutTrailing = candidate.replace(/\/+$/, "");
+		if (!withoutTrailing) return "/";
+		if (withoutTrailing.length <= 20) return withoutTrailing;
+		const segments = withoutTrailing.split("/").filter(Boolean);
+		const last = segments[segments.length - 1];
+		if (last) return last;
+	}
+
+	return candidate;
+}

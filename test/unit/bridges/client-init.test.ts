@@ -512,6 +512,34 @@ describe("handleClientConnected — PTY replay", () => {
 		});
 	});
 
+	it("includes cached title in pty_list and replays pty_title when session.title is set", async () => {
+		const deps = createMockClientInitDeps();
+		(deps.ptyManager as { sessionCount: number }).sessionCount = 1;
+		vi.mocked(deps.ptyManager.listSessions).mockReturnValue([
+			{ id: "pty-1", status: "running" },
+		]);
+		vi.mocked(deps.ptyManager.getSession).mockReturnValue({
+			exited: false,
+			exitCode: null,
+			title: "ethan@box: ~/repo",
+			upstream: {} as unknown,
+			scrollback: [],
+			scrollbackSize: 0,
+		} as ReturnType<typeof deps.ptyManager.getSession>);
+
+		await handleClientConnected(deps, "client-1");
+
+		expect(deps.wsHandler.sendTo).toHaveBeenCalledWith("client-1", {
+			type: "pty_list",
+			ptys: [{ id: "pty-1", status: "running", title: "ethan@box: ~/repo" }],
+		});
+		expect(deps.wsHandler.sendTo).toHaveBeenCalledWith("client-1", {
+			type: "pty_title",
+			ptyId: "pty-1",
+			title: "ethan@box: ~/repo",
+		});
+	});
+
 	it("does not send pty_list when no PTY sessions exist", async () => {
 		const deps = createMockClientInitDeps();
 		// sessionCount is 0 by default
