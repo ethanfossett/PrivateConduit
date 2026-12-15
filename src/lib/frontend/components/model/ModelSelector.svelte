@@ -374,7 +374,7 @@
 
 <div
 	id="model-display"
-	class="relative inline-flex items-center min-w-0 max-md:flex-1"
+	class="relative inline-flex items-center gap-0.5 min-w-0 max-lg:flex-1"
 	use:clickOutside={() => { if (!isSheetMode) closeDropdown(); }}
 >
 	<!-- Model button -->
@@ -382,7 +382,7 @@
 		bind:this={triggerEl}
 		type="button"
 		aria-expanded={dropdownOpen}
-		class="model-btn composer-ghost-btn min-w-0 max-w-full md:max-w-[220px] max-md:justify-start {hasModel ? '' : 'opacity-60'}"
+		class="model-btn composer-ghost-btn min-w-0 max-lg:flex-1 max-w-full md:max-w-[220px] max-md:justify-start {hasModel ? '' : 'opacity-60'}"
 		title="Switch model"
 		onclick={toggleDropdown}
 	>

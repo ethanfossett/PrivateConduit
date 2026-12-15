@@ -1172,7 +1172,8 @@ export function createConfiguredMullvadSearch(
 				signal: AbortSignal.timeout(23_000),
 				redirect: "error",
 			});
-		} catch {
+		} catch (err) {
+			if (err instanceof DOMException) throw err;
 			throw new MullvadSearchError(
 				503,
 				"relay_unreachable",

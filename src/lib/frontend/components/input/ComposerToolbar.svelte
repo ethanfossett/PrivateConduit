@@ -135,12 +135,12 @@
 			title={isReadOnly
 				? "Read-Only / Plan safety mode active — edits & shell commands blocked"
 				: "Enable Read-Only / Plan safety mode"}
-			class="composer-ghost-btn shrink-0 max-md:px-0"
+			class="composer-ghost-btn shrink-0 max-lg:px-0"
 			class:is-warn={isReadOnly}
 			onclick={() => toggleReadOnlyMode(wsSend, sessionState.currentId ?? undefined)}
 		>
 			<Icon name="shield" size={15} class="shrink-0" />
-			<span class="hidden md:inline">{isReadOnly ? "Read-Only" : "Plan"}</span>
+			<span class="hidden lg:inline">{isReadOnly ? "Read-Only" : "Plan"}</span>
 		</button>
 
 		<!-- Private Research (Mullvad-backed) trigger -->
@@ -154,12 +154,12 @@
 			title={!researchAvailable
 				? "Private web research is disabled in Mullvad settings"
 				: "Private web research through Mullvad VPN"}
-			class="composer-ghost-btn shrink-0 max-md:px-0"
+			class="composer-ghost-btn shrink-0 max-lg:px-0"
 			class:is-active={researchAvailable && (researchOpen || hasAttachedResearch)}
 			onclick={handleResearchClick}
 		>
 			<Icon name={hasAttachedResearch ? "shield-check" : "search"} size={15} class="shrink-0" />
-			<span class="hidden md:inline">Research</span>
+			<span class="hidden lg:inline">Research</span>
 		</button>
 	</div>
 
@@ -179,34 +179,35 @@
 			/>
 		{/each}
 
-		<!-- Queue button (only while a turn is running) -->
-		{#if isProcessing()}
+		<!-- Queue & Send buttons: while processing with an empty draft, swap cleanly to Stop only -->
+		{#if isProcessing() && canSend}
 			<button
 				id="queue"
 				type="button"
-				class="composer-ghost-btn shrink-0 max-md:px-0"
-				disabled={!canSend}
+				class="composer-ghost-btn shrink-0 max-lg:px-0"
 				aria-label="Queue message"
 				title="Queue message (wait for this turn)"
 				onclick={onQueueClick}
 			>
 				<Icon name="clock" size={15} />
-				<span class="hidden md:inline text-xs font-brand">Queue</span>
+				<span class="hidden lg:inline text-xs font-brand">Queue</span>
 			</button>
 		{/if}
 
 		<!-- Send (steer) button -->
-		<button
-			id="send"
-			type="button"
-			class="send-btn composer-send-btn"
-			disabled={!canSend}
-			aria-label={isProcessing() ? "Send now" : "Send message"}
-			title={isProcessing() ? "Send now — interrupts the running turn" : "Send message"}
-			onclick={onSendClick}
-		>
-			<Icon name="arrow-up" size={18} />
-		</button>
+		{#if !isProcessing() || canSend}
+			<button
+				id="send"
+				type="button"
+				class="send-btn composer-send-btn"
+				disabled={!canSend}
+				aria-label={isProcessing() ? "Send now" : "Send message"}
+				title={isProcessing() ? "Send now — interrupts the running turn" : "Send message"}
+				onclick={onSendClick}
+			>
+				<Icon name="arrow-up" size={18} />
+			</button>
+		{/if}
 
 		<!-- Stop button (only while a turn is running) -->
 		{#if isProcessing()}

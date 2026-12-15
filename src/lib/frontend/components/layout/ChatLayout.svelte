@@ -52,6 +52,7 @@
 	import { getCurrentSessionId, slugState } from "../../stores/router.svelte.js";
 	import { clearMessages } from "../../stores/chat.svelte.js";
 	import { terminalState, destroyAll } from "../../stores/terminal.svelte.js";
+	import { mullvadControls } from "../../stores/mullvad-controls.svelte.js";
 	import {
 		sessionState,
 		clearSessionState,
@@ -1129,6 +1130,7 @@
 			{/if}
 			<InputArea
 				researchOpen={codeResearchOpen}
+				researchAvailable={!mullvadControls.loaded || mullvadControls.settings.interactiveCodeEnabled}
 				{attachedResearch}
 				keyboardOpen={vvHeight !== null}
 				onToggleResearch={toggleCodeResearch}

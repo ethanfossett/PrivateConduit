@@ -523,6 +523,10 @@ export class Daemon {
 			log: this.log,
 		});
 		this.chat?.bindMullvadSearch(this.mullvadSearch);
+		this.chat?.setSearchOptions({
+			isSearchEnabled: () => this.mullvadSettings.interactiveChatEnabled,
+			getMaxSearchResults: () => this.mullvadSettings.maxResults,
+		});
 		this.router = createDaemonRequestRouter({
 			chat: this.chat,
 			auth: this.auth,
